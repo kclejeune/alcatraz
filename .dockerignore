@@ -1,0 +1,11 @@
+.git
+.github
+website
+build
+dist
+docs
+*.md
+nix
+flake.nix
+flake.lock
+mise.toml
