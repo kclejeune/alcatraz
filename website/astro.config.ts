@@ -4,6 +4,7 @@ import nimbus, {
   defineConfig as defineNimbusConfig,
 } from "@cloudflare/nimbus-docs";
 import { tableScroll } from "@cloudflare/nimbus-docs/markdown";
+import { sidebarItems } from "./src/lib/docs-manifest.ts";
 
 const nimbusConfig = defineNimbusConfig({
   site: "https://alcatraz.kclj.io",
@@ -16,13 +17,7 @@ const nimbusConfig = defineNimbusConfig({
     "Alcatraz: single-direction userspace overlay proxy for Tailscale, Headscale, WireGuard, and NetBird",
   editPattern: "https://github.com/kclejeune/alcatraz/edit/main/website/{path}",
   sidebar: {
-    items: [
-      "index",
-      "architecture",
-      "configuration",
-      "deployment",
-      "security",
-    ],
+    items: sidebarItems(),
   },
 });
 

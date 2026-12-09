@@ -1,0 +1,107 @@
+# Overlay Drivers
+
+Every Alcatraz overlay driver runs entirely in userspace inside the `cell` process. Drivers
+implement a common Go interface (`internal/driver.Driver`) with four core guarantees:
+
+- **Zero kernel footprint:** no TUN device, no host routes, and no `CAP_NET_ADMIN`.
+- **Zero overlay listeners:** drivers never accept inbound connections from overlay peers.
+- **Overlay-only DNS:** `Resolve()` uses the overlay's own resolver or static `hosts` map and
+  never falls back to the host system resolver.
+- **Prefix enforcement:** `driver.Dialer` checks every resolved IP against `Driver.Prefixes()`
+  before dialing and rejects anything outside with `ErrOutsideOverlayPrefixes`.
+
+## Tailscale and Headscale (`driver: tailscale`)
+
+Uses `tailscale.com/tsnet` in userspace netstack mode.
+
+```yaml
+overlay:
+  driver: tailscale
+  credentialsRef:
+    name: partner-ts-authkey
+    key: authkey
+  tailscale:
+    hostname: homelab-proxy
+    controlURL: https://headscale.example.com # omit for Tailscale SaaS
+    tags:
+      - tag:guest-proxy
+```
+
+### Behavior and isolation
+
+- Sets `ShieldsUp = true`, `RouteAll = false`, and clears exit node preferences via `EditPrefs`
+  before marking the cell ready.
+- Resolves MagicDNS and split-DNS names strictly through `tsnet` without host fallback.
+- `Prefixes()` returns `100.64.0.0/10` (CGNAT) and `fd7a:115c:a1e0::/48` (Tailscale ULA), plus
+  any explicit routes advertised for the overlay.
+- `Caps.Deregister` is `true`: calls `LocalClient.Logout` on ephemeral shutdown and on
+  `cell deregister`.
+- Verified with a live Headscale conformance test (`test/conformance/run-headscale.sh`) that scans
+  the cell from a second peer and confirms zero reachable ports.
+
+## WireGuard (`driver: wireguard`)
+
+Uses `golang.zx2c4.com/wireguard` (`wireguard-go`) paired with `tun/netstack` in pure userspace.
+
+```yaml
+overlay:
+  driver: wireguard
+  wireguard:
+    privateKeyRef:
+      name: lab-wg-key
+    address: 10.44.0.2/24
+    mtu: 1420
+    peers:
+      - publicKey: "<base64-peer-pubkey>"
+        presharedKeyRef:
+          name: lab-wg-psk
+        endpoint: vpn.example.net:51820
+        allowedIPs:
+          - 10.44.0.0/24
+        persistentKeepalive: 25s
+    hosts:
+      nas.lab: 10.44.0.7
+```
+
+### Validation rules
+
+- **No default routes:** `0.0.0.0/0` and `::/0` in `allowedIPs` are rejected at validation time so
+  `Prefixes()` never degenerates into an unrestricted dialer.
+- **Static `hosts` map:** `hosts` is the only hostname source for the WireGuard driver. Every
+  mapped IP must fall inside at least one peer's `allowedIPs`. `Resolve()` never falls back to
+  system DNS.
+- **Peer `endpoint` resolution:** a peer `endpoint` specified as a hostname is resolved once at
+  startup via the host resolver because it is a public underlay address outside the overlay.
+  Endpoints must include a numeric port and contain no whitespace or newlines (preventing UAPI
+  injection).
+- **Deregistration:** WireGuard has no control-plane logout RPC (`Caps.Deregister` is `false`).
+  Revoking a peer is done on the remote peer's configuration.
+
+## NetBird (`driver: netbird`)
+
+Uses `github.com/netbirdio/netbird/client/embed` in userspace netstack mode.
+
+```yaml
+overlay:
+  driver: netbird
+  credentialsRef:
+    name: partner-nb-setupkey
+    key: setupkey
+  netbird:
+    hostname: alcatraz-nb
+    managementURL: https://api.netbird.io # or self-hosted management URL
+```
+
+### Behavior and isolation
+
+- Runs `embed.New` with `BlockInbound: true`, `BlockLANAccess: true`, and
+  `DisableClientRoutes: true`, dropping all incoming peer traffic regardless of remote NetBird
+  ACLs.
+- Leaves `StatePath` and `ConfigPath` unset for ephemeral cells (in-memory state) and sets them
+  under `--state-dir` for persistent cells.
+- `Prefixes()` returns `100.64.0.0/10` (NetBird CGNAT range).
+- `Caps.Deregister` is `false`: NetBird's embedded client does not expose an immediate peer logout
+  RPC; ephemeral cells rely on NetBird ephemeral setup key cleanup after `Close()`.
+
+For implementation details and the `go.mod` `circl` replace note, see the
+[NetBird Embedded Client Evaluation](../spikes/netbird-embed.md).

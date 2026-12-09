@@ -1,0 +1,535 @@
+---
+/**
+ * Product landing page at `/`. The docs collection has no root index.mdx,
+ * so this route owns `/` and shares BaseLayout and Header with docs pages.
+ */
+import BaseLayout from "../layouts/BaseLayout.astro";
+import Header from "../components/Header.astro";
+import Logo from "../components/Logo.astro";
+import { LinkButton } from "../components/ui/link-button";
+import { Tabs, TabItem } from "../components/ui/tabs";
+import Code from "../components/ui/code/Code.astro";
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import { config } from "virtual:nimbus/config";
+import { withBase } from "@cloudflare/nimbus-docs/runtime";
+
+export const prerender = true;
+
+const href = (path: string) => withBase(path, import.meta.env.BASE_URL);
+const repo = config.github ?? "https://github.com/kclejeune/alcatraz";
+
+const quickstart = {
+  yaml: `apiVersion: alcatraz.kclj.io/v1alpha1
+kind: Cell
+metadata:
+  name: partner-ts
+spec:
+  listen: { address: 192.168.50.10 }
+  sources: { cidrs: [192.168.10.0/24] }
+  overlay:
+    driver: tailscale
+    credentialsRef: { name: partner-ts-authkey, key: authkey }
+  routes:
+    - name: api
+      listen: { port: 8443, protocol: https, http3: true }
+      upstream: { host: api.tail1234.ts.net, port: 443 }
+      auth: { inbound: { mode: mtls, mtls: { caRef: { name: lan-ca }, allowedSANs: { dns: [client.lan] } } } }`,
+  cli: `# Validate a Cell CRD manifest (alcatraz.kclj.io/v1alpha1)
+cell validate --config cell.yaml
+
+# Run the isolated userspace cell process
+cell --config cell.yaml --secrets-dir /run/alcatraz/secrets
+
+# Explicitly tear down a persistent peer identity
+cell deregister --config cell.yaml --state-dir /var/lib/alcatraz`,
+  nixos: `{
+  imports = [ inputs.alcatraz.nixosModules.alcatraz ];
+
+  networking.nftables.enable = true;
+  services.alcatraz = {
+    enable = true;
+    cells.partner-ts = {
+      configFile = ./partner-ts.yaml;
+      listenAddress = "192.168.50.10";
+      secretsDir = "/run/credentials/alcatraz-partner-ts.service";
+    };
+  };
+}`,
+  compose: `services:
+  partner-ts:
+    image: ghcr.io/kclejeune/alcatraz-cell:latest
+    command: ["--config=/etc/alcatraz/cell.yaml", "--require-egress-filter"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: ["ALL"]
+    networks: [br-alcatraz-partner-ts]`,
+  kubernetes: `# Install the cells.alcatraz.kclj.io CRD and ValidatingAdmissionPolicy
+kubectl apply -f deploy/kubernetes/crd/alcatraz.kclj.io_cells.yaml
+kubectl apply -f deploy/kubernetes/admission/validating-admission-policy.yaml
+
+# Deploy the warden controller (reconciles Deployment, Service, NetworkPolicy)
+kubectl apply -k deploy/kubernetes/kustomize`,
+};
+
+const layers = [
+  {
+    step: "01",
+    title: "Process",
+    body: "Userspace netstack with zero overlay listeners, overlay-DNS-only resolution, and prefix-checked dialing.",
+  },
+  {
+    step: "02",
+    title: "Host or pod",
+    body: "DynamicUser systemd units and nftables on NixOS, cap_drop ALL on Compose, or restricted Pod Security and NetworkPolicy on Kubernetes.",
+  },
+  {
+    step: "03",
+    title: "Between overlays",
+    body: "Each untrusted overlay runs in its own OS process with separate credentials and identity. Warden carries no data-plane traffic.",
+  },
+  {
+    step: "04",
+    title: "Network DMZ",
+    body: "Off-host stateful firewall allows only the trusted network to initiate connections into the cell segment.",
+  },
+];
+
+const capabilities = [
+  {
+    icon: "ph:network",
+    title: "Userspace overlay drivers",
+    body: "Join Tailscale, Headscale, WireGuard (wireguard-go and netstack), and NetBird (client/embed with BlockInbound) without TUN devices or host route changes.",
+    href: "/reference/drivers/",
+  },
+  {
+    icon: "ph:arrows-left-right",
+    title: "TCP, UDP, TLS, HTTP/3, and gRPC",
+    body: "Forward declared services over TCP, UDP, SNI-checked TLS passthrough, HTTP/HTTPS with optional QUIC/HTTP3, and streaming gRPC with trailers.",
+    href: "/reference/protocols/",
+  },
+  {
+    icon: "ph:shield-check",
+    title: "Inbound and upstream auth",
+    body: "Verify callers with tokens, trusted proxy headers, JWTs, or SAN-only mTLS. Strip inbound credentials before forwarding and optionally inject upstream headers or client certs.",
+    href: "/reference/authentication/",
+  },
+  {
+    icon: "ph:lock-key",
+    title: "Prefix-checked dialing",
+    body: "Every resolved upstream IP must fall inside the overlay driver's declared prefixes. Overlay DNS never falls back to the host resolver, and no SOCKS or CONNECT mode exists.",
+    href: "/security/threat-model/",
+  },
+  {
+    icon: "ph:chart-line-up",
+    title: "Audit logs, metrics, and OTel",
+    body: "Emit per-connection JSON audit logs, scrape Prometheus metrics on a dedicated allowlisted listener, and export OpenTelemetry OTLP traces without leaking context upstream.",
+    href: "/operations/observability/",
+  },
+  {
+    icon: "ph:cube",
+    title: "One Cell CRD across targets",
+    body: "Define each isolated overlay once using the alcatraz.kclj.io/v1alpha1 Cell Custom Resource Definition (CRD) and deploy it on NixOS, Docker Compose, or Kubernetes.",
+    href: "/reference/schema/",
+  },
+];
+
+const protocols = [
+  "Tailscale",
+  "Headscale",
+  "WireGuard",
+  "NetBird",
+  "TCP",
+  "UDP",
+  "TLS Passthrough (SNI)",
+  "HTTP / HTTPS",
+  "QUIC / HTTP3",
+  "gRPC",
+  "PROXY Protocol v2",
+  "OpenTelemetry OTLP",
+];
+
+const targets = [
+  { icon: "ph:snowflake", label: "NixOS module", href: "/deploy/homelab-nixos/" },
+  { icon: "ph:package", label: "Docker Compose", href: "/deploy/compose/" },
+  { icon: "ph:steering-wheel", label: "Kubernetes CRD", href: "/deploy/kubernetes/" },
+  { icon: "ph:cloud", label: "AWS Transit Gateway", href: "/deploy/aws-tgw/" },
+];
+---
+
+<BaseLayout
+  title="Alcatraz: single-direction userspace overlay proxy"
+  description={config.description}
+>
+  <div class="flex min-h-screen flex-col">
+    <Header showSidebar={false} />
+
+    <main id="main-content" tabindex="-1" class="flex-1">
+      {/* ---- Hero ---- */}
+      <section class="az-hero relative overflow-hidden border-b border-border">
+        <div class="az-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+        <div class="relative mx-auto grid max-w-6xl gap-12 px-4 pt-16 pb-16 sm:px-6 lg:grid-cols-[1.05fr_1fr] lg:items-center lg:pt-24 lg:pb-24">
+          <div>
+            <a
+              href={href("/overview/")}
+              class="inline-flex items-center gap-2 rounded-full border border-border bg-card/70 px-3 py-1 text-xs font-medium text-muted-foreground no-underline transition-colors hover:border-border-strong hover:text-foreground"
+            >
+              <span class="size-1.5 rounded-full bg-brand" aria-hidden="true"></span>
+              Open source · Apache-2.0
+            </a>
+            <h1 class="az-title mt-6 text-foreground">
+              Reach any network. <span class="az-gradient">Join none of them.</span>
+            </h1>
+            <p class="mt-6 max-w-xl text-[1.0625rem] leading-relaxed text-muted-foreground">
+              Alcatraz locks each Tailscale, Headscale, WireGuard, and NetBird proxy in its own
+              isolated userspace cell, so your machines reach declared services without joining the
+              VPN or touching host routes.
+            </p>
+            <div class="mt-8 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+              <LinkButton
+                href={href("/overview/")}
+                variant="primary"
+                size="lg"
+                icon
+                class="w-full justify-center sm:w-auto"
+              >
+                Read the docs
+              </LinkButton>
+              <div class="grid grid-cols-3 gap-2 sm:flex sm:items-center sm:gap-2.5">
+                <LinkButton href={href("/getting-started/quickstart/")} variant="secondary" size="lg" class="justify-center">
+                  Quickstart
+                </LinkButton>
+                <LinkButton href={href("/security/threat-model/")} variant="secondary" size="lg" class="justify-center">
+                  Security
+                </LinkButton>
+                <LinkButton
+                  href={repo}
+                  variant="secondary"
+                  size="lg"
+                  target="_blank"
+                  rel="noopener"
+                  class="justify-center"
+                >
+                  <Icon name="ph:github-logo" class="h-4 w-4" />
+                  GitHub
+                </LinkButton>
+              </div>
+            </div>
+          </div>
+
+          <div class="az-terminal min-w-0 rounded-xl border border-border bg-card shadow-lg">
+            <div class="flex items-center justify-between border-b border-border px-4 py-2.5">
+              <div class="flex items-center gap-1.5" aria-hidden="true">
+                <span class="size-2.5 rounded-full bg-border-strong"></span>
+                <span class="size-2.5 rounded-full bg-border-strong"></span>
+                <span class="size-2.5 rounded-full bg-border-strong"></span>
+              </div>
+              <span class="font-mono text-[0.6875rem] text-muted-foreground">alcatraz.kclj.io/v1alpha1</span>
+            </div>
+            <div class="az-snippets p-3 sm:p-4">
+              <Tabs syncKey="alcatraz-quickstart">
+                <TabItem label="Cell YAML"><Code code={quickstart.yaml} lang="yaml" /></TabItem>
+                <TabItem label="CLI"><Code code={quickstart.cli} lang="sh" /></TabItem>
+                <TabItem label="NixOS"><Code code={quickstart.nixos} lang="nix" /></TabItem>
+                <TabItem label="Compose"><Code code={quickstart.compose} lang="yaml" /></TabItem>
+                <TabItem label="Kubernetes"><Code code={quickstart.kubernetes} lang="sh" /></TabItem>
+              </Tabs>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ---- Architecture & Isolation ---- */}
+      <section aria-labelledby="architecture-heading" class="border-b border-border bg-muted">
+        <div class="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16">
+          <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div class="max-w-3xl">
+              <p class="az-eyebrow">Architecture</p>
+              <h2 id="architecture-heading" class="az-h2 mt-2">
+                Isolate every untrusted overlay in its own cell
+              </h2>
+              <p class="mt-2.5 text-[0.9375rem] leading-relaxed text-muted-foreground">
+                Each overlay runs in a dedicated userspace process inside a DMZ segment. Consumers
+                on your trusted network connect into the cell, and the cell dials out only to
+                explicitly declared upstream targets.
+              </p>
+            </div>
+            <a href={href("/security/architecture/")} class="az-link shrink-0 text-sm">
+              Isolation model →
+            </a>
+          </div>
+
+          <div class="mt-8 overflow-x-auto rounded-2xl border border-border bg-card p-5 shadow-sm sm:p-8">
+            <svg
+              viewBox="0 0 920 260"
+              class="mx-auto block h-auto w-full min-w-[640px] max-w-[920px]"
+              role="img"
+              aria-label="Alcatraz one-way architecture: Trusted network initiates connections across a stateful DMZ firewall into isolated userspace cell processes, which dial out to Tailscale, Headscale, WireGuard, or NetBird overlays with no return path."
+            >
+              {/* Trusted network */}
+              <rect x="12" y="42" width="186" height="176" rx="12" fill="var(--nb-muted)" stroke="var(--nb-border-strong)" stroke-width="1.5" />
+              <text x="105" y="76" text-anchor="middle" fill="var(--nb-foreground)" font-size="14" font-weight="600" font-family="var(--nb-font-sans)">Trusted Network</text>
+              <text x="105" y="98" text-anchor="middle" fill="var(--nb-muted-foreground)" font-size="11.5" font-family="var(--nb-font-mono)">192.168.10.0/24</text>
+              <rect x="30" y="118" width="150" height="36" rx="7" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
+              <text x="105" y="140" text-anchor="middle" fill="var(--nb-foreground)" font-size="12" font-family="var(--nb-font-sans)">LAN / Cluster Clients</text>
+              <rect x="30" y="164" width="150" height="36" rx="7" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
+              <text x="105" y="186" text-anchor="middle" fill="var(--nb-muted-foreground)" font-size="11.5" font-family="var(--nb-font-mono)">mTLS / JWT / CIDR</text>
+
+              {/* Firewall boundary */}
+              <line x1="258" y1="22" x2="258" y2="238" stroke="var(--nb-brand)" stroke-width="2" stroke-dasharray="6 5" />
+              <rect x="210" y="6" width="96" height="22" rx="11" fill="var(--nb-brand-wash)" stroke="var(--nb-brand)" stroke-width="1" />
+              <text x="258" y="21" text-anchor="middle" fill="var(--nb-brand)" font-size="10.5" font-weight="600" font-family="var(--nb-font-mono)">DMZ FIREWALL</text>
+
+              {/* Allowed forward arrow */}
+              <line x1="204" y1="112" x2="328" y2="112" stroke="var(--nb-brand)" stroke-width="2.2" />
+              <polygon points="326,105 339,112 326,119" fill="var(--nb-brand)" />
+              <text x="268" y="102" text-anchor="middle" fill="var(--nb-brand)" font-size="10.5" font-weight="600" font-family="var(--nb-font-mono)">initiate →</text>
+
+              {/* Blocked reverse arrow */}
+              <line x1="336" y1="158" x2="274" y2="158" stroke="var(--nb-danger)" stroke-width="1.8" stroke-dasharray="4 3" />
+              <circle cx="258" cy="158" r="9" fill="var(--nb-card)" stroke="var(--nb-danger)" stroke-width="1.8" />
+              <line x1="253" y1="153" x2="263" y2="163" stroke="var(--nb-danger)" stroke-width="1.8" />
+              <line x1="263" y1="153" x2="253" y2="163" stroke="var(--nb-danger)" stroke-width="1.8" />
+              <text x="298" y="178" text-anchor="middle" fill="var(--nb-danger)" font-size="10.5" font-weight="500" font-family="var(--nb-font-mono)">blocked</text>
+
+              {/* Alcatraz DMZ */}
+              <rect x="344" y="28" width="276" height="204" rx="12" fill="var(--nb-muted)" stroke="var(--nb-brand)" stroke-width="1.5" />
+              <text x="482" y="54" text-anchor="middle" fill="var(--nb-foreground)" font-size="13.5" font-weight="600" font-family="var(--nb-font-sans)">Alcatraz DMZ (Userspace Cells)</text>
+
+              {/* Cell 1 */}
+              <rect x="362" y="70" width="240" height="66" rx="9" fill="var(--nb-card)" stroke="var(--nb-border-strong)" stroke-width="1.2" />
+              <text x="378" y="93" fill="var(--nb-foreground)" font-size="12.5" font-weight="600" font-family="var(--nb-font-mono)">cell: partner-ts</text>
+              <text x="378" y="112" fill="var(--nb-muted-foreground)" font-size="11" font-family="var(--nb-font-sans)">tsnet netstack · 0 overlay listeners</text>
+              <text x="378" y="127" fill="var(--nb-brand)" font-size="10.5" font-family="var(--nb-font-mono)">prefix-checked dial only</text>
+
+              {/* Cell 2 */}
+              <rect x="362" y="150" width="240" height="66" rx="9" fill="var(--nb-card)" stroke="var(--nb-border-strong)" stroke-width="1.2" />
+              <text x="378" y="173" fill="var(--nb-foreground)" font-size="12.5" font-weight="600" font-family="var(--nb-font-mono)">cell: lab-wg / netbird</text>
+              <text x="378" y="192" fill="var(--nb-muted-foreground)" font-size="11" font-family="var(--nb-font-sans)">wireguard-go or embed · no TUN</text>
+              <text x="378" y="207" fill="var(--nb-brand)" font-size="10.5" font-family="var(--nb-font-mono)">separate OS process &amp; identity</text>
+
+              {/* Outbound dial arrows */}
+              <line x1="620" y1="103" x2="692" y2="103" stroke="var(--nb-brand)" stroke-width="2" />
+              <polygon points="690,97 702,103 690,109" fill="var(--nb-brand)" />
+              <text x="658" y="93" text-anchor="middle" fill="var(--nb-muted-foreground)" font-size="10" font-family="var(--nb-font-mono)">dial</text>
+
+              <line x1="620" y1="183" x2="692" y2="183" stroke="var(--nb-brand)" stroke-width="2" />
+              <polygon points="690,177 702,183 690,189" fill="var(--nb-brand)" />
+              <text x="658" y="173" text-anchor="middle" fill="var(--nb-muted-foreground)" font-size="10" font-family="var(--nb-font-mono)">dial</text>
+
+              {/* Untrusted Overlays */}
+              <rect x="706" y="42" width="202" height="176" rx="12" fill="var(--nb-muted)" stroke="var(--nb-border-strong)" stroke-width="1.5" />
+              <text x="807" y="74" text-anchor="middle" fill="var(--nb-foreground)" font-size="14" font-weight="600" font-family="var(--nb-font-sans)">Untrusted Overlays</text>
+              <rect x="724" y="90" width="166" height="34" rx="7" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
+              <text x="807" y="111" text-anchor="middle" fill="var(--nb-foreground)" font-size="12" font-family="var(--nb-font-sans)">Tailscale / Headscale</text>
+              <rect x="724" y="132" width="166" height="34" rx="7" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
+              <text x="807" y="153" text-anchor="middle" fill="var(--nb-foreground)" font-size="12" font-family="var(--nb-font-sans)">WireGuard Peers</text>
+              <rect x="724" y="174" width="166" height="34" rx="7" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
+              <text x="807" y="195" text-anchor="middle" fill="var(--nb-foreground)" font-size="12" font-family="var(--nb-font-sans)">NetBird Networks</text>
+            </svg>
+          </div>
+
+          <div class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {layers.map((layer) => (
+              <div class="rounded-xl border border-border bg-card p-5">
+                <span class="font-mono text-xs font-medium text-brand">{layer.step}</span>
+                <h3 class="mt-2 text-sm font-semibold text-foreground">{layer.title}</h3>
+                <p class="mt-1.5 text-xs leading-relaxed text-muted-foreground">{layer.body}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ---- Capability cards ---- */}
+      <section aria-labelledby="capabilities-heading" class="border-b border-border">
+        <div class="mx-auto max-w-6xl px-4 py-16 sm:px-6">
+          <p class="az-eyebrow">Capabilities</p>
+          <h2 id="capabilities-heading" class="az-h2 mt-2 max-w-2xl">
+            Userspace networking, protocol enforcement, and observability in one binary
+          </h2>
+          <div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {capabilities.map((cap) => (
+              <a
+                href={href(cap.href)}
+                class="group flex flex-col rounded-xl border border-border bg-card p-6 text-inherit no-underline transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-default"
+              >
+                <span class="flex size-9 items-center justify-center rounded-lg bg-brand/10 text-brand">
+                  <Icon name={cap.icon} class="size-5" />
+                </span>
+                <h3 class="mt-4 text-base font-semibold leading-snug text-foreground">{cap.title}</h3>
+                <p class="mt-2 text-sm leading-relaxed text-muted-foreground">{cap.body}</p>
+                <span class="mt-auto pt-4 text-sm font-medium text-foreground opacity-70 transition-opacity group-hover:opacity-100">
+                  Read the guide →
+                </span>
+              </a>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ---- Protocols + Deployment targets ---- */}
+      <section aria-labelledby="protocols-heading" class="border-b border-border bg-muted">
+        <div class="mx-auto grid max-w-6xl gap-12 px-4 py-16 sm:px-6 lg:grid-cols-2">
+          <div>
+            <p class="az-eyebrow">Drivers &amp; Protocols</p>
+            <h2 id="protocols-heading" class="az-h2 mt-2">
+              Explicit per-route forwarding across L4 and L7
+            </h2>
+            <p class="mt-4 text-[0.9375rem] leading-relaxed text-muted-foreground">
+              Every route declares its listen port, protocol, source allowlist, inbound auth mode,
+              and single upstream target. Connections from unlisted CIDRs or untrusted proxies are
+              dropped before application bytes are read.
+            </p>
+            <ul class="mt-5 flex flex-wrap gap-2">
+              {protocols.map((item) => (
+                <li class="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-foreground">
+                  <Icon name="ph:check-circle" class="size-3.5 text-brand" />
+                  {item}
+                </li>
+              ))}
+            </ul>
+            <a href={href("/reference/schema/")} class="az-link mt-4 inline-block text-sm">
+              Cell CRD reference →
+            </a>
+          </div>
+          <div>
+            <p class="az-eyebrow">Deployment Targets</p>
+            <h2 class="az-h2 mt-2">Deploy on NixOS, Compose, or Kubernetes</h2>
+            <p class="mt-4 text-[0.9375rem] leading-relaxed text-muted-foreground">
+              The same <code class="font-mono text-xs">alcatraz.kclj.io/v1alpha1</code> Cell Custom
+              Resource Definition (CRD) drives systemd units on NixOS, hardened containers in Docker
+              Compose, and Pods reconciled by <code class="font-mono text-xs">warden</code> on
+              Kubernetes.
+            </p>
+            <ul class="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {targets.map((target) => (
+                <li>
+                  <a
+                    href={href(target.href)}
+                    class="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3.5 py-3 text-sm font-medium text-foreground no-underline transition-colors hover:border-border-strong"
+                  >
+                    <Icon name={target.icon} class="size-4 text-brand" />
+                    {target.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      {/* ---- Closing CTA ---- */}
+      <section>
+        <div class="mx-auto max-w-6xl px-4 py-16 sm:px-6">
+          <div class="flex flex-col gap-6 rounded-2xl border border-border bg-card p-8 sm:p-10 lg:flex-row lg:items-center lg:justify-between">
+            <div class="max-w-2xl">
+              <h2 class="az-h2">Start with one Cell CRD manifest</h2>
+              <p class="mt-3 text-[0.9375rem] leading-relaxed text-muted-foreground">
+                Alcatraz is pre-release (<code class="font-mono text-xs">v0.1.0</code> scope) and
+                licensed under Apache-2.0. Review the threat model and deployment guides before
+                placing cells in your DMZ segment.
+              </p>
+            </div>
+            <div class="flex shrink-0 flex-wrap gap-3">
+              <LinkButton href={href("/getting-started/quickstart/")} variant="primary" size="lg" icon>
+                Quickstart
+              </LinkButton>
+              <LinkButton href={href("/reference/schema/")} variant="secondary" size="lg">
+                Cell CRD reference
+              </LinkButton>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="border-t border-border bg-muted">
+      <div class="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-10 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div class="flex items-center gap-2">
+          <Logo class="h-4 w-4 text-brand" />
+          <span class="font-medium text-foreground">Alcatraz</span>
+          <span>· Apache License 2.0</span>
+        </div>
+        <nav aria-label="Footer" class="flex flex-wrap gap-x-5 gap-y-2">
+          <a class="az-footer-link" href={href("/overview/")}>Docs</a>
+          <a class="az-footer-link" href={href("/reference/schema/")}>Cell CRD</a>
+          <a class="az-footer-link" href={href("/deploy/homelab-nixos/")}>Deployment</a>
+          <a class="az-footer-link" href={href("/security/threat-model/")}>Security</a>
+          <a class="az-footer-link" href={href("/llms.txt")}>llms.txt</a>
+          <a class="az-footer-link" href={repo} target="_blank" rel="noopener">GitHub</a>
+        </nav>
+      </div>
+    </footer>
+  </div>
+</BaseLayout>
+
+<style>
+  .az-title {
+    font-size: clamp(2.25rem, 1.4rem + 3.4vw, 3.75rem);
+    line-height: 1.05;
+    font-weight: 600;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+  }
+  .az-h2 {
+    font-size: 1.5rem;
+    line-height: 2rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--nb-foreground);
+    text-wrap: balance;
+  }
+  .az-eyebrow {
+    font-family: var(--nb-font-mono);
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--nb-brand);
+  }
+  .az-gradient {
+    background: linear-gradient(100deg, var(--nb-brand) 10%, oklch(0.56 0.14 205) 90%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  :global([data-mode="dark"]) .az-gradient {
+    background-image: linear-gradient(100deg, oklch(0.84 0.1 225) 10%, oklch(0.76 0.13 195) 90%);
+  }
+  .az-hero {
+    background:
+      radial-gradient(60rem 28rem at 85% -10%, color-mix(in oklch, var(--nb-brand) 14%, transparent), transparent 70%),
+      var(--nb-background);
+  }
+  .az-grid {
+    background-image:
+      linear-gradient(to right, var(--nb-border) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--nb-border) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, black 30%, transparent 75%);
+    opacity: 0.55;
+  }
+  .az-link {
+    font-weight: 500;
+    color: var(--nb-foreground);
+    text-decoration: none;
+  }
+  .az-link:hover {
+    color: var(--nb-brand);
+  }
+  .az-footer-link {
+    color: inherit;
+    text-decoration: none;
+  }
+  .az-footer-link:hover {
+    color: var(--nb-foreground);
+  }
+  .az-snippets :global(pre) {
+    margin: 0.75rem 0 0;
+    font-size: 0.8125rem;
+    line-height: 1.6;
+  }
+  .az-snippets :global([data-nb-tabs-content]) {
+    min-width: 0;
+  }
+</style>
