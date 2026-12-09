@@ -1,0 +1,47 @@
+services:
+  friend-ts:
+    image: ghcr.io/kclejeune/alcatraz-cell:0.1.0
+    command:
+      - "--config"
+      - "/etc/alcatraz/cell.yaml"
+      - "--state-dir"
+      - "/var/lib/alcatraz"
+      - "--secrets-dir"
+      - "/run/secrets"
+      - "--require-egress-filter"
+    configs:
+      - source: friend-ts
+        target: /etc/alcatraz/cell.yaml
+    secrets:
+      - friend-ts-authkey
+    volumes:
+      - friend-ts-state:/var/lib/alcatraz
+    # Bind strictly to the host's DMZ-side IP, never 0.0.0.0.
+    ports:
+      - "192.168.50.10:8443:8443"
+      - "192.168.50.10:2222:2222"
+    networks:
+      - friend-ts
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    restart: on-failure
+    user: "65532:65532"
+
+networks:
+  friend-ts:
+    driver_opts:
+      com.docker.network.bridge.name: br-alcatraz-ts
+
+volumes:
+  friend-ts-state: {}
+
+configs:
+  friend-ts:
+    file: ./cells/friend-ts.yaml
+
+secrets:
+  friend-ts-authkey:
+    file: ./secrets/friend-ts-authkey

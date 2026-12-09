@@ -1,0 +1,10 @@
+cell:
+  name: friend-ts
+  namespace: cell-friend-ts
+  persistent: false
+  stateSecretName: friend-ts-state
+  credentialsSecretName: friend-ts-authkey
+  deleteCredentials: false
+warden:
+  serviceAccountName: alcatraz-warden
+  namespace: alcatraz-system

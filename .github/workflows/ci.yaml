@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Unit tests & WireGuard conformance
+        run: go test -count=1 -v ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Build binaries
+        run: |
+          CGO_ENABLED=0 go build -o build/cell ./cmd/cell
+          CGO_ENABLED=0 go build -o build/warden ./cmd/warden
+
+  headscale-conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Tailscale/Headscale conformance suite
+        run: ./test/conformance/run-headscale.sh
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build cell container image
+        run: docker build -t alcatraz-cell:ci .
