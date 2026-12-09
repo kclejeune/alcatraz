@@ -1,0 +1,6 @@
+apiVersion: v2
+name: alcatraz-cell
+description: Per-cell namespace, RBAC, and Cell resource for Alcatraz
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

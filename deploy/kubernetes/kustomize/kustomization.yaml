@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../crd/alcatraz.kclj.io_cells.yaml
+  - ../admission/validating-admission-policy.yaml
+  - warden-rbac.yaml
+  - warden-deployment.yaml

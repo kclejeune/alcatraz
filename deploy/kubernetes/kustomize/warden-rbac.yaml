@@ -1,0 +1,35 @@
+# Warden holds zero cluster-wide Secret verbs. Optional deleteCredentials grants
+# are added per-namespace by the alcatraz-cell Helm chart for a single resourceName.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: alcatraz-warden
+rules:
+  - apiGroups: ["alcatraz.kclj.io"]
+    resources: ["cells", "cells/status"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps", "serviceaccounts", "services"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: alcatraz-warden
+subjects:
+  - kind: ServiceAccount
+    name: alcatraz-warden
+    namespace: alcatraz-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: alcatraz-warden
