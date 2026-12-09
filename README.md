@@ -82,9 +82,9 @@ flowchart LR
 
 - **`cell`:** the Go data-plane binary. One process joins one userspace overlay and serves its
   declared routes.
-- **`warden`:** optional Kubernetes controller that reconciles `Cell` resources into Deployments,
-  Services, NetworkPolicies, and persistent deregister Jobs. It carries no traffic. NixOS and
-  Docker Compose run `cell` directly.
+- **`warden`:** optional Kubernetes controller that reconciles `Cell` Custom Resource Definitions
+  (`cells.alcatraz.kclj.io`) into Deployments, Services, NetworkPolicies, and persistent
+  deregister Jobs. It carries no traffic. NixOS and Docker Compose run `cell` directly.
 - **`ingress`:** whatever the target provides (router and nftables, host ports, or LoadBalancer
   Service). It must preserve the client IP or forward it via PROXY protocol v2 from
   `sources.proxyProtocol.trustedProxies`.
@@ -104,6 +104,10 @@ four properties off-host:
    PROXY v2 from `sources.proxyProtocol.trustedProxies`.
 
 ## Configuration
+
+All deployment targets share the same `alcatraz.kclj.io/v1alpha1` `Cell` schema, published both as
+a Kubernetes Custom Resource Definition (CRD) and as a standalone JSON Schema
+([schema/cell.v1alpha1.json](schema/cell.v1alpha1.json)):
 
 ```yaml
 apiVersion: alcatraz.kclj.io/v1alpha1
@@ -175,10 +179,11 @@ go build -o build/warden ./cmd/warden
 
 ## Documentation and license
 
-- [ROADMAP.md](ROADMAP.md): milestone status, exit gates, and post-MVP plan.
+- [docs/README.md](docs/README.md): full documentation index (also published at `https://alcatraz.kclj.io`).
+- [docs/getting-started/quickstart.md](docs/getting-started/quickstart.md): build, validate, and run a local cell.
+- [docs/reference/schema.md](docs/reference/schema.md): `Cell` CRD and schema reference (`alcatraz.kclj.io/v1alpha1`).
 - [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md): trust boundaries, threat scenarios, and controls.
-- [docs/deploy/homelab-nixos.md](docs/deploy/homelab-nixos.md): NixOS isolated-VLAN runbook.
-- [docs/deploy/aws-tgw.md](docs/deploy/aws-tgw.md): AWS Transit Gateway DMZ runbook.
-- [docs/spikes/netbird-embed.md](docs/spikes/netbird-embed.md): NetBird embedded client evaluation.
+- [docs/deploy/homelab-nixos.md](docs/deploy/homelab-nixos.md), [docs/deploy/compose.md](docs/deploy/compose.md), [docs/deploy/kubernetes.md](docs/deploy/kubernetes.md), [docs/deploy/aws-tgw.md](docs/deploy/aws-tgw.md): deployment guides.
+- [ROADMAP.md](ROADMAP.md): milestone status, exit gates, and post-MVP plan.
 
 Alcatraz is licensed under the [Apache License 2.0](LICENSE).
