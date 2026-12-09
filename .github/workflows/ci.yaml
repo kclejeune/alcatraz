@@ -2,19 +2,44 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
   pull_request:
 
+env:
+  # This repository uses Git SHA-256 object format; ensure actions/checkout
+  # initializes the local workspace with sha256 before fetching refs.
+  GIT_DEFAULT_HASH: sha256
+
+permissions:
+  contents: read
+
 jobs:
-  test:
+  lint:
+    name: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Unit tests & WireGuard conformance
-        run: go test -count=1 -v ./...
+        run: go test -race -count=1 ./...
       - name: Vet
         run: go vet ./...
       - name: Build binaries
@@ -23,18 +48,40 @@ jobs:
           CGO_ENABLED=0 go build -o build/warden ./cmd/warden
 
   headscale-conformance:
+    name: headscale-conformance
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Tailscale/Headscale conformance suite
         run: ./test/conformance/run-headscale.sh
 
+  website:
+    name: website
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run build
+
   docker:
+    name: docker
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build cell container image
         run: docker build -t alcatraz-cell:ci .
