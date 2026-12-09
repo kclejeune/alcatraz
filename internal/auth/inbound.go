@@ -1,0 +1,181 @@
+package auth
+
+import (
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/secrets"
+	"github.com/kclejeune/alcatraz/internal/source"
+	"github.com/kclejeune/alcatraz/internal/tlsutil"
+)
+
+// ErrUnauthorized indicates that an inbound request failed authentication.
+var ErrUnauthorized = errors.New("unauthorized")
+
+// InboundAuthenticator verifies consumer-to-cell requests and returns the authenticated
+// identity string along with any inbound auth/identity headers that must be stripped.
+type InboundAuthenticator interface {
+	Authenticate(r *http.Request) (identity string, stripHeaders []string, err error)
+	MTLSVerifier() *tlsutil.MTLSVerifier
+}
+
+// NewInbound constructs an InboundAuthenticator for the given InboundAuthSpec.
+func NewInbound(
+	spec v1alpha1.InboundAuthSpec,
+	resolver secrets.Resolver,
+) (InboundAuthenticator, error) {
+	switch spec.Mode {
+	case v1alpha1.InboundAuthNone:
+		return &noneAuth{}, nil
+	case v1alpha1.InboundAuthToken:
+		return newTokenAuth(spec.Token, resolver)
+	case v1alpha1.InboundAuthTrustedHeader:
+		return newTrustedHeaderAuth(spec.TrustedHeader, resolver)
+	case v1alpha1.InboundAuthJWT:
+		return newJWTAuth(spec.JWT, resolver)
+	case v1alpha1.InboundAuthMTLS:
+		v, err := tlsutil.NewMTLSVerifier(resolver, spec.MTLS)
+		if err != nil {
+			return nil, err
+		}
+		return &mtlsAuth{verifier: v}, nil
+	default:
+		return nil, fmt.Errorf("unsupported inbound auth mode %q", spec.Mode)
+	}
+}
+
+type noneAuth struct{}
+
+func (*noneAuth) Authenticate(_ *http.Request) (string, []string, error) { return "", nil, nil }
+func (*noneAuth) MTLSVerifier() *tlsutil.MTLSVerifier                    { return nil }
+
+type namedSecret struct {
+	name  string
+	value []byte
+}
+
+type tokenAuth struct {
+	header string
+	tokens []namedSecret
+}
+
+func newTokenAuth(cfg *v1alpha1.TokenAuthConfig, resolver secrets.Resolver) (*tokenAuth, error) {
+	header := cfg.Header
+	if header == "" {
+		header = "X-Alcatraz-Token"
+	}
+	tokens := make([]namedSecret, 0, len(cfg.Tokens))
+	for _, t := range cfg.Tokens {
+		val, err := resolver.Resolve(t.SecretRef)
+		if err != nil {
+			return nil, fmt.Errorf("resolve token %q: %w", t.Name, err)
+		}
+		tokens = append(tokens, namedSecret{name: t.Name, value: val})
+	}
+	return &tokenAuth{header: header, tokens: tokens}, nil
+}
+
+func (a *tokenAuth) Authenticate(r *http.Request) (string, []string, error) {
+	provided := []byte(strings.TrimSpace(r.Header.Get(a.header)))
+	if len(provided) == 0 {
+		return "", []string{a.header}, ErrUnauthorized
+	}
+	var matched string
+	for _, tok := range a.tokens {
+		if subtle.ConstantTimeCompare(provided, tok.value) == 1 {
+			matched = tok.name
+		}
+	}
+	if matched == "" {
+		return "", []string{a.header}, ErrUnauthorized
+	}
+	return "token:" + matched, []string{a.header}, nil
+}
+
+func (a *tokenAuth) MTLSVerifier() *tlsutil.MTLSVerifier { return nil }
+
+type trustedHeaderAuth struct {
+	userHeader   string
+	groupsHeader string
+	mtlsVerifier *tlsutil.MTLSVerifier
+	fromCIDRs    *source.Allowlist
+}
+
+func newTrustedHeaderAuth(
+	cfg *v1alpha1.TrustedHeaderAuthConfig,
+	resolver secrets.Resolver,
+) (*trustedHeaderAuth, error) {
+	a := &trustedHeaderAuth{
+		userHeader:   cfg.UserHeader,
+		groupsHeader: cfg.GroupsHeader,
+	}
+	if cfg.From.MTLS != nil {
+		v, err := tlsutil.NewMTLSVerifier(resolver, cfg.From.MTLS)
+		if err != nil {
+			return nil, fmt.Errorf("trustedHeader from.mtls: %w", err)
+		}
+		a.mtlsVerifier = v
+	}
+	if len(cfg.From.CIDRs) > 0 {
+		allow, err := source.ParseAllowlist(cfg.From.CIDRs)
+		if err != nil {
+			return nil, fmt.Errorf("trustedHeader from.cidrs: %w", err)
+		}
+		a.fromCIDRs = allow
+	}
+	return a, nil
+}
+
+func (a *trustedHeaderAuth) Authenticate(r *http.Request) (string, []string, error) {
+	strip := []string{a.userHeader}
+	if a.groupsHeader != "" {
+		strip = append(strip, a.groupsHeader)
+	}
+
+	if a.mtlsVerifier != nil {
+		if _, err := a.mtlsVerifier.VerifyState(r.TLS); err != nil {
+			return "", strip, fmt.Errorf("%w: proxy mTLS check failed: %v", ErrUnauthorized, err)
+		}
+	}
+	if a.fromCIDRs != nil {
+		ip, ok := source.AddrIP(&netAddrStr{s: r.RemoteAddr})
+		if !ok || !a.fromCIDRs.Contains(ip) {
+			return "", strip, fmt.Errorf(
+				"%w: peer %s not in trustedHeader.from.cidrs",
+				ErrUnauthorized,
+				r.RemoteAddr,
+			)
+		}
+	}
+
+	user := strings.TrimSpace(r.Header.Get(a.userHeader))
+	if user == "" {
+		return "", strip, fmt.Errorf("%w: missing %s header", ErrUnauthorized, a.userHeader)
+	}
+	return "user:" + user, strip, nil
+}
+
+func (a *trustedHeaderAuth) MTLSVerifier() *tlsutil.MTLSVerifier { return a.mtlsVerifier }
+
+type mtlsAuth struct {
+	verifier *tlsutil.MTLSVerifier
+}
+
+func (a *mtlsAuth) Authenticate(r *http.Request) (string, []string, error) {
+	id, err := a.verifier.VerifyState(r.TLS)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %v", ErrUnauthorized, err)
+	}
+	return id, nil, nil
+}
+
+func (a *mtlsAuth) MTLSVerifier() *tlsutil.MTLSVerifier { return a.verifier }
+
+type netAddrStr struct{ s string }
+
+func (n *netAddrStr) Network() string { return "tcp" }
+func (n *netAddrStr) String() string  { return n.s }

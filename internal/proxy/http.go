@@ -1,0 +1,640 @@
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/audit"
+	"github.com/kclejeune/alcatraz/internal/auth"
+	"github.com/kclejeune/alcatraz/internal/driver"
+	"github.com/kclejeune/alcatraz/internal/metrics"
+	"github.com/kclejeune/alcatraz/internal/secrets"
+	"github.com/kclejeune/alcatraz/internal/source"
+	"github.com/kclejeune/alcatraz/internal/telemetry"
+	"github.com/kclejeune/alcatraz/internal/tlsutil"
+)
+
+const (
+	defaultResponseHeaderTimeout = 30 * time.Second
+	defaultMaxHeaderBytes        = 64 << 10 // 64 KiB
+)
+
+type (
+	proxyIPCtxKey      struct{}
+	inboundStripCtxKey struct{}
+)
+
+// L7Route serves http, https, and grpc (h2c or TLS) routes with inbound/upstream auth,
+// per-route limits, audit logging, and Prometheus metrics.
+type L7Route struct {
+	cellName       string
+	route          v1alpha1.RouteSpec
+	bindAddr       string
+	sources        *v1alpha1.SourcePolicy
+	dialer         *driver.Dialer
+	inboundAuth    auth.InboundAuthenticator
+	upstreamPolicy *auth.UpstreamPolicy
+	certReloader   *tlsutil.CertReloader
+	upstreamCA     *tls.Config
+	auditor        *audit.Logger
+	metrics        *metrics.Collector
+	telemetry      *telemetry.Provider
+	logger         *slog.Logger
+
+	mu       sync.Mutex
+	listener net.Listener
+	udpConn  net.PacketConn
+	tlsCfg   *tls.Config
+	server   *http.Server
+	h3Server *http3.Server
+}
+
+// NewL7Route builds an L7Route for http, https, or grpc protocols.
+func NewL7Route(
+	cellName string,
+	route v1alpha1.RouteSpec,
+	bindAddr string,
+	sources *v1alpha1.SourcePolicy,
+	dialer *driver.Dialer,
+	resolver secrets.Resolver,
+	auditor *audit.Logger,
+	m *metrics.Collector,
+	tp *telemetry.Provider,
+	logger *slog.Logger,
+) (*L7Route, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if tp == nil {
+		tp = telemetry.NewNoop()
+	}
+	logger = logger.With("route", route.Name, "protocol", string(route.Listen.Protocol))
+
+	inAuth, err := auth.NewInbound(route.Auth.Inbound, resolver)
+	if err != nil {
+		return nil, fmt.Errorf("route %q inbound auth: %w", route.Name, err)
+	}
+	upPolicy, err := auth.NewUpstreamPolicy(route.Auth.Upstream, resolver, logger)
+	if err != nil {
+		return nil, fmt.Errorf("route %q upstream auth: %w", route.Name, err)
+	}
+
+	var certReloader *tlsutil.CertReloader
+	if route.Listen.HasTLS() {
+		certReloader, err = tlsutil.NewCertReloader(
+			resolver,
+			route.Listen.TLS.CertRef,
+			route.Listen.TLS.KeyRef,
+			logger,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("route %q listener TLS: %w", route.Name, err)
+		}
+	}
+
+	var upTLS *tls.Config
+	useUpstreamTLS := route.Upstream.TLS != nil && route.Upstream.TLS.Mode == "reoriginate"
+	if upPolicy.MTLSReloader() != nil && !useUpstreamTLS {
+		return nil, fmt.Errorf(
+			"route %q: upstream mTLS requires upstream.tls.mode \"reoriginate\"",
+			route.Name,
+		)
+	}
+	if useUpstreamTLS {
+		caPool, err := tlsutil.LoadCAPool(resolver, route.Upstream.TLS.CARef)
+		if err != nil {
+			return nil, fmt.Errorf("route %q upstream TLS: %w", route.Name, err)
+		}
+		serverName := route.Upstream.TLS.ServerName
+		if serverName == "" {
+			serverName = route.Upstream.Host
+		}
+		upTLS = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    caPool,
+			ServerName: serverName,
+		}
+		if route.Listen.Protocol == v1alpha1.ProtocolGRPC {
+			upTLS.NextProtos = []string{"h2"}
+		}
+		if rel := upPolicy.MTLSReloader(); rel != nil {
+			upTLS.GetClientCertificate = rel.GetClientCertificate
+		}
+	}
+
+	return &L7Route{
+		cellName:       cellName,
+		route:          route,
+		bindAddr:       bindAddr,
+		sources:        sources,
+		dialer:         dialer,
+		inboundAuth:    inAuth,
+		upstreamPolicy: upPolicy,
+		certReloader:   certReloader,
+		upstreamCA:     upTLS,
+		auditor:        auditor,
+		metrics:        m,
+		telemetry:      tp,
+		logger:         logger,
+	}, nil
+}
+
+func (r *L7Route) Listen(ctx context.Context) (net.Addr, error) {
+	addr := net.JoinHostPort(r.bindAddr, strconv.Itoa(r.route.Listen.Port))
+	var lc net.ListenConfig
+	rawLn, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen %s for route %q: %w", addr, r.route.Name, err)
+	}
+	wrapped, err := source.WrapListener(rawLn, r.sources)
+	if err != nil {
+		_ = rawLn.Close()
+		return nil, err
+	}
+
+	var ln net.Listener = wrapped
+	var tc *tls.Config
+	if r.route.Listen.HasTLS() {
+		tc = &tls.Config{
+			MinVersion:     tls.VersionTLS12,
+			GetCertificate: r.certReloader.GetCertificate,
+			NextProtos:     []string{"h2", "http/1.1"},
+		}
+		if mv := r.inboundAuth.MTLSVerifier(); mv != nil {
+			mv.ApplyToTLSConfig(tc)
+		}
+		ln = tls.NewListener(wrapped, tc)
+	}
+
+	var udpPC net.PacketConn
+	if r.route.Listen.Protocol == v1alpha1.ProtocolHTTPS && r.route.Listen.HTTP3 {
+		allow, err := source.ParseAllowlist(r.sources.CIDRs)
+		if err != nil {
+			_ = ln.Close()
+			return nil, err
+		}
+		// Bind UDP on the exact same address/port as the TCP HTTPS listener.
+		rawPC, err := lc.ListenPacket(ctx, "udp", rawLn.Addr().String())
+		if err != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf(
+				"listen udp (http3) %s for route %q: %w",
+				rawLn.Addr().String(),
+				r.route.Name,
+				err,
+			)
+		}
+		udpPC = &allowlistPacketConn{PacketConn: rawPC, allowlist: allow}
+		r.logger.Info("http3/quic listening", "addr", rawPC.LocalAddr().String())
+	}
+
+	r.mu.Lock()
+	r.listener = ln
+	r.udpConn = udpPC
+	r.tlsCfg = tc
+	r.mu.Unlock()
+	r.logger.Info("listening", "addr", rawLn.Addr().String())
+	return rawLn.Addr(), nil
+}
+
+func (r *L7Route) Serve(ctx context.Context) error {
+	r.mu.Lock()
+	ln := r.listener
+	udpPC := r.udpConn
+	baseTLS := r.tlsCfg
+	r.mu.Unlock()
+	if ln == nil {
+		return errors.New("l7 route listener not started")
+	}
+
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	defer cancelServe()
+
+	if r.certReloader != nil {
+		go r.certReloader.Watch(serveCtx)
+	}
+	if rel := r.upstreamPolicy.MTLSReloader(); rel != nil {
+		go rel.Watch(serveCtx)
+	}
+
+	dialTimeout := defaultDialTimeout
+	idleTimeout := defaultIdleTimeout
+	respHeaderTimeout := defaultResponseHeaderTimeout
+	maxHeaderBytes := defaultMaxHeaderBytes
+	maxConns := defaultMaxConns
+	if r.route.Limits != nil {
+		if r.route.Limits.DialTimeout.Duration > 0 {
+			dialTimeout = r.route.Limits.DialTimeout.Duration
+		}
+		if r.route.Limits.IdleTimeout.Duration > 0 {
+			idleTimeout = r.route.Limits.IdleTimeout.Duration
+		}
+		if r.route.Limits.ResponseHeaderTimeout.Duration > 0 {
+			respHeaderTimeout = r.route.Limits.ResponseHeaderTimeout.Duration
+		}
+		if r.route.Limits.MaxHeaderBytes > 0 {
+			maxHeaderBytes = r.route.Limits.MaxHeaderBytes
+		}
+		if r.route.Limits.MaxConns > 0 {
+			maxConns = r.route.Limits.MaxConns
+		}
+	}
+
+	scheme := "http"
+	if r.upstreamCA != nil {
+		scheme = "https"
+	}
+	upstreamHostPort := net.JoinHostPort(r.route.Upstream.Host, strconv.Itoa(r.route.Upstream.Port))
+	targetURL := &url.URL{Scheme: scheme, Host: upstreamHostPort}
+
+	tr := &http.Transport{
+		DialContext: func(dCtx context.Context, _, _ string) (net.Conn, error) {
+			tCtx, cancel := context.WithTimeout(dCtx, dialTimeout)
+			defer cancel()
+			return r.dialer.DialTarget(tCtx, "tcp", r.route.Upstream.Host, r.route.Upstream.Port)
+		},
+		TLSClientConfig:        r.upstreamCA,
+		ResponseHeaderTimeout:  respHeaderTimeout,
+		IdleConnTimeout:        idleTimeout,
+		MaxResponseHeaderBytes: int64(maxHeaderBytes),
+		ForceAttemptHTTP2: r.route.Listen.Protocol == v1alpha1.ProtocolGRPC ||
+			r.upstreamCA != nil,
+	}
+	defer tr.CloseIdleConnections()
+	if r.route.Listen.Protocol == v1alpha1.ProtocolGRPC && r.upstreamCA == nil {
+		// Unencrypted HTTP/2 (h2c) to upstream gRPC server.
+		var p http.Protocols
+		p.SetUnencryptedHTTP2(true)
+		tr.Protocols = &p
+	}
+
+	rp := &httputil.ReverseProxy{
+		Transport: tr,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(targetURL)
+			if r.route.Upstream.HostHeader == "consumer" {
+				pr.Out.Host = pr.In.Host
+			}
+			// Apply upstream header stripping and credential injection AFTER ReverseProxy
+			// strips hop-by-hop headers so a client cannot strip injected credentials via
+			// Connection:.
+			stripHeaders, _ := pr.In.Context().Value(inboundStripCtxKey{}).([]string)
+			r.upstreamPolicy.Apply(pr.Out, stripHeaders)
+			// Strip W3C trace headers before untrusted overlays unless explicitly opted in.
+			pr.Out.Header.Del("Traceparent")
+			pr.Out.Header.Del("Tracestate")
+			if r.telemetry.PropagateToUpstream() {
+				r.telemetry.Propagator().
+					Inject(pr.In.Context(), propagation.HeaderCarrier(pr.Out.Header))
+			}
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			r.logger.Warn("upstream proxy error", "error", err)
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		},
+	}
+
+	sem := make(chan struct{}, maxConns)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+
+		start := time.Now()
+		proxyIP, _ := req.Context().Value(proxyIPCtxKey{}).(string)
+
+		parentCtx := r.telemetry.Propagator().
+			Extract(req.Context(), propagation.HeaderCarrier(req.Header))
+		spanCtx, span := r.telemetry.Tracer().Start(
+			parentCtx,
+			"alcatraz.l7",
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(
+				attribute.String("alcatraz.cell", r.cellName),
+				attribute.String("alcatraz.route", r.route.Name),
+				attribute.String("alcatraz.protocol", string(r.route.Listen.Protocol)),
+				attribute.String("http.request.method", req.Method),
+				attribute.String("url.path", req.URL.Path),
+			),
+		)
+		defer span.End()
+		req = req.WithContext(spanCtx)
+
+		identity, stripHeaders, err := r.inboundAuth.Authenticate(req)
+		if err != nil {
+			span.SetStatus(codes.Error, "unauthorized")
+			span.SetAttributes(attribute.Int("http.response.status_code", http.StatusUnauthorized))
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			r.recordAudit(
+				spanCtx,
+				start,
+				req,
+				proxyIP,
+				upstreamHostPort,
+				0,
+				0,
+				http.StatusUnauthorized,
+				"auth_failed",
+				"",
+			)
+			return
+		}
+		if identity != "" {
+			span.SetAttributes(attribute.String("alcatraz.identity", identity))
+		}
+
+		bodyCounter := &countingReadCloser{ReadCloser: req.Body}
+		req.Body = bodyCounter
+		req = req.WithContext(context.WithValue(spanCtx, inboundStripCtxKey{}, stripHeaders))
+
+		cw := &countingResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		if udpPC != nil && req.ProtoMajor < 3 {
+			if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+				cw.Header().Set("Alt-Svc", fmt.Sprintf(`h3=":%d"; ma=2592000`, tcpAddr.Port))
+			}
+		}
+		reason := "ok"
+		defer func() {
+			if rec := recover(); rec != nil {
+				reason = "aborted"
+				span.SetStatus(codes.Error, "aborted")
+				span.SetAttributes(
+					attribute.Int("http.response.status_code", cw.status),
+					attribute.Int64("alcatraz.bytes_in", bodyCounter.n),
+					attribute.Int64("alcatraz.bytes_out", cw.bytesWritten),
+				)
+				r.recordAudit(
+					spanCtx,
+					start,
+					req,
+					proxyIP,
+					upstreamHostPort,
+					bodyCounter.n,
+					cw.bytesWritten,
+					cw.status,
+					reason,
+					identity,
+				)
+				panic(rec)
+			}
+			span.SetAttributes(
+				attribute.Int("http.response.status_code", cw.status),
+				attribute.Int64("alcatraz.bytes_in", bodyCounter.n),
+				attribute.Int64("alcatraz.bytes_out", cw.bytesWritten),
+			)
+			if cw.status >= 500 {
+				span.SetStatus(codes.Error, http.StatusText(cw.status))
+			}
+			r.recordAudit(
+				spanCtx,
+				start,
+				req,
+				proxyIP,
+				upstreamHostPort,
+				bodyCounter.n,
+				cw.bytesWritten,
+				cw.status,
+				reason,
+				identity,
+			)
+		}()
+
+		rp.ServeHTTP(cw, req)
+	})
+
+	// Never set http.Server.WriteTimeout so streaming gRPC, SSE, and WebSockets are not killed.
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		ConnContext: func(cCtx context.Context, c net.Conn) context.Context {
+			if ip := extractProxyIP(c); ip != "" {
+				return context.WithValue(cCtx, proxyIPCtxKey{}, ip)
+			}
+			return cCtx
+		},
+	}
+	if r.route.Listen.Protocol == v1alpha1.ProtocolGRPC && !r.route.Listen.HasTLS() {
+		var p http.Protocols
+		p.SetHTTP1(true)
+		p.SetUnencryptedHTTP2(true)
+		srv.Protocols = &p
+	}
+
+	var h3Srv *http3.Server
+	if udpPC != nil && baseTLS != nil {
+		h3TLS := baseTLS.Clone()
+		h3TLS.NextProtos = []string{http3.NextProtoH3}
+		h3Srv = &http3.Server{
+			Handler:        handler,
+			TLSConfig:      h3TLS,
+			MaxHeaderBytes: maxHeaderBytes,
+			QUICConfig:     &quic.Config{MaxIdleTimeout: idleTimeout},
+		}
+	}
+
+	r.mu.Lock()
+	r.server = srv
+	r.h3Server = h3Srv
+	r.mu.Unlock()
+
+	if h3Srv != nil {
+		go func() {
+			if err := h3Srv.Serve(
+				udpPC,
+			); err != nil && !errors.Is(err, http.ErrServerClosed) &&
+				!errors.Is(err, net.ErrClosed) {
+				r.logger.Warn("http3 server error", "error", err)
+			}
+		}()
+	}
+
+	go func() {
+		<-serveCtx.Done()
+		sCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sCtx)
+		if h3Srv != nil {
+			_ = h3Srv.Close()
+		}
+		if udpPC != nil {
+			_ = udpPC.Close()
+		}
+	}()
+
+	err := srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func (r *L7Route) Close() error {
+	r.mu.Lock()
+	srv := r.server
+	h3Srv := r.h3Server
+	ln := r.listener
+	udpPC := r.udpConn
+	r.mu.Unlock()
+	if h3Srv != nil {
+		_ = h3Srv.Close()
+	}
+	if udpPC != nil {
+		_ = udpPC.Close()
+	}
+	if srv != nil {
+		sCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return srv.Shutdown(sCtx)
+	}
+	if ln != nil {
+		return ln.Close()
+	}
+	return nil
+}
+
+// allowlistPacketConn drops UDP datagrams from peers outside the route's source CIDR allowlist.
+type allowlistPacketConn struct {
+	net.PacketConn
+	allowlist *source.Allowlist
+}
+
+func (a *allowlistPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, addr, err := a.PacketConn.ReadFrom(p)
+		if err != nil {
+			return 0, nil, err
+		}
+		if ip, ok := source.AddrIP(addr); ok && a.allowlist.Contains(ip) {
+			return n, addr, nil
+		}
+	}
+}
+
+func (r *L7Route) recordAudit(
+	ctx context.Context,
+	start time.Time,
+	req *http.Request,
+	proxyIP, upstream string,
+	bytesIn, bytesOut int64,
+	status int,
+	reason, identity string,
+) {
+	if r.metrics != nil {
+		r.metrics.RecordConnection(
+			r.cellName,
+			r.route.Name,
+			string(r.route.Listen.Protocol),
+			strconv.Itoa(status),
+			bytesIn,
+			bytesOut,
+		)
+	}
+	if r.auditor != nil {
+		traceID, spanID := telemetry.TraceIDs(ctx)
+		r.auditor.Log(audit.Event{
+			Timestamp:   time.Now().UTC(),
+			Cell:        r.cellName,
+			Route:       r.route.Name,
+			Source:      req.RemoteAddr,
+			Proxy:       proxyIP,
+			Upstream:    upstream,
+			BytesIn:     bytesIn,
+			BytesOut:    bytesOut,
+			DurationMs:  time.Since(start).Milliseconds(),
+			CloseReason: reason,
+			Identity:    identity,
+			Method:      req.Method,
+			Path:        req.URL.Path,
+			Status:      status,
+			TraceID:     traceID,
+			SpanID:      spanID,
+		})
+	}
+}
+
+type countingResponseWriter struct {
+	http.ResponseWriter
+	status       int
+	bytesWritten int64
+}
+
+func (w *countingResponseWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *countingResponseWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.bytesWritten += int64(n)
+	return n, err
+}
+
+func (w *countingResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *countingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, errors.New("hijacking not supported")
+}
+
+func (w *countingResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+type countingReadCloser struct {
+	io.ReadCloser
+	n int64
+}
+
+func (r *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	r.n += int64(n)
+	return n, err
+}
+
+func extractProxyIP(c net.Conn) string {
+	if cc, ok := c.(*source.ClientConn); ok {
+		if ip := cc.ProxyIP(); ip.IsValid() {
+			return ip.String()
+		}
+	}
+	if tc, ok := c.(*tls.Conn); ok {
+		if cc, ok := tc.NetConn().(*source.ClientConn); ok {
+			if ip := cc.ProxyIP(); ip.IsValid() {
+				return ip.String()
+			}
+		}
+	}
+	return ""
+}
