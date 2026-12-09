@@ -1,0 +1,18 @@
+# Hermetic conformance test harness for M1 (Headscale + WireGuard peer + TCP echo server).
+# Usage: docker compose -f test/conformance/docker-compose.yaml up -d
+services:
+  headscale:
+    image: headscale/headscale:0.25
+    command: ["serve"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./headscale/config.yaml:/etc/headscale/config.yaml:ro
+      - headscale-data:/var/lib/headscale
+
+  tcp-echo:
+    image: busybox:1.37
+    command: ["nc", "-lk", "-p", "9000", "-e", "cat"]
+
+volumes:
+  headscale-data: {}
