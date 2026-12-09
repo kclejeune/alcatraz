@@ -44,8 +44,8 @@ jobs:
         run: go vet ./...
       - name: Build binaries
         run: |
-          CGO_ENABLED=0 go build -o build/cell ./cmd/cell
-          CGO_ENABLED=0 go build -o build/warden ./cmd/warden
+          CGO_ENABLED=0 go build -o build/alcatraz-cell ./cmd/cell
+          CGO_ENABLED=0 go build -o build/alcatraz-warden ./cmd/warden
 
   headscale-conformance:
     name: headscale-conformance
@@ -57,6 +57,29 @@ jobs:
           go-version-file: go.mod
       - name: Tailscale/Headscale conformance suite
         run: ./test/conformance/run-headscale.sh
+
+  netbird-conformance:
+    name: netbird-conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: NetBird driver conformance suite
+        run: ./test/conformance/run-netbird.sh
+
+  k8s-conformance:
+    name: k8s-conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install kind
+        uses: helm/kind-action@v1
+        with:
+          create_cluster: false
+      - name: Kubernetes CRD, admission policy, and warden conformance
+        run: ./test/conformance/run-k8s-kind.sh
 
   website:
     name: website
@@ -85,3 +108,65 @@ jobs:
       - uses: actions/checkout@v5
       - name: Build cell container image
         run: docker build -t alcatraz-cell:ci .
+      - name: Build warden container image
+        run: docker build -f Dockerfile.warden -t alcatraz-warden:ci .
+
+  release:
+    name: release
+    needs:
+      - lint
+      - test
+      - headscale-conformance
+      - netbird-conformance
+      - k8s-conformance
+      - website
+      - docker
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: GoReleaser
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push cell image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/alcatraz-cell:${{ github.ref_name }}
+            ghcr.io/${{ github.repository_owner }}/alcatraz-cell:latest
+      - name: Build and push warden image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.warden
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/alcatraz-warden:${{ github.ref_name }}
+            ghcr.io/${{ github.repository_owner }}/alcatraz-warden:latest
