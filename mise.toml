@@ -1,0 +1,26 @@
+[tools]
+go = "1.27"
+golangci-lint = "2.15"
+
+[env]
+CGO_ENABLED = "0"
+
+[tasks.lint]
+description = "Lint and format Go code"
+sources = ["**/*.go", "go.mod", "go.sum"]
+run = ["golangci-lint run --fix"]
+
+[tasks.test]
+description = "Run unit tests"
+sources = ["**/*.go", "go.mod", "go.sum"]
+run = ["go test ./..."]
+
+[tasks.build]
+description = "Build the cell binary"
+sources = ["**/*.go", "go.mod", "go.sum"]
+outputs = ["build/cell"]
+run = ["go build -o build/cell ./cmd/cell"]
+
+[tasks.check]
+description = "Lint, test, and build"
+depends = ["lint", "test", "build"]

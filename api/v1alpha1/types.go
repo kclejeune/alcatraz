@@ -1,0 +1,407 @@
+package v1alpha1
+
+import (
+	"encoding/json"
+	"time"
+)
+
+const (
+	Group      = "alcatraz.kclj.io"
+	Version    = "v1alpha1"
+	APIVersion = Group + "/" + Version
+	KindCell   = "Cell"
+
+	DefaultEphemeralTTL = 24 * time.Hour
+)
+
+// Protocol defines the listener/proxy protocol for a route.
+type Protocol string
+
+const (
+	ProtocolTCP            Protocol = "tcp"
+	ProtocolUDP            Protocol = "udp"
+	ProtocolTLSPassthrough Protocol = "tls-passthrough"
+	ProtocolHTTP           Protocol = "http"
+	ProtocolHTTPS          Protocol = "https"
+	ProtocolGRPC           Protocol = "grpc"
+)
+
+// LifecycleMode defines whether a cell is persistent or ephemeral (TTL-bounded).
+type LifecycleMode string
+
+const (
+	LifecyclePersistent LifecycleMode = "persistent"
+	LifecycleEphemeral  LifecycleMode = "ephemeral"
+)
+
+// InboundAuthMode defines how consumer-to-cell requests are authenticated.
+type InboundAuthMode string
+
+const (
+	InboundAuthNone          InboundAuthMode = "none"
+	InboundAuthToken         InboundAuthMode = "token"
+	InboundAuthTrustedHeader InboundAuthMode = "trustedHeader"
+	InboundAuthJWT           InboundAuthMode = "jwt"
+	InboundAuthMTLS          InboundAuthMode = "mtls"
+)
+
+// UpstreamAuthMode defines how cell-to-upstream requests are authenticated.
+type UpstreamAuthMode string
+
+const (
+	UpstreamAuthPassthrough  UpstreamAuthMode = "passthrough"
+	UpstreamAuthInjectHeader UpstreamAuthMode = "injectHeader"
+	UpstreamAuthMTLS         UpstreamAuthMode = "mtls"
+)
+
+// ObjectMeta holds minimal Kubernetes-compatible metadata shared across all targets.
+type ObjectMeta struct {
+	Name        string            `json:"name"`
+	Namespace   string            `json:"namespace,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
+
+// Cell is the top-level configuration schema shared by file configs, NixOS, Compose, and
+// Kubernetes.
+type Cell struct {
+	APIVersion string     `json:"apiVersion"`
+	Kind       string     `json:"kind"`
+	Metadata   ObjectMeta `json:"metadata"`
+	Spec       CellSpec   `json:"spec"`
+	Status     CellStatus `json:"status,omitempty"`
+}
+
+// CellSpec defines the desired state of a Cell.
+type CellSpec struct {
+	Enabled   *bool           `json:"enabled,omitempty"`
+	Listen    *ListenDefaults `json:"listen,omitempty"`
+	Metrics   *EndpointConfig `json:"metrics,omitempty"`
+	Health    *EndpointConfig `json:"health,omitempty"`
+	Telemetry *TelemetrySpec  `json:"telemetry,omitempty"`
+	Overlay   OverlaySpec     `json:"overlay"`
+	Lifecycle LifecycleSpec   `json:"lifecycle,omitempty"`
+	Isolation string          `json:"isolation,omitempty"`
+	Sources   *SourcePolicy   `json:"sources,omitempty"`
+	Exposure  *ExposureSpec   `json:"exposure,omitempty"`
+	Routes    []RouteSpec     `json:"routes"`
+}
+
+// IsEnabled returns whether the cell is enabled (defaults to true).
+func (s *CellSpec) IsEnabled() bool {
+	return s.Enabled == nil || *s.Enabled
+}
+
+// ListenDefaults sets the default bind address for routes, health, and metrics listeners.
+type ListenDefaults struct {
+	Address string `json:"address,omitempty"`
+}
+
+// EndpointConfig configures a secondary listener (health or metrics).
+type EndpointConfig struct {
+	Address string        `json:"address,omitempty"`
+	Port    int           `json:"port"`
+	Sources *SourcePolicy `json:"sources,omitempty"`
+}
+
+// EffectiveAddress resolves the bind address for an endpoint, falling back to the cell default.
+func (e *EndpointConfig) EffectiveAddress(cellDefault string) string {
+	if e != nil && e.Address != "" {
+		return e.Address
+	}
+	return cellDefault
+}
+
+// TelemetrySpec configures optional OpenTelemetry trace export.
+type TelemetrySpec struct {
+	OTLP                *OTLPSpec `json:"otlp,omitempty"`
+	SampleRate          *float64  `json:"sampleRate,omitempty"`
+	PropagateToUpstream bool      `json:"propagateToUpstream,omitempty"`
+}
+
+// EffectiveSampleRate returns the configured sample rate, defaulting to 1.0.
+func (t *TelemetrySpec) EffectiveSampleRate() float64 {
+	if t == nil || t.SampleRate == nil {
+		return 1.0
+	}
+	return *t.SampleRate
+}
+
+// OTLPSpec configures an OTLP trace exporter endpoint.
+type OTLPSpec struct {
+	Endpoint   string     `json:"endpoint"`
+	Protocol   string     `json:"protocol,omitempty"` // "grpc" | "http" (default "grpc")
+	Insecure   bool       `json:"insecure,omitempty"`
+	CARef      *SecretRef `json:"caRef,omitempty"`
+	HeadersRef *SecretRef `json:"headersRef,omitempty"`
+}
+
+// SecretRef identifies a single secret value across Kubernetes, Compose, and NixOS.
+type SecretRef struct {
+	Name string `json:"name"`
+	Key  string `json:"key,omitempty"`
+}
+
+// OverlaySpec configures which overlay driver the cell joins and its credentials.
+type OverlaySpec struct {
+	Driver         string          `json:"driver"`
+	CredentialsRef *SecretRef      `json:"credentialsRef,omitempty"`
+	Tailscale      json.RawMessage `json:"tailscale,omitempty"`
+	WireGuard      json.RawMessage `json:"wireguard,omitempty"`
+	NetBird        json.RawMessage `json:"netbird,omitempty"`
+}
+
+// DriverConfig returns the raw JSON config block matching OverlaySpec.Driver.
+func (o *OverlaySpec) DriverConfig() json.RawMessage {
+	switch o.Driver {
+	case "tailscale":
+		return o.Tailscale
+	case "wireguard":
+		return o.WireGuard
+	case "netbird":
+		return o.NetBird
+	default:
+		return nil
+	}
+}
+
+// LifecycleSpec controls persistent vs. ephemeral TTL behavior.
+type LifecycleSpec struct {
+	Mode              LifecycleMode `json:"mode,omitempty"`
+	TTL               Duration      `json:"ttl,omitempty"`
+	DeleteCredentials bool          `json:"deleteCredentials,omitempty"`
+}
+
+// EffectiveMode returns the lifecycle mode, defaulting to persistent when unset.
+func (l *LifecycleSpec) EffectiveMode() LifecycleMode {
+	if l.Mode == "" {
+		return LifecyclePersistent
+	}
+	return l.Mode
+}
+
+// EffectiveTTL returns the TTL for an ephemeral cell, defaulting to 24h when unset.
+func (l *LifecycleSpec) EffectiveTTL() time.Duration {
+	if l.EffectiveMode() != LifecycleEphemeral {
+		return 0
+	}
+	if l.TTL.Duration <= 0 {
+		return DefaultEphemeralTTL
+	}
+	return l.TTL.Duration
+}
+
+// SourcePolicy controls source CIDR allowlists and optional PROXY protocol v2 parsing.
+type SourcePolicy struct {
+	CIDRs         []string           `json:"cidrs,omitempty"`
+	ProxyProtocol *ProxyProtocolSpec `json:"proxyProtocol,omitempty"`
+}
+
+// ProxyProtocolSpec configures PROXY protocol v2 parsing from trusted L4 proxies.
+type ProxyProtocolSpec struct {
+	Version        string   `json:"version,omitempty"`
+	TrustedProxies []string `json:"trustedProxies"`
+}
+
+// ExposureSpec configures Kubernetes Service exposure (ignored on Compose and NixOS).
+type ExposureSpec struct {
+	ServiceType           string            `json:"serviceType,omitempty"`
+	ExternalTrafficPolicy string            `json:"externalTrafficPolicy,omitempty"`
+	Annotations           map[string]string `json:"annotations,omitempty"`
+}
+
+// RouteSpec maps one consumer-side listener to one declared overlay upstream.
+type RouteSpec struct {
+	Name     string          `json:"name"`
+	Enabled  *bool           `json:"enabled,omitempty"`
+	Listen   RouteListenSpec `json:"listen"`
+	Upstream UpstreamSpec    `json:"upstream"`
+	Sources  *SourcePolicy   `json:"sources,omitempty"`
+	Auth     RouteAuthSpec   `json:"auth"`
+	Limits   *RouteLimits    `json:"limits,omitempty"`
+}
+
+// IsEnabled returns whether the route is enabled (defaults to true).
+func (r *RouteSpec) IsEnabled() bool {
+	return r.Enabled == nil || *r.Enabled
+}
+
+// EffectiveSources returns the route's effective source policy, inheriting cell defaults when
+// unset.
+func (r *RouteSpec) EffectiveSources(cellDefault *SourcePolicy) *SourcePolicy {
+	if r.Sources == nil {
+		return cellDefault
+	}
+	res := &SourcePolicy{
+		CIDRs:         r.Sources.CIDRs,
+		ProxyProtocol: r.Sources.ProxyProtocol,
+	}
+	if len(res.CIDRs) == 0 && cellDefault != nil {
+		res.CIDRs = cellDefault.CIDRs
+	}
+	if res.ProxyProtocol == nil && cellDefault != nil {
+		res.ProxyProtocol = cellDefault.ProxyProtocol
+	}
+	return res
+}
+
+// EffectiveAddress resolves the route bind address, falling back to the cell default.
+func (r *RouteSpec) EffectiveAddress(cellDefault string) string {
+	if r.Listen.Address != "" {
+		return r.Listen.Address
+	}
+	return cellDefault
+}
+
+// RouteListenSpec configures the consumer-facing listener for a route.
+type RouteListenSpec struct {
+	Address  string             `json:"address,omitempty"`
+	Port     int                `json:"port"`
+	Protocol Protocol           `json:"protocol"`
+	TLS      *ListenerTLSConfig `json:"tls,omitempty"`
+	SNI      []string           `json:"sni,omitempty"`
+	HTTP3    bool               `json:"http3,omitempty"`
+}
+
+// HasTLS returns true if the listener terminates TLS.
+func (l *RouteListenSpec) HasTLS() bool {
+	if l.Protocol == ProtocolHTTPS {
+		return true
+	}
+	return l.Protocol == ProtocolGRPC && l.TLS != nil
+}
+
+// ListenerTLSConfig specifies single-value certificate and key secret references.
+type ListenerTLSConfig struct {
+	CertRef SecretRef `json:"certRef"`
+	KeyRef  SecretRef `json:"keyRef"`
+}
+
+// UpstreamSpec identifies the single overlay destination for a route.
+type UpstreamSpec struct {
+	Host       string             `json:"host"`
+	Port       int                `json:"port"`
+	TLS        *UpstreamTLSConfig `json:"tls,omitempty"`
+	HostHeader string             `json:"hostHeader,omitempty"`
+}
+
+// UpstreamTLSConfig configures TLS between the cell and the overlay upstream.
+type UpstreamTLSConfig struct {
+	Mode       string     `json:"mode,omitempty"` // "none" | "reoriginate"
+	ServerName string     `json:"serverName,omitempty"`
+	CARef      *SecretRef `json:"caRef,omitempty"`
+}
+
+// RouteAuthSpec configures inbound (consumer-to-cell) and upstream (cell-to-upstream) auth.
+type RouteAuthSpec struct {
+	Inbound  InboundAuthSpec   `json:"inbound"`
+	Upstream *UpstreamAuthSpec `json:"upstream,omitempty"`
+}
+
+// InboundAuthSpec configures how consumers authenticate to the cell.
+type InboundAuthSpec struct {
+	Mode                 InboundAuthMode          `json:"mode"`
+	AllowUnauthenticated bool                     `json:"allowUnauthenticated,omitempty"`
+	Token                *TokenAuthConfig         `json:"token,omitempty"`
+	TrustedHeader        *TrustedHeaderAuthConfig `json:"trustedHeader,omitempty"`
+	JWT                  *JWTAuthConfig           `json:"jwt,omitempty"`
+	MTLS                 *MTLSAuthConfig          `json:"mtls,omitempty"`
+}
+
+// TokenAuthConfig authenticates consumers using named shared secrets in a header.
+type TokenAuthConfig struct {
+	Header string       `json:"header,omitempty"`
+	Tokens []NamedToken `json:"tokens"`
+}
+
+// NamedToken binds a logical token name (for audit logs and rotation) to a secret.
+type NamedToken struct {
+	Name      string    `json:"name"`
+	SecretRef SecretRef `json:"secretRef"`
+}
+
+// TrustedHeaderAuthConfig trusts identity headers asserted by a verified upstream proxy.
+type TrustedHeaderAuthConfig struct {
+	UserHeader   string            `json:"userHeader"`
+	GroupsHeader string            `json:"groupsHeader,omitempty"`
+	From         *TrustedProxySpec `json:"from"`
+}
+
+// TrustedProxySpec identifies the L7 auth proxy allowed to assert trusted identity headers.
+type TrustedProxySpec struct {
+	MTLS  *MTLSAuthConfig `json:"mtls,omitempty"`
+	CIDRs []string        `json:"cidrs,omitempty"`
+}
+
+// JWTAuthConfig verifies signed JWT assertions (e.g. Cloudflare Access or OIDC).
+type JWTAuthConfig struct {
+	Header    string     `json:"header,omitempty"`
+	Issuer    string     `json:"issuer"`
+	Audiences []string   `json:"audiences"`
+	JWKS      JWKSConfig `json:"jwks"`
+}
+
+// JWKSConfig supplies JWT verification keys from a remote URL or a static secret.
+type JWKSConfig struct {
+	URL       string     `json:"url,omitempty"`
+	SecretRef *SecretRef `json:"secretRef,omitempty"`
+}
+
+// MTLSAuthConfig verifies client certificates against a CA bundle and SAN allowlist.
+type MTLSAuthConfig struct {
+	CARef       SecretRef     `json:"caRef"`
+	AllowedSANs *SANAllowlist `json:"allowedSANs,omitempty"`
+	AnyFromCA   bool          `json:"anyFromCA,omitempty"`
+}
+
+// SANAllowlist restricts client certificates by DNS or URI Subject Alternative Names.
+type SANAllowlist struct {
+	DNS []string `json:"dns,omitempty"`
+	URI []string `json:"uri,omitempty"`
+}
+
+// UpstreamAuthSpec configures credentials presented by the cell to the upstream.
+type UpstreamAuthSpec struct {
+	Mode         UpstreamAuthMode    `json:"mode"`
+	StripHeaders []string            `json:"stripHeaders,omitempty"`
+	InjectHeader *InjectHeaderConfig `json:"injectHeader,omitempty"`
+	MTLS         *UpstreamMTLSConfig `json:"mtls,omitempty"`
+}
+
+// InjectHeaderConfig injects a secret-backed header into upstream requests.
+type InjectHeaderConfig struct {
+	Header    string    `json:"header"`
+	Prefix    string    `json:"prefix,omitempty"`
+	SecretRef SecretRef `json:"secretRef"`
+}
+
+// UpstreamMTLSConfig presents a client certificate to the upstream.
+type UpstreamMTLSConfig struct {
+	CertRef SecretRef `json:"certRef"`
+	KeyRef  SecretRef `json:"keyRef"`
+}
+
+// RouteLimits bounds resource usage on both consumer and untrusted upstream sides.
+type RouteLimits struct {
+	MaxConns              int      `json:"maxConns,omitempty"`
+	DialTimeout           Duration `json:"dialTimeout,omitempty"`
+	IdleTimeout           Duration `json:"idleTimeout,omitempty"`
+	ResponseHeaderTimeout Duration `json:"responseHeaderTimeout,omitempty"`
+	MaxHeaderBytes        int      `json:"maxHeaderBytes,omitempty"`
+}
+
+// CellStatus reports observed state (primarily used by warden in Kubernetes).
+type CellStatus struct {
+	Conditions      []Condition `json:"conditions,omitempty"`
+	ExpiresAt       *time.Time  `json:"expiresAt,omitempty"`
+	OverlayNodeName string      `json:"overlayNodeName,omitempty"`
+}
+
+// Condition represents a Kubernetes-style status condition.
+type Condition struct {
+	Type               string    `json:"type"`
+	Status             string    `json:"status"`
+	Reason             string    `json:"reason,omitempty"`
+	Message            string    `json:"message,omitempty"`
+	LastTransitionTime time.Time `json:"lastTransitionTime,omitempty"`
+}

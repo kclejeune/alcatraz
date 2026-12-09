@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://alcatraz.kclj.io/schema/cell.v1alpha1.json",
+  "title": "Alcatraz Cell (alcatraz.kclj.io/v1alpha1)",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": { "const": "alcatraz.kclj.io/v1alpha1" },
+    "kind": { "const": "Cell" },
+    "metadata": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "maxLength": 63
+        },
+        "namespace": { "type": "string" },
+        "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+        "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "required": ["overlay", "routes"],
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "isolation": { "type": "string", "enum": ["default"], "default": "default" },
+        "listen": {
+          "type": "object",
+          "properties": {
+            "address": { "type": "string" }
+          }
+        },
+        "health": { "$ref": "#/$defs/endpointConfig" },
+        "metrics": { "$ref": "#/$defs/endpointConfig" },
+        "telemetry": {
+          "type": "object",
+          "properties": {
+            "sampleRate": { "type": "number", "minimum": 0, "maximum": 1 },
+            "propagateToUpstream": { "type": "boolean", "default": false },
+            "otlp": {
+              "type": "object",
+              "required": ["endpoint"],
+              "properties": {
+                "endpoint": { "type": "string" },
+                "protocol": { "type": "string", "enum": ["grpc", "http"], "default": "grpc" },
+                "insecure": { "type": "boolean", "default": false },
+                "caRef": { "$ref": "#/$defs/secretRef" },
+                "headersRef": { "$ref": "#/$defs/secretRef" }
+              }
+            }
+          }
+        },
+        "overlay": {
+          "type": "object",
+          "required": ["driver", "credentialsRef"],
+          "properties": {
+            "driver": { "type": "string", "enum": ["tailscale", "wireguard", "netbird"] },
+            "credentialsRef": { "$ref": "#/$defs/secretRef" },
+            "tailscale": { "type": "object" },
+            "wireguard": { "type": "object" },
+            "netbird": { "type": "object" }
+          }
+        },
+        "lifecycle": {
+          "type": "object",
+          "properties": {
+            "mode": { "type": "string", "enum": ["persistent", "ephemeral"] },
+            "ttl": { "type": "string" },
+            "deleteCredentials": { "type": "boolean" }
+          }
+        },
+        "sources": { "$ref": "#/$defs/sourcePolicy" },
+        "exposure": { "type": "object" },
+        "routes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "listen", "upstream", "auth"],
+            "properties": {
+              "name": { "type": "string" },
+              "enabled": { "type": "boolean", "default": true },
+              "listen": {
+                "type": "object",
+                "required": ["port", "protocol"],
+                "properties": {
+                  "address": { "type": "string" },
+                  "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                  "protocol": {
+                    "type": "string",
+                    "enum": ["tcp", "udp", "tls-passthrough", "http", "https", "grpc"]
+                  },
+                  "http3": { "type": "boolean", "default": false },
+                  "sni": { "type": "array", "items": { "type": "string" } },
+                  "tls": {
+                    "type": "object",
+                    "required": ["certRef", "keyRef"],
+                    "properties": {
+                      "certRef": { "$ref": "#/$defs/secretRef" },
+                      "keyRef": { "$ref": "#/$defs/secretRef" }
+                    }
+                  }
+                }
+              },
+              "upstream": {
+                "type": "object",
+                "required": ["host", "port"],
+                "properties": {
+                  "host": { "type": "string" },
+                  "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                  "hostHeader": { "type": "string", "enum": ["upstream", "consumer"] },
+                  "tls": {
+                    "type": "object",
+                    "properties": {
+                      "mode": { "type": "string", "enum": ["none", "reoriginate"] },
+                      "serverName": { "type": "string" },
+                      "caRef": { "$ref": "#/$defs/secretRef" }
+                    }
+                  }
+                }
+              },
+              "sources": { "$ref": "#/$defs/sourcePolicy" },
+              "auth": { "type": "object" },
+              "limits": { "type": "object" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "secretRef": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "key": { "type": "string" }
+      }
+    },
+    "sourcePolicy": {
+      "type": "object",
+      "properties": {
+        "cidrs": { "type": "array", "items": { "type": "string" } },
+        "proxyProtocol": {
+          "type": "object",
+          "required": ["trustedProxies"],
+          "properties": {
+            "version": { "type": "string", "enum": ["v2"] },
+            "trustedProxies": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "endpointConfig": {
+      "type": "object",
+      "required": ["port", "sources"],
+      "properties": {
+        "address": { "type": "string" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "sources": { "$ref": "#/$defs/sourcePolicy" }
+      }
+    }
+  }
+}

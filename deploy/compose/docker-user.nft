@@ -1,0 +1,27 @@
+# Host nftables snippet for Docker Compose deployments.
+# Drops new connections initiated from Alcatraz cell bridge networks to private,
+# CGNAT, and cloud metadata ranges while allowing established reply traffic.
+# Replace br-alcatraz with your cell Docker network bridge interface(s).
+
+table inet alcatraz-docker {
+  chain docker-user-egress {
+    type filter hook forward priority -10; policy accept;
+
+    # Allow replies to connections initiated from the trusted network.
+    ct state established,related accept
+
+    # Scoped strictly to Alcatraz cell bridge interfaces (br-alcatraz-*).
+    iifname "br-alcatraz-*" ip daddr {
+      169.254.0.0/16,
+      10.0.0.0/8,
+      172.16.0.0/12,
+      192.168.0.0/16,
+      100.64.0.0/10
+    } drop
+
+    iifname "br-alcatraz-*" ip6 daddr {
+      fe80::/10,
+      fc00::/7
+    } drop
+  }
+}

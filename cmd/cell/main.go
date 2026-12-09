@@ -1,0 +1,267 @@
+package main
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/cell"
+	_ "github.com/kclejeune/alcatraz/internal/driver/netbird"
+	_ "github.com/kclejeune/alcatraz/internal/driver/tailscale"
+	_ "github.com/kclejeune/alcatraz/internal/driver/wireguard"
+	"github.com/kclejeune/alcatraz/internal/lifecycle"
+)
+
+var version = "dev"
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	slog.SetDefault(logger)
+
+	root := newRootCmd(logger)
+	if err := root.Execute(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func newRootCmd(logger *slog.Logger) *cobra.Command {
+	var (
+		configPath          string
+		stateDir            string
+		secretsDir          string
+		expiresAtStr        string
+		requireEgressFilter bool
+	)
+
+	runFn := func(cmd *cobra.Command, _ []string) error {
+		if configPath == "" {
+			return fmt.Errorf("--config is required")
+		}
+		cfg, err := v1alpha1.LoadFile(configPath)
+		if err != nil {
+			return err
+		}
+		var expiresAt *time.Time
+		if expiresAtStr != "" {
+			t, err := time.Parse(time.RFC3339, expiresAtStr)
+			if err != nil {
+				return fmt.Errorf(
+					"invalid --expires-at %q (expected RFC3339): %w",
+					expiresAtStr,
+					err,
+				)
+			}
+			expiresAt = &t
+		}
+
+		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+
+		return cell.Run(ctx, cfg, cell.Options{
+			StateDir:            stateDir,
+			SecretsDir:          secretsDir,
+			ExpiresAt:           expiresAt,
+			RequireEgressFilter: requireEgressFilter,
+			Logger:              logger,
+		})
+	}
+
+	root := &cobra.Command{
+		Use:          "cell",
+		Short:        "Alcatraz single-direction userspace overlay proxy",
+		SilenceUsage: true,
+		RunE:         runFn,
+	}
+
+	root.Flags().StringVarP(&configPath, "config", "c", "", "Path to Cell YAML configuration file")
+	root.Flags().
+		StringVar(&stateDir, "state-dir", "/var/lib/alcatraz", "Directory for persistent state and TTL deadline")
+	root.Flags().
+		StringVar(&secretsDir, "secrets-dir", "", "Directory for secret files (defaults to $CREDENTIALS_DIRECTORY or /run/secrets)")
+	root.Flags().
+		StringVar(&expiresAtStr, "expires-at", "", "Override ephemeral TTL deadline (RFC3339)")
+	root.Flags().
+		BoolVar(&requireEgressFilter, "require-egress-filter", false, "Probe cloud metadata endpoint at startup and exit if reachable")
+
+	root.AddCommand(
+		newValidateCmd(),
+		newDeregisterCmd(logger),
+		newRenewCmd(),
+		newUpCmd(),
+		newVersionCmd(),
+	)
+	return root
+}
+
+func newValidateCmd() *cobra.Command {
+	var configPath string
+	cmd := &cobra.Command{
+		Use:   "validate",
+		Short: "Validate a Cell YAML configuration file",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if configPath == "" {
+				return fmt.Errorf("--config is required")
+			}
+			cfg, err := v1alpha1.LoadFile(configPath)
+			if err != nil {
+				return err
+			}
+			if err := cell.ValidateWithDriver(cfg); err != nil {
+				return err
+			}
+			fmt.Printf("cell %q (%s) is valid\n", cfg.Metadata.Name, cfg.Spec.Overlay.Driver)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&configPath, "config", "c", "", "Path to Cell YAML configuration file")
+	return cmd
+}
+
+func newDeregisterCmd(logger *slog.Logger) *cobra.Command {
+	var (
+		configPath string
+		stateDir   string
+		secretsDir string
+	)
+	cmd := &cobra.Command{
+		Use:   "deregister",
+		Short: "Load persisted cell state and deregister the peer from its overlay",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if configPath == "" {
+				return fmt.Errorf("--config is required")
+			}
+			cfg, err := v1alpha1.LoadFile(configPath)
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
+			return cell.Deregister(ctx, cfg, cell.Options{
+				StateDir:   stateDir,
+				SecretsDir: secretsDir,
+				Logger:     logger,
+			})
+		},
+	}
+	cmd.Flags().StringVarP(&configPath, "config", "c", "", "Path to Cell YAML configuration file")
+	cmd.Flags().
+		StringVar(&stateDir, "state-dir", "/var/lib/alcatraz", "Directory containing persisted cell state")
+	cmd.Flags().StringVar(&secretsDir, "secrets-dir", "", "Directory for secret files")
+	return cmd
+}
+
+func newRenewCmd() *cobra.Command {
+	var (
+		stateDir string
+		ttlStr   string
+	)
+	cmd := &cobra.Command{
+		Use:   "renew",
+		Short: "Renew the persisted TTL deadline for an ephemeral cell",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			ttl, err := time.ParseDuration(ttlStr)
+			if err != nil {
+				return fmt.Errorf("invalid --ttl %q: %w", ttlStr, err)
+			}
+			deadline, err := lifecycle.RenewDeadline(stateDir, ttl, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			fmt.Printf("renewed deadline to %s\n", deadline.Format(time.RFC3339))
+			return nil
+		},
+	}
+	cmd.Flags().
+		StringVar(&stateDir, "state-dir", "/var/lib/alcatraz", "Directory containing persisted TTL deadline")
+	cmd.Flags().StringVar(&ttlStr, "ttl", "24h", "New TTL duration (e.g. 8h)")
+	return cmd
+}
+
+func newUpCmd() *cobra.Command {
+	var (
+		configPath string
+		ttlStr     string
+		secretsDir string
+	)
+	cmd := &cobra.Command{
+		Use:   "up",
+		Short: "Start an ad-hoc cell as a hardened transient systemd unit in alcatraz.slice",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if configPath == "" {
+				return fmt.Errorf("-f/--config is required")
+			}
+			absCfg, err := filepath.Abs(configPath)
+			if err != nil {
+				return err
+			}
+			cfg, err := v1alpha1.LoadFile(absCfg)
+			if err != nil {
+				return err
+			}
+			if err := cell.ValidateWithDriver(cfg); err != nil {
+				return err
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+
+			unitName := "alcatraz-adhoc-" + cfg.Metadata.Name
+			args := []string{
+				"--unit=" + unitName,
+				"--slice=alcatraz.slice",
+				"-p", "DynamicUser=yes",
+				"-p", "NoNewPrivileges=yes",
+				"-p", "CapabilityBoundingSet=",
+				"-p", "ProtectSystem=strict",
+				"-p", "PrivateDevices=yes",
+				"-p", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
+				"-p", "SystemCallFilter=@system-service",
+				"-p", "IPAddressDeny=169.254.0.0/16 fe80::/10",
+				"-p", "StateDirectory=alcatraz/" + cfg.Metadata.Name,
+				"-p", "Restart=on-failure",
+				"--",
+				exe,
+				"--config", absCfg,
+				"--state-dir", "/var/lib/alcatraz/" + cfg.Metadata.Name,
+			}
+			if secretsDir != "" {
+				args = append(args, "--secrets-dir", secretsDir)
+			}
+			if ttlStr != "" {
+				d, err := time.ParseDuration(ttlStr)
+				if err != nil || d <= 0 {
+					return fmt.Errorf("invalid --ttl %q (must be a positive duration)", ttlStr)
+				}
+				args = append(args, "--expires-at", time.Now().UTC().Add(d).Format(time.RFC3339))
+			}
+
+			c := exec.CommandContext(cmd.Context(), "systemd-run", args...)
+			c.Stdout = os.Stdout
+			c.Stderr = os.Stderr
+			return c.Run()
+		},
+	}
+	cmd.Flags().StringVarP(&configPath, "config", "f", "", "Path to Cell YAML configuration file")
+	cmd.Flags().StringVar(&ttlStr, "ttl", "", "Override ephemeral TTL duration (e.g. 8h)")
+	cmd.Flags().StringVar(&secretsDir, "secrets-dir", "", "Directory for secret files")
+	return cmd
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print cell version",
+		Run: func(_ *cobra.Command, _ []string) {
+			fmt.Println(version)
+		},
+	}
+}

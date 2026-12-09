@@ -1,0 +1,27 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: alcatraz-cell-policy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["alcatraz.kclj.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["cells"]
+  validations:
+    - expression: "!has(object.spec.isolation) || object.spec.isolation == 'default'"
+      message: "Only userspace isolation ('default') is supported in MVP"
+    - expression: "object.spec.overlay.driver in ['tailscale', 'wireguard', 'netbird']"
+      message: "Overlay driver must be one of tailscale, wireguard, or netbird"
+    - expression: "size(object.spec.routes) > 0"
+      message: "Cell must declare at least one route"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: alcatraz-cell-policy-binding
+spec:
+  policyName: alcatraz-cell-policy
+  validationActions: ["Deny"]
