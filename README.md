@@ -10,14 +10,14 @@ userspace, and dials only the upstreams declared in configuration.
 > deployment manifests may change before `v0.1.0`. See [ROADMAP.md](ROADMAP.md) for current
 > status.
 
-## Problem
+## Isolation model
 
 Joining a third-party or shared overlay network (a friend's tailnet, a partner's WireGuard mesh,
 or a vendor's NetBird network) normally requires installing a daemon on a host inside your LAN or
 VPC, creating a kernel TUN device, and relying on the remote control plane's ACLs to keep
 remote peers out of your private network.
 
-Alcatraz reverses that trust boundary:
+Alcatraz keeps the host network stack out of the overlay:
 
 - **One-way connectivity:** consumers on your trusted network open connections to a cell, and the
   cell dials out to the overlay. Overlay peers cannot connect in, and cells cannot initiate
@@ -144,13 +144,14 @@ spec:
 - **Drivers:** `tailscale` (also Headscale via `controlURL`), `wireguard` (`wireguard-go` and
   `tun/netstack`), and `netbird` (embedded netstack client with `BlockInbound`).
 - **Protocols:** `tcp`, `udp`, `tls-passthrough` (ClientHello SNI validation), `http`, `https`
-  (with optional QUIC/HTTP3 via `listen.http3: true`), and `grpc` (streaming and trailers, h2c
-  or TLS).
+  (with optional QUIC/HTTP3 via `listen.http3: true` and `certmagic` ACME TLS), and `grpc`
+  (streaming and trailers, h2c or TLS).
 - **Inbound auth:** `none` (CIDR only), `token`, `trustedHeader` (e.g. Authelia), `jwt` (URL or
-  static JWKS), and SAN-only `mtls`.
+  static JWKS), SAN-only `mtls`, `oidc` (`coreos/go-oidc` + PKCE), and `overlayIdentity`.
 - **Upstream auth:** `passthrough` (header stripping), `injectHeader`, and `mtls`.
-- **Observability:** per-connection JSON audit logs on stdout, dedicated Prometheus `/metrics`
-  listener, and optional OpenTelemetry OTLP tracing (`spec.telemetry.otlp`).
+- **Observability and UI:** per-connection JSON audit logs on stdout, dedicated Prometheus
+  `/metrics` listener, optional OpenTelemetry OTLP tracing (`spec.telemetry.otlp`), and an opt-in
+  embedded Admin UI with topology graph and ceiling-gated route toggles.
 - **Deployment targets:** NixOS flake module (`nix/module.nix`), Docker Compose
   (`deploy/compose/`), and Kubernetes CRD, Helm chart, kustomize, and `warden`
   (`deploy/kubernetes/`).

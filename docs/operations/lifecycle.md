@@ -14,12 +14,14 @@ event.
 | Explicit teardown | `Deregister()`, then `Close()` | Stop process, then `cell deregister` |
 
 ```mermaid
-flowchart TD
-    Run["Running Cell"] -->|"SIGTERM / TTL (ephemeral)"| Dereg["Driver.Deregister()"]
-    Dereg --> Close1["Driver.Close() -> Peer Removed"]
-    Run -->|"SIGTERM (persistent)"| Close2["Driver.Close() -> Identity Kept"]
-    Close2 -->|"Restart"| Run
-    Close2 -->|"cell deregister / K8s finalizer Job"| Dereg2["Driver.Deregister() -> Peer Removed"]
+stateDiagram-v2
+    [*] --> Running : Start cell
+    Running --> Deregistering : SIGTERM or TTL (ephemeral)
+    Deregistering --> Removed : Driver.Deregister() + Close()
+    Running --> Stopped : SIGTERM (persistent)
+    Stopped --> Running : Restart (identity kept)
+    Stopped --> Removed : cell deregister / K8s finalizer
+    Removed --> [*]
 ```
 
 ## Ephemeral TTLs
@@ -33,6 +35,17 @@ Ephemeral cells require `spec.lifecycle.ttl` (for example, `8h` or `24h`):
   passthrough, and HTTP/gRPC sessions promptly, calls `Deregister()`, and exits cleanly.
 - To extend an active or expired ephemeral cell's deadline, run `cell renew --state-dir <dir>
   --ttl <duration>` and restart the service.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Starting : Start ephemeral cell
+    Starting --> Active : Write deadline.json
+    Active --> Active : Restart (reuses deadline.json)
+    Active --> Active : cell renew --ttl
+    Active --> Expiring : Deadline elapsed
+    Expiring --> Deregistered : Close sessions + Deregister()
+    Deregistered --> [*]
+```
 
 ## Persistent cell teardown
 
@@ -51,6 +64,17 @@ Drivers without a control-plane logout RPC (`wireguard` and `netbird`) report
 `Caps.Deregister = false`; `cell deregister` logs a notice and exits cleanly so teardown workflows
 remain uniform.
 
+```mermaid
+stateDiagram-v2
+    state "State Unlocked" as Unlocked
+    [*] --> Running : Persistent Cell active
+    Running --> Stopping : Stop process / delete Cell
+    Stopping --> Unlocked : Close() / scale to 0
+    Unlocked --> Deregistering : cell deregister / finalizer Job
+    Deregistering --> Removed : Logout (or no-op if unsupported)
+    Removed --> [*] : Finalizer removed
+```
+
 ## TLS certificate reload
 
 Server TLS certificates (`listen.tls.certRef` and `listen.tls.keyRef`) and client mTLS CA bundles
@@ -62,3 +86,13 @@ Server TLS certificates (`listen.tls.certRef` and `listen.tls.keyRef`) and clien
   overlay driver or existing connections.
 - **Systemd credentials:** systemd `LoadCredential` files are immutable for the life of a unit and
   update on service restart.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Loaded : Load cert, key & CA
+    Loaded --> Reloading : File change (cert-manager)
+    Loaded --> Reloading : SIGHUP signal
+    Reloading --> Loaded : Swap store (conns stay open)
+    Loaded --> Restarting : systemd credential update
+    Restarting --> Loaded : Service restart
+```

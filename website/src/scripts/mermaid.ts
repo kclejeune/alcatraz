@@ -290,6 +290,12 @@ async function render() {
 		errorTextColor: isLight ? "#7f1d1d" : "#ffefee",
 		edgeLabelBackground: pageBg,
 		labelBackground: pageBg,
+		labelBackgroundColor: pageBg,
+		transitionColor: accent,
+		transitionLabelColor: text,
+		specialStateColor: accent,
+		stateBkg: card,
+		stateLabelColor: text,
 	};
 
 	try {

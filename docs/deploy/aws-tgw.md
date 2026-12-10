@@ -1,4 +1,4 @@
-# AWS Deployment Runbook (Transit Gateway and DMZ VPC)
+# AWS Transit Gateway
 
 Use this procedure to deploy Alcatraz cells in an isolated AWS DMZ VPC connected to a trusted
 Main VPC through AWS Transit Gateway (TGW).
@@ -11,7 +11,7 @@ Main VPC through AWS Transit Gateway (TGW).
 - One central direction-control mechanism: AWS Network Firewall at the TGW (preventive,
   recommended) or a scheduled Network Access Analyzer scope (detective).
 
-## 1. Configure routing and direction control
+## 1. Routing and firewall
 
 ```mermaid
 flowchart TD
@@ -38,7 +38,7 @@ flowchart TD
    - Cell security groups allow inbound only on declared route ports from Main VPC CIDRs, plus
      `health.port` from the load balancer subnet.
 
-## 2. Configure client IP preservation and egress
+## 2. Client IPs and egress
 
 - **Direct TGW routing:** TGW preserves real source IPs without PROXY protocol.
 - **Behind an NLB or PrivateLink:** confirm client IP preservation on the target group. If
@@ -51,7 +51,7 @@ flowchart TD
   allowing FQDN-based egress filtering. WireGuard peers have fixed endpoints that can be
   allowlisted by IP and UDP port.
 
-## 3. Verification and rollback
+## 3. Verify and roll back
 
 1. **Canary probe:** from a shell inside the DMZ subnet, attempt to open a TCP connection to a
    listener in the Main VPC. The connection must fail.

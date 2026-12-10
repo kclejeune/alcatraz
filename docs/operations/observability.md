@@ -86,7 +86,7 @@ spec:
     propagateToUpstream: false
 ```
 
-### Security behavior
+### Redaction
 
 - **Collector placement:** point `otlp.endpoint` at a collector inside the DMZ or over an explicit
   egress path. Never open a DMZ-to-LAN rule just for telemetry.
