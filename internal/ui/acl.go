@@ -9,7 +9,7 @@ import (
 	"github.com/kclejeune/alcatraz/internal/auth"
 )
 
-// ACLEvaluator enforces NetBird-style user/group ACL rules intersected with the hard spec.ui.mode
+// ACLEvaluator enforces user/group ACL rules intersected with the hard spec.ui.mode
 // ceiling. When rules is empty, all actions permitted by ceiling are allowed.
 type ACLEvaluator struct {
 	ceiling v1alpha1.UIMode

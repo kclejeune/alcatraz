@@ -149,7 +149,7 @@ type UIACLSubject struct {
 	Groups []string `json:"groups,omitempty"`
 }
 
-// UIACLRule grants NetBird-style user/group permissions over routes and overlay providers.
+// UIACLRule grants user/group permissions over routes and overlay providers.
 // When spec.ui.acls is non-empty, access is default-deny and intersected with spec.ui.mode.
 type UIACLRule struct {
 	Name      string       `json:"name"`
