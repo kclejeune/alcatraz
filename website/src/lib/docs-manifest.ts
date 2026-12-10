@@ -175,11 +175,19 @@ export const DOC_SECTIONS: readonly DocSection[] = [
     pages: [
       {
         id: "security/architecture",
-        label: "Architecture & Isolation",
+        label: "System Architecture",
         source: "security/architecture.md",
-        title: "Architecture and Isolation",
+        title: "System Architecture",
         description:
-          "Four-layer defense-in-depth isolation model and mandatory off-host DMZ firewall contract.",
+          "Internal design of the cell data plane, warden Kubernetes controller, and four-layer isolation model.",
+      },
+      {
+        id: "security/networking",
+        label: "Networking Architecture",
+        source: "security/networking.md",
+        title: "Networking Architecture",
+        description:
+          "Bridge and overlay-listener traffic flows, shared-port HostPathMux and SNIMux dispatch, driver netstack isolation, and DMZ boundaries.",
       },
       {
         id: "security/threat-model",

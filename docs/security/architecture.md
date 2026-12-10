@@ -1,88 +1,88 @@
-# Architecture and Isolation
+# System Architecture
 
-Alcatraz enforces single-direction access through four defense-in-depth layers. Each untrusted
-overlay network is joined by its own `cell` process inside an isolated DMZ segment. Consumers on
-the trusted network initiate connections to the cell, and the cell dials out strictly to declared
-upstreams on the overlay.
+Alcatraz separates the data plane (`cell`) from Kubernetes orchestration (`warden`). Each
+untrusted overlay network runs in its own isolated `cell` process with its own credentials, state
+directory, and userspace network stack.
 
-## Data flow
+## Process boundaries
+
+| Binary | Responsibility | Network plane | Privileges |
+| --- | --- | --- | --- |
+| `cell` | Joins one overlay in userspace, enforces source/auth/rate policies, proxies declared routes, serves optional Admin UI and `/metrics` | Data plane (one overlay per process) | Non-root (`65532`), `cap_drop: ALL`, read-only rootfs, no TUN |
+| `warden` | Reconciles `alcatraz.kclj.io/v1alpha1` `Cell` CRDs into isolated Kubernetes workloads, `NetworkPolicy`, and teardown Jobs | Control plane only (zero data-plane traffic) | Namespace-scoped `Role` (`alcatraz-cells`), zero cluster-wide workload or Secret verbs |
+
+## `cell` internal architecture
 
 ```mermaid
 flowchart TD
-    C["Trusted Client"] -->|"initiate"| FW["Off-Host DMZ Firewall"]
-    FW -->|"stateful allow"| SRC["Source CIDR & PROXY v2"]
-    SRC --> AUTH["Inbound Auth & Scrubber"]
-    AUTH --> DNS["Overlay DNS + Prefix Check"]
-    DNS --> NET["Userspace Netstack (no TUN)"]
-    NET -->|"dial declared target"| UP["Untrusted Overlay Service"]
-    UP -. "inbound blocked" .-> NET
-    NET -. "DMZ -> LAN blocked" .-> FW
+    CFG["Cell YAML + FileResolver (symlink-confined)"] --> RUN["runner.Run"]
+    TTL["Ephemeral TTL Context"] --> RUN
+    RUN --> DRV["Overlay Driver (Tailscale / WireGuard / NetBird)"]
+    RUN --> RM["routeManager (incremental per-group reconcile)"]
+    DRV -->|"userspace netstack Dial / Listen + WhoIs"| RM
+    RM --> L7["L7 Proxy (HostPathMux, TLS/ACME, Auth, RateLimit)"]
+    RM --> L4["L4 Proxy (TCP, UDP, SNIMux TLS-Passthrough)"]
+    UI["Admin UI + ACL Ceiling (optional)"] -->|"stage, validate, apply"| RM
+    L7 --> OBS["Audit JSON + /metrics + OTLP"]
+    L4 --> OBS
 ```
 
-1. A consumer on the trusted network opens a connection to a cell's declared listen address and
-   port.
-2. The off-host stateful DMZ firewall permits the connection because it was initiated from the
-   trusted network.
-3. On accept (or per datagram for UDP and QUIC/HTTP3), the cell validates the client source IP
-   against `sources.cidrs` (after parsing PROXY Protocol v2 if `sources.proxyProtocol` is
-   configured from a `trustedProxies` peer).
-4. The cell verifies inbound authentication (`token`, `trustedHeader`, `jwt`, or SAN-only `mtls`)
-   and strips inbound credentials before forwarding.
-5. The cell resolves the route's declared upstream host strictly through the overlay driver's
-   resolver (`Driver.Resolve`) and verifies that the resolved IP belongs to `Driver.Prefixes()`.
-6. The cell dials the upstream through the driver's userspace netstack and proxies the traffic.
+### Core components
 
-No path exists for an overlay peer to initiate a connection into the cell, the cell host, or the
-trusted network.
+| Package | Role |
+| --- | --- |
+| `internal/cell/runner.go` | Bounds driver startup and runtime with the ephemeral TTL context, reconciles initial routes before opening the Admin UI, and coordinates `Deregister()` vs. `Close()` on exit. |
+| `internal/cell/route_manager.go` | Groups routes by `(bindAddr, port, protocol)` with deterministic fingerprints. Validating a candidate never touches live listeners; mutations stop and restart only changed groups and roll back on failure. |
+| `internal/proxy/` | Implements TCP, UDP, PQ-safe multi-record SNI passthrough (`SNIMux`), and L7 HTTP/HTTPS/HTTP3/gRPC (`HostPathMux`, `stripPathPrefix`, certmagic ACME, per-IP rate limiting). |
+| `internal/auth/` | Enforces inbound auth (`none`, `token`, `trustedHeader`, `jwt`, SAN-only `mtls`, `oidc`, `password`, `overlayIdentity`), strips inbound/session credentials, and applies upstream `injectHeader`, `mtls`, or `forwardIdentity`. |
+| `internal/driver/` | Wraps Tailscale, WireGuard, and NetBird in userspace netstack with fail-closed prefix-checked dialing (`driver.Dialer`) and optional `OverlayListener` (`Listen` + `WhoIs`). |
+| `internal/secrets/` | Reads projected secrets (`<name>/<key>`, `<name>.<key>`, `<name>`) with `EvalSymlinks` containment inside the configured secrets directory. |
+| `internal/ui/` | Serves the embedded SvelteKit UI behind the declarative `spec.ui.mode` ceiling and user/group ACLs. Dynamic routes are blocked from referencing cell-mounted secrets, `forwardIdentity`, remote JWT JWKS, or ACME settings. |
 
-## Isolation layers
+## `warden` Kubernetes control plane
+
+`warden` translates each `Cell` custom resource into hardened, namespace-scoped Kubernetes
+resources without touching data-plane packets.
+
+```mermaid
+flowchart TD
+    CR["Cell Custom Resource (alcatraz.kclj.io/v1alpha1)"] --> VAP["CRD Schema + ValidatingAdmissionPolicy"]
+    VAP --> W["warden Controller (namespace-scoped Role)"]
+    W -->|"1. persist initial expiresAt"| ST["Cell Status"]
+    W -->|"2. apply before workload"| NP["NetworkPolicy + ConfigMap + SA + Service"]
+    W -->|"3. spec-hash rollout"| DEP["Cell Deployment (restricted PSS, /tmp emptyDir)"]
+    W -->|"4. teardown: scale 0, wait for pods"| JOB["Deregister Job (persistent cells)"]
+    JOB -->|"Complete=True"| FIN["Cleanup resources, remove finalizer"]
+```
+
+Key invariants:
+
+- **Isolation before pods:** `NetworkPolicy`, `ConfigMap`, `ServiceAccount`, and `Service` are
+  applied before the `Deployment`.
+- **Deterministic rollouts:** `alcatraz.kclj.io/spec-hash` hashes only `cell.Spec` (never
+  `Status`), triggering a `Recreate` rollout only on real configuration changes.
+- **Safe teardown:** Deletion scales the `Deployment` to `0`, waits for `observedGeneration` and
+  all non-deregister pods to terminate, runs the persistent deregister `Job` under the same
+  `NetworkPolicy`, and releases the finalizer only when `Complete=True`.
+
+## Four-layer isolation model
 
 ```mermaid
 flowchart TB
-    L4["Layer 4: Off-Host Network DMZ (stateful one-way firewall, no private routes)"]
-    L3["Layer 3: Between Overlays (separate OS process, creds, bridge or namespace per overlay)"]
-    L2["Layer 2: Host or Pod Hardening (DynamicUser + nftables / cap_drop ALL / restricted PSS)"]
-    L1["Layer 1: Cell Process (userspace netstack, 0 overlay listeners, prefix-checked dialer)"]
+    L4["Layer 4: Off-Host DMZ Firewall (one-way stateful boundary, no private routes)"]
+    L3["Layer 3: Per-Overlay Process Isolation (separate OS process, creds, bridge or namespace)"]
+    L2["Layer 2: Host / Pod Hardening (DynamicUser / cap_drop ALL / restricted PSS / nftables)"]
+    L1["Layer 1: Cell Process (userspace netstack, fail-closed prefix dialer, explicit routes)"]
     L4 --> L3 --> L2 --> L1
 ```
 
-### 1. Process layer
+| Layer | What it stops | Enforcement |
+| --- | --- | --- |
+| **1. Process** | Overlay routing injection, host DNS leaks, SSRF | Userspace netstack only; no TUN; `Driver.Resolve` + `Driver.Prefixes()` check; no SOCKS/`CONNECT`. |
+| **2. Host / Pod** | Filesystem tampering, privilege escalation, local lateral egress | Non-root UID, `cap_drop: ALL`, `readOnlyRootFilesystem` + `/tmp` tmpfs/emptyDir, `NetworkPolicy` or `nftables` (`forward` + `input`). |
+| **3. Between overlays** | Cross-overlay pivoting | One OS process, state dir, credential set, and bridge/namespace per overlay. |
+| **4. Off-host DMZ** | Compromised cell host pivoting into trusted LAN/VPC | External stateful firewall allowing `Trusted -> DMZ` on declared ports and blocking `DMZ -> Trusted`. |
 
-- Every overlay driver runs in userspace netstack inside the `cell` process. No kernel TUN device
-  is created and no host routes are installed.
-- Drivers never bind overlay listeners and enable driver-level inbound blocking (`ShieldsUp` on
-  Tailscale, no `ListenTCP` on WireGuard, `BlockInbound` on NetBird).
-- `driver.Dialer` rejects any resolved IP outside `Driver.Prefixes()` with
-  `ErrOutsideOverlayPrefixes` and never falls back to the host system resolver.
-- No generic SOCKS or HTTP `CONNECT` proxy mode exists.
-
-### 2. Host or pod layer
-
-- **NixOS:** `DynamicUser=yes`, empty `CapabilityBoundingSet`, `ProtectSystem=strict`,
-  `PrivateDevices=yes`, `IPAddressDeny`, and an `alcatraz.slice` nftables egress chain blocking
-  RFC 1918, CGNAT, and link-local ranges.
-- **Docker Compose:** `cap_drop: [ALL]`, `read_only: true`, non-root UID `65532`, per-cell
-  `br-alcatraz-*` bridge networks, `--require-egress-filter`, and `DOCKER-USER` nftables rules.
-- **Kubernetes:** `restricted` Pod Security Standard, `automountServiceAccountToken: false`,
-  `RuntimeDefault` seccomp, read-only root filesystem, and a default-deny `NetworkPolicy`.
-
-### 3. Between overlays
-
-- Each untrusted overlay runs in a separate OS process with its own credentials, state directory,
-  and network identity.
-- A compromised peer or control plane on overlay A cannot pivot through Alcatraz to overlay B.
-- On Kubernetes, `warden` reconciles resources via the Kubernetes API and carries zero data-plane
-  traffic.
-
-### 4. Network (off-host)
-
-On-host controls limit the blast radius of an application bug, but they fail if the host kernel is
-compromised. Every deployment must enforce one-way reachability outside the cell host:
-
-- Allow `Trusted Network -> DMZ Segment` on declared route ports (stateful).
-- Block `DMZ Segment -> Trusted Network` (and all other internal VLANs or VPCs).
-- Allow `DMZ Segment -> WAN` for overlay control planes and relays, using a public DNS resolver.
-- Verify the boundary with a canary TCP probe from the DMZ host toward a trusted-network IP before
-  joining any untrusted overlay.
-
-For full attack scenarios, controls, and residual risks, see the [Threat Model](../THREAT-MODEL.md).
+For packet paths, shared-port multiplexing, and edge reverse-proxy placement, see
+[Networking Architecture](networking.md). For attack scenarios and residual risks, see the
+[Threat Model](../THREAT-MODEL.md).
