@@ -4,6 +4,7 @@ import nimbus, {
   defineConfig as defineNimbusConfig,
 } from "@cloudflare/nimbus-docs";
 import { tableScroll } from "@cloudflare/nimbus-docs/markdown";
+import { mermaidFence } from "./src/lib/mermaid-fence.ts";
 import { sidebarItems } from "./src/lib/docs-manifest.ts";
 
 const nimbusConfig = defineNimbusConfig({
@@ -26,6 +27,10 @@ export default defineConfig({
   output: "static",
   vite: {
     plugins: [tailwindcss()],
+    build: { chunkSizeWarningLimit: 700 },
+  },
+  markdown: {
+    syntaxHighlight: { type: "shiki", excludeLangs: ["mermaid"] },
   },
   prefetch: {
     prefetchAll: true,
@@ -42,7 +47,7 @@ export default defineConfig({
         "nimbus/code-block-lang": "error",
       },
       markdown: {
-        hastPlugins: [tableScroll()],
+        hastPlugins: [mermaidFence(), tableScroll()],
         features: { headingAttributes: true },
       },
     }),

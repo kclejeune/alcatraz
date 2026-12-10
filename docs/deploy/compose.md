@@ -13,6 +13,17 @@ runs in its own hardened container attached to a dedicated `br-alcatraz-*` bridg
 
 ## 1. Install `DOCKER-USER` egress filtering
 
+```mermaid
+flowchart LR
+    LAN["Trusted LAN"] -->|"DMZ IP:port"| Host["Docker Host (DMZ VLAN)"]
+    Host --> BrA["br-alcatraz-partner-ts (UID 65532, cap_drop ALL)"]
+    Host --> BrB["br-alcatraz-lab-wg (UID 65532, cap_drop ALL)"]
+    BrA --> DU{"DOCKER-USER nftables"}
+    BrB --> DU
+    DU -->|"allow WAN"| WAN["Overlay Control Planes & Relays"]
+    DU -. "drop RFC1918 / CGNAT / 169.254.0.0/16" .-> Priv["Blocked Private & Metadata Ranges"]
+```
+
 Apply `deploy/compose/docker-user.nft` before starting any cell container. It installs rules in
 the `DOCKER-USER` chain that block containers on `br-alcatraz-*` bridges from initiating
 connections to RFC 1918 private ranges, CGNAT (`100.64.0.0/10`), and cloud metadata

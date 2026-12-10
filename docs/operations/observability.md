@@ -4,6 +4,15 @@ Alcatraz exposes three independent telemetry surfaces: structured JSON audit log
 Prometheus `/metrics` listener, and optional OpenTelemetry OTLP tracing. Secrets, tokens, JWTs,
 and header values are never emitted to any of them.
 
+```mermaid
+flowchart LR
+    Cell["Cell Runtime"] -->|"stdout (NDJSON)"| Audit["Audit Log Collector"]
+    Cell -->|"stderr"| Ops["Operational Logs"]
+    Cell -->|"dedicated metrics.port (CIDR-gated)"| Prom["Prometheus Scraper"]
+    Cell -->|"OTLP gRPC/HTTP (DMZ collector)"| OTel["OpenTelemetry Collector"]
+    Cell -. "traceparent stripped by default" .-> Up["Untrusted Overlay Upstream"]
+```
+
 ## JSON audit log
 
 Every completed connection (L4) or HTTP/gRPC request (L7) emits one newline-delimited JSON event

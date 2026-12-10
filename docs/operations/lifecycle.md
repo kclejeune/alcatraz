@@ -13,6 +13,15 @@ event.
 | TTL expiry | `Deregister()`, then `Close()` | Not applicable (`ttl` forbidden) |
 | Explicit teardown | `Deregister()`, then `Close()` | Stop process, then `cell deregister` |
 
+```mermaid
+flowchart LR
+    Run["Running Cell"] -->|"SIGTERM / TTL (ephemeral)"| Dereg["Driver.Deregister()"]
+    Dereg --> Close1["Driver.Close() -> Peer Removed"]
+    Run -->|"SIGTERM (persistent)"| Close2["Driver.Close() -> Identity Kept"]
+    Close2 -->|"Restart"| Run
+    Close2 -->|"cell deregister / K8s finalizer Job"| Dereg2["Driver.Deregister() -> Peer Removed"]
+```
+
 ## Ephemeral TTLs
 
 Ephemeral cells require `spec.lifecycle.ttl` (for example, `8h` or `24h`):
