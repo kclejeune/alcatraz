@@ -16,7 +16,6 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
-	"sigs.k8s.io/yaml"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 )
@@ -201,32 +200,23 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 		return err
 	}
 
-	// Render cell.yaml ConfigMap for the pod.
-	cellYAML, err := yaml.Marshal(&cell)
-	if err != nil {
+	saName := "alcatraz-" + cell.Metadata.Name
+
+	// Apply NetworkPolicy, ConfigMap, ServiceAccount, and Service BEFORE Deployment so no Cell
+	// pod can start before its egress isolation policy and config are in place.
+	if err := c.apply(ctx, netpolGVR, ns, saName+"-isolation", plan.NetworkPolicy); err != nil {
 		return err
 	}
-	saName := "alcatraz-" + cell.Metadata.Name
-	cm := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": saName + "-config", "namespace": ns},
-		"data":       map[string]any{"cell.yaml": string(cellYAML)},
-	}
-
-	if err := c.apply(ctx, cmGVR, ns, saName+"-config", cm); err != nil {
+	if err := c.apply(ctx, cmGVR, ns, saName+"-config", plan.ConfigMap); err != nil {
 		return err
 	}
 	if err := c.apply(ctx, saGVR, ns, saName, plan.ServiceAccount); err != nil {
 		return err
 	}
-	if err := c.apply(ctx, deployGVR, ns, saName, plan.Deployment); err != nil {
-		return err
-	}
 	if err := c.apply(ctx, serviceGVR, ns, saName, plan.Service); err != nil {
 		return err
 	}
-	if err := c.apply(ctx, netpolGVR, ns, saName+"-isolation", plan.NetworkPolicy); err != nil {
+	if err := c.apply(ctx, deployGVR, ns, saName, plan.Deployment); err != nil {
 		return err
 	}
 

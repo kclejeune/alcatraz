@@ -24,4 +24,17 @@ table inet alcatraz-docker {
       fc00::/7
     } drop
   }
+
+  # Block new connections from Alcatraz cell bridges directly to host-local services.
+  chain docker-host-input {
+    type filter hook input priority -10; policy accept;
+
+    ct state established,related accept
+
+    # Allow DNS to the host resolver if Docker uses a host-local stub resolver.
+    iifname "br-alcatraz-*" udp dport 53 accept
+    iifname "br-alcatraz-*" tcp dport 53 accept
+
+    iifname "br-alcatraz-*" drop
+  }
 }

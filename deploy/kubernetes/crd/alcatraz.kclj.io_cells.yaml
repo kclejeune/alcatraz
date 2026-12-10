@@ -41,6 +41,10 @@ spec:
                 enabled:
                   type: boolean
                   default: true
+                role:
+                  type: string
+                  enum: ["dialer", "overlay-listener"]
+                  default: "dialer"
                 isolation:
                   type: string
                   enum: ["default"]
@@ -49,6 +53,31 @@ spec:
                   type: object
                   properties:
                     address: { type: string }
+                ui:
+                  type: object
+                  properties:
+                    mode:
+                      type: string
+                      enum: ["off", "toggle", "routes", "networks", "admin"]
+                    port:
+                      type: integer
+                      minimum: 1
+                      maximum: 65535
+                    address: { type: string }
+                    sources:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                    tls:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                    auth:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                    acls:
+                      type: array
+                      items:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
                 health:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
@@ -99,7 +128,88 @@ spec:
                   minItems: 1
                   items:
                     type: object
+                    required: [name, listen, upstream, auth]
                     x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      name: { type: string }
+                      enabled: { type: boolean }
+                      listen:
+                        type: object
+                        required: [port, protocol]
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          address: { type: string }
+                          port: { type: integer, minimum: 1, maximum: 65535 }
+                          protocol:
+                            type: string
+                            enum: ["tcp", "udp", "http", "https", "grpc", "tls-passthrough"]
+                          http3: { type: boolean }
+                          hosts:
+                            type: array
+                            items: { type: string }
+                          paths:
+                            type: array
+                            items: { type: string }
+                          stripPathPrefix: { type: boolean }
+                          sni:
+                            type: array
+                            items: { type: string }
+                          tls:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                            properties:
+                              minVersion:
+                                type: string
+                                enum: ["1.2", "1.3"]
+                      upstream:
+                        type: object
+                        required: [host, port]
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          host: { type: string }
+                          port: { type: integer, minimum: 1, maximum: 65535 }
+                          tls:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                            properties:
+                              minVersion:
+                                type: string
+                                enum: ["1.2", "1.3"]
+                      auth:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          inbound:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                            properties:
+                              mode:
+                                type: string
+                                enum:
+                                  [
+                                    "none",
+                                    "token",
+                                    "trustedHeader",
+                                    "jwt",
+                                    "mtls",
+                                    "oidc",
+                                    "password",
+                                    "overlayIdentity",
+                                  ]
+                          upstream:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                            properties:
+                              forwardIdentity: { type: boolean }
+                      limits:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          rateLimit:
+                            type: object
+                            properties:
+                              requestsPerSecond: { type: number }
+                              burst: { type: integer, minimum: 1 }
             status:
               type: object
               properties:

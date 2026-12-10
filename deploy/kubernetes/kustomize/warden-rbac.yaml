@@ -1,35 +1,44 @@
-# Warden holds zero cluster-wide Secret verbs. Optional deleteCredentials grants
-# are added per-namespace by the alcatraz-cell Helm chart for a single resourceName.
+# Warden holds zero cluster-wide workload or Secret permissions.
+# Workload and Cell permissions are scoped strictly to designated Cell namespaces
+# (default: alcatraz-cells) matching --namespaces on the Warden Deployment.
+# Duplicate the Role and RoleBinding into additional Cell namespaces as needed.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: alcatraz-cells
+---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: Role
 metadata:
   name: alcatraz-warden
+  namespace: alcatraz-cells
 rules:
   - apiGroups: ["alcatraz.kclj.io"]
     resources: ["cells", "cells/status"]
     verbs: ["get", "list", "watch", "patch", "update"]
   - apiGroups: [""]
     resources: ["configmaps", "serviceaccounts", "services"]
-    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+    verbs: ["get", "create", "patch", "update", "delete"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+    verbs: ["get", "create", "patch", "update", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
-    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+    verbs: ["get", "create", "patch", "update", "delete"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
-    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+    verbs: ["get", "create", "patch", "update", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: RoleBinding
 metadata:
   name: alcatraz-warden
+  namespace: alcatraz-cells
 subjects:
   - kind: ServiceAccount
     name: alcatraz-warden
     namespace: alcatraz-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
+  kind: Role
   name: alcatraz-warden

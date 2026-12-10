@@ -28,7 +28,7 @@ spec:
       containers:
         - name: warden
           image: ghcr.io/kclejeune/alcatraz-warden:0.1.0
-          args: ["run"]
+          args: ["run", "--namespaces=alcatraz-cells"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532

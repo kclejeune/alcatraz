@@ -1,10 +1,14 @@
 package warden
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
+
+	"sigs.k8s.io/yaml"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 	"github.com/kclejeune/alcatraz/internal/egress"
@@ -25,6 +29,7 @@ type RenderConfig struct {
 
 // ReconcilePlan contains the deterministic set of Kubernetes manifests for a Cell.
 type ReconcilePlan struct {
+	ConfigMap      map[string]any
 	ServiceAccount map[string]any
 	Deployment     map[string]any
 	Service        map[string]any
@@ -178,6 +183,24 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 	}
 
 	saName := "alcatraz-" + cell.Metadata.Name
+	cellYAML, err := yaml.Marshal(cell)
+	if err != nil {
+		return nil, fmt.Errorf("marshal cell config: %w", err)
+	}
+	specSum := sha256.Sum256(cellYAML)
+	specHash := hex.EncodeToString(specSum[:16])
+
+	configMap := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]any{
+			"name":      saName + "-config",
+			"namespace": ns,
+			"labels":    labels,
+		},
+		"data": map[string]any{"cell.yaml": string(cellYAML)},
+	}
+
 	sa := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "ServiceAccount",
@@ -206,6 +229,7 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 		"volumeMounts": []map[string]any{
 			{"name": "config", "mountPath": "/etc/alcatraz", "readOnly": true},
 			{"name": "state", "mountPath": "/var/lib/alcatraz"},
+			{"name": "tmp", "mountPath": "/tmp"},
 			{"name": "credentials", "mountPath": "/run/secrets", "readOnly": true},
 		},
 	}
@@ -223,7 +247,12 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 			"strategy": map[string]any{"type": "Recreate"},
 			"selector": map[string]any{"matchLabels": labels},
 			"template": map[string]any{
-				"metadata": map[string]any{"labels": labels},
+				"metadata": map[string]any{
+					"labels": labels,
+					"annotations": map[string]string{
+						"alcatraz.kclj.io/spec-hash": specHash,
+					},
+				},
 				"spec": map[string]any{
 					"serviceAccountName":           saName,
 					"automountServiceAccountToken": false,
@@ -276,8 +305,17 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 			"policyTypes": []string{"Ingress", "Egress"},
 			"ingress":     ingressRules,
 			"egress": []map[string]any{
-				// Allow cluster DNS (UDP/TCP 53).
+				// Allow cluster DNS (UDP/TCP 53) strictly to kube-system DNS pods.
 				{
+					"to": []map[string]any{
+						{
+							"namespaceSelector": map[string]any{
+								"matchLabels": map[string]string{
+									"kubernetes.io/metadata.name": "kube-system",
+								},
+							},
+						},
+					},
 					"ports": []map[string]any{
 						{"protocol": "UDP", "port": 53},
 						{"protocol": "TCP", "port": 53},
@@ -306,6 +344,7 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 	}
 
 	return &ReconcilePlan{
+		ConfigMap:      configMap,
 		ServiceAccount: sa,
 		Deployment:     deployment,
 		Service:        service,
@@ -328,16 +367,27 @@ func BuildDeregisterJob(cell *v1alpha1.Cell, cfg RenderConfig) map[string]any {
 		image = DefaultCellImage
 	}
 	saName := "alcatraz-" + cell.Metadata.Name
+	jobLabels := map[string]string{
+		"app.kubernetes.io/name":       "alcatraz-cell",
+		"app.kubernetes.io/instance":   cell.Metadata.Name,
+		"app.kubernetes.io/managed-by": "alcatraz-warden",
+		"alcatraz.kclj.io/cell":        cell.Metadata.Name,
+	}
 	return map[string]any{
 		"apiVersion": "batch/v1",
 		"kind":       "Job",
 		"metadata": map[string]any{
 			"name":      saName + "-deregister",
 			"namespace": ns,
+			"labels":    jobLabels,
 		},
 		"spec": map[string]any{
-			"backoffLimit": 1,
+			"backoffLimit":          1,
+			"activeDeadlineSeconds": int64(300),
 			"template": map[string]any{
+				"metadata": map[string]any{
+					"labels": jobLabels,
+				},
 				"spec": map[string]any{
 					"restartPolicy":                "Never",
 					"serviceAccountName":           saName,
@@ -366,6 +416,7 @@ func BuildDeregisterJob(cell *v1alpha1.Cell, cfg RenderConfig) map[string]any {
 							"volumeMounts": []map[string]any{
 								{"name": "config", "mountPath": "/etc/alcatraz", "readOnly": true},
 								{"name": "state", "mountPath": "/var/lib/alcatraz"},
+								{"name": "tmp", "mountPath": "/tmp"},
 								{
 									"name":      "credentials",
 									"mountPath": "/run/secrets",
@@ -396,6 +447,7 @@ func buildCellVolumes(cell *v1alpha1.Cell, saName string) []map[string]any {
 	return []map[string]any{
 		{"name": "config", "configMap": map[string]any{"name": saName + "-config"}},
 		stateVol,
+		{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "64Mi"}},
 		{
 			"name": "credentials",
 			"projected": map[string]any{
@@ -491,7 +543,7 @@ func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
 		path := ref.Name
 		key := ref.Key
 		if key != "" {
-			path = ref.Name + "." + key
+			path = ref.Name + "/" + key
 		} else {
 			key = ref.Name
 		}
