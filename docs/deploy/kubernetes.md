@@ -5,6 +5,17 @@ Alcatraz provides a native Kubernetes integration built around the `alcatraz.kcl
 
 ## Architecture
 
+```mermaid
+flowchart TB
+    CR["Cell CRD (alcatraz.kclj.io/v1alpha1)"] --> VAP["ValidatingAdmissionPolicy"]
+    VAP --> Warden["warden Controller (control plane only, 0 data traffic)"]
+    Warden -->|"reconciles"| SA["ServiceAccount (automount: false)"]
+    Warden -->|"reconciles"| Dep["Deployment (restricted PSS, UID 65532)"]
+    Warden -->|"reconciles"| Svc["Service (declared route ports)"]
+    Warden -->|"reconciles"| NP["NetworkPolicy (default-deny + egress filter)"]
+    Warden -->|"on persistent delete"| Job["Finalizer Job (cell deregister)"]
+```
+
 - **`warden`** watches `Cell` resources and reconciles a hardened `ServiceAccount`, `Deployment`,
   `Service`, and default-deny `NetworkPolicy` per cell. `warden` carries no data-plane traffic.
 - **Namespace isolation:** place each untrusted overlay in its own dedicated namespace enforced

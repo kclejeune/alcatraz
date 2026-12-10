@@ -10,6 +10,15 @@ implement a common Go interface (`internal/driver.Driver`) with four core guaran
 - **Prefix enforcement:** `driver.Dialer` checks every resolved IP against `Driver.Prefixes()`
   before dialing and rejects anything outside with `ErrOutsideOverlayPrefixes`.
 
+```mermaid
+flowchart LR
+    Route["Declared Route (host:port)"] --> Resolve["Driver.Resolve (overlay DNS / static hosts)"]
+    Resolve --> Check{"IP inside Driver.Prefixes()?"}
+    Check -->|"No (LAN / metadata IP)"| Reject["Reject: ErrOutsideOverlayPrefixes"]
+    Check -->|"Yes"| Stack["Userspace Netstack (tsnet / wireguard-go / netbird)"]
+    Stack --> Peer["Remote Overlay Upstream"]
+```
+
 ## Tailscale and Headscale (`driver: tailscale`)
 
 Uses `tailscale.com/tsnet` in userspace netstack mode.

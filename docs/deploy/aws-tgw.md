@@ -13,6 +13,16 @@ Main VPC through AWS Transit Gateway (TGW).
 
 ## 1. Configure routing and direction control
 
+```mermaid
+flowchart LR
+    Main["Trusted Main VPC"] --> TGW["AWS Transit Gateway"]
+    TGW --> ANFW{"AWS Network Firewall (stateful one-way)"}
+    ANFW --> DMZ["Isolated DMZ VPC (Cell Subnet)"]
+    DMZ --> IGW["IGW / NAT Gateway"]
+    IGW --> Overlay["Overlay Control Plane & Relays"]
+    DMZ -. "Blocked: DMZ -> Main VPC" .-> ANFW
+```
+
 1. **DMZ route table:** add only the return route to the Main VPC CIDR via the TGW and the
    default outbound internet route (`0.0.0.0/0`). Do not route other private CIDRs into the DMZ
    VPC.

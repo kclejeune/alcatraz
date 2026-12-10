@@ -7,6 +7,18 @@ upstreams on the overlay.
 
 ## Data flow
 
+```mermaid
+flowchart LR
+    C["Trusted Client"] -->|"initiate"| FW["Off-Host DMZ Firewall"]
+    FW -->|"stateful allow"| SRC["Source CIDR & PROXY v2"]
+    SRC --> AUTH["Inbound Auth & Scrubber"]
+    AUTH --> DNS["Overlay DNS + Prefix Check"]
+    DNS --> NET["Userspace Netstack (no TUN)"]
+    NET -->|"dial declared target"| UP["Untrusted Overlay Service"]
+    UP -. "inbound blocked (ShieldsUp / BlockInbound)" .-> NET
+    NET -. "DMZ -> LAN blocked" .-> FW
+```
+
 1. A consumer on the trusted network opens a connection to a cell's declared listen address and
    port.
 2. The off-host stateful DMZ firewall permits the connection because it was initiated from the
@@ -24,6 +36,15 @@ No path exists for an overlay peer to initiate a connection into the cell, the c
 trusted network.
 
 ## Four isolation layers
+
+```mermaid
+flowchart TB
+    L4["Layer 4: Off-Host Network DMZ (stateful one-way firewall, no private routes)"]
+    L3["Layer 3: Between Overlays (separate OS process, creds, bridge or namespace per overlay)"]
+    L2["Layer 2: Host or Pod Hardening (DynamicUser + nftables / cap_drop ALL / restricted PSS)"]
+    L1["Layer 1: Cell Process (userspace netstack, 0 overlay listeners, prefix-checked dialer)"]
+    L4 --> L3 --> L2 --> L1
+```
 
 ### 1. Process layer
 

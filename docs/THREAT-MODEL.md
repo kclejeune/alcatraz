@@ -5,6 +5,35 @@ residual risks as of the MVP implementation.
 
 ## Trust boundaries and assets
 
+```mermaid
+flowchart LR
+    subgraph Trusted["Trusted Network (LAN / Main VPC)"]
+        Consumer["Internal Consumers"]
+        AuthProxy["Forward-Auth Proxy"]
+    end
+
+    FW{"Stateful DMZ Firewall"}
+
+    subgraph DMZ["Isolated DMZ Segment"]
+        CellA["Cell Process A (Overlay A)"]
+        CellB["Cell Process B (Overlay B)"]
+    end
+
+    subgraph Untrusted["Untrusted Third-Party Overlays"]
+        OverlayA["Overlay A (Tailscale / Headscale)"]
+        OverlayB["Overlay B (WireGuard / NetBird)"]
+    end
+
+    Consumer -->|"1. Allowed outbound"| FW
+    AuthProxy --> FW
+    FW -->|"Declared route ports only"| CellA
+    FW -->|"Declared route ports only"| CellB
+    CellA -->|"Prefix-checked dial only"| OverlayA
+    CellB -->|"Prefix-checked dial only"| OverlayB
+    CellA -. "No cross-cell path" .- CellB
+    DMZ -. "Blocked: DMZ -> Trusted" .-> FW
+```
+
 | Zone | Trust level | Assets |
 | --- | --- | --- |
 | Trusted network (LAN or main VPC) | Trusted | Internal hosts, services, forward-auth proxies (e.g. Authelia), client identities |

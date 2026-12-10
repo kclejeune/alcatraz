@@ -14,6 +14,21 @@ connections to one declared `upstream.host:upstream.port` over the overlay drive
 | `https` | L7 | Terminates inbound TLS | Supports HTTP/1.1, HTTP/2, and optional QUIC/HTTP3 (`listen.http3: true`). |
 | `grpc` | L7 | Optional (`listen.tls`) | HTTP/2 (`h2c` without TLS, or TLS) preserving streaming and response trailers. |
 
+```mermaid
+flowchart LR
+    In["Incoming Connection / Datagram"] --> PP{"PROXY v2 enabled?"}
+    PP -->|"Yes: verify trustedProxies"| CIDR["Check sources.cidrs"]
+    PP -->|"No"| CIDR
+    CIDR -->|"TCP"| L4T["TCP Byte Splice"]
+    CIDR -->|"UDP"| L4U["UDP NAT Session Table"]
+    CIDR -->|"TLS Passthrough"| SNI["Peek ClientHello SNI"]
+    CIDR -->|"HTTP / HTTPS / H3 / gRPC"| L7["TLS / ACME + Inbound Auth + ReverseProxy"]
+    L4T --> Dial["driver.Dialer"]
+    L4U --> Dial
+    SNI --> Dial
+    L7 --> Dial
+```
+
 ## L4 protocols
 
 ### `tcp`

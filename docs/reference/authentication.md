@@ -4,6 +4,23 @@ Alcatraz separates **inbound authentication** (verifying who on the trusted netw
 the route) from **upstream authentication** (what credentials the cell sends to the service on
 the untrusted overlay).
 
+```mermaid
+sequenceDiagram
+    participant C as Trusted Client
+    participant In as Cell Inbound Auth
+    participant Scrub as Header & Trailer Scrubber
+    participant Up as Upstream Auth
+    participant S as Overlay Upstream
+
+    C->>In: Request + client credential (mTLS / JWT / OIDC / token)
+    In->>In: Verify identity & allowlists
+    In->>Scrub: Verified identity (logged to audit)
+    Scrub->>Scrub: Strip Authorization, OIDC cookies, X-Alcatraz-*, trailers, traceparent
+    Scrub->>Up: Clean request
+    Up->>S: Optional injectHeader or upstream mTLS cert
+    S-->>C: Response
+```
+
 ## Inbound authentication modes
 
 Configure `routes[].auth.inbound`:
