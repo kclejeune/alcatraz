@@ -6,22 +6,52 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
 
-// HostMux routes HTTP/HTTPS requests on a shared port to per-route handlers by Host header.
-type HostMux struct {
-	handlers map[string]http.Handler
+// HostPathRoute binds a (host, path-prefix) pair to an HTTP handler inside HostMux.
+type HostPathRoute struct {
+	Host    string
+	Path    string
+	Handler http.Handler
 }
 
-// NewHostMux creates a HostMux from a map of lowercased hostnames to handlers.
+type pathHandler struct {
+	prefix  string
+	handler http.Handler
+}
+
+// HostMux routes HTTP/HTTPS requests on a shared port to per-route handlers by Host header and
+// longest path prefix.
+type HostMux struct {
+	hosts map[string][]pathHandler
+}
+
+// NewHostMux creates a HostMux from a map of hostnames to root ("/") handlers.
 func NewHostMux(routes map[string]http.Handler) *HostMux {
-	m := make(map[string]http.Handler, len(routes))
+	entries := make([]HostPathRoute, 0, len(routes))
 	for host, h := range routes {
-		m[normalizeHost(host)] = h
+		entries = append(entries, HostPathRoute{Host: host, Path: "/", Handler: h})
 	}
-	return &HostMux{handlers: m}
+	return NewHostPathMux(entries)
+}
+
+// NewHostPathMux creates a HostMux supporting longest-path-prefix dispatch per host.
+func NewHostPathMux(routes []HostPathRoute) *HostMux {
+	m := make(map[string][]pathHandler)
+	for _, rt := range routes {
+		h := normalizeHost(rt.Host)
+		p := normalizePathPrefix(rt.Path)
+		m[h] = append(m[h], pathHandler{prefix: p, handler: rt.Handler})
+	}
+	for host := range m {
+		sort.Slice(m[host], func(i, j int) bool {
+			return len(m[host][i].prefix) > len(m[host][j].prefix)
+		})
+	}
+	return &HostMux{hosts: m}
 }
 
 func (m *HostMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -30,11 +60,49 @@ func (m *HostMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 		return
 	}
-	if h, ok := m.handlers[host]; ok {
-		h.ServeHTTP(w, r)
+	entries, ok := m.hosts[host]
+	if !ok {
+		http.Error(w, "unknown host", http.StatusNotFound)
 		return
 	}
-	http.Error(w, "unknown host", http.StatusNotFound)
+	for _, e := range entries {
+		if pathMatchesPrefix(r.URL.Path, e.prefix) {
+			e.handler.ServeHTTP(w, r)
+			return
+		}
+	}
+	http.Error(w, "not found", http.StatusNotFound)
+}
+
+// MatchPathPrefixes reports whether reqPath matches any normalized path prefix.
+func MatchPathPrefixes(reqPath string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if pathMatchesPrefix(reqPath, normalizePathPrefix(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizePathPrefix(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" || p == "/" {
+		return "/"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return strings.TrimRight(p, "/")
+}
+
+func pathMatchesPrefix(reqPath, prefix string) bool {
+	if prefix == "/" {
+		return true
+	}
+	if reqPath == prefix {
+		return true
+	}
+	return strings.HasPrefix(reqPath, prefix+"/")
 }
 
 func normalizeHost(hostport string) string {

@@ -414,7 +414,7 @@ func (rm *routeManager) startSharedL7Locked(
 	key routeGroupKey,
 	group []v1alpha1.RouteSpec,
 ) error {
-	hostHandlers := make(map[string]http.Handler)
+	var hostPathRoutes []proxy.HostPathRoute
 	var tlsCfg *tls.Config
 	var built []*proxy.L7Route
 	var cleanups []func()
@@ -446,8 +446,18 @@ func (rm *routeManager) startSharedL7Locked(
 		built = append(built, l7)
 		h, closeIdle := l7.BuildHandler(runCtx, 0)
 		cleanups = append(cleanups, closeIdle)
+		paths := r.Listen.Paths
+		if len(paths) == 0 {
+			paths = []string{"/"}
+		}
 		for _, host := range r.Listen.Hosts {
-			hostHandlers[host] = h
+			for _, p := range paths {
+				hostPathRoutes = append(hostPathRoutes, proxy.HostPathRoute{
+					Host:    host,
+					Path:    p,
+					Handler: h,
+				})
+			}
 		}
 		if tlsCfg == nil {
 			tlsCfg = l7.BuildTLSConfig()
@@ -492,7 +502,7 @@ func (rm *routeManager) startSharedL7Locked(
 	}
 
 	srv := &http.Server{
-		Handler:           proxy.NewHostMux(hostHandlers),
+		Handler:           proxy.NewHostPathMux(hostPathRoutes),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

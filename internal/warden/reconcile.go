@@ -439,6 +439,9 @@ func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
 		if in.OIDC != nil {
 			refs = append(refs, in.OIDC.ClientSecretRef, in.OIDC.CookieSecretRef)
 		}
+		if in.Password != nil {
+			refs = append(refs, in.Password.SecretRef, in.Password.CookieSecretRef)
+		}
 	}
 	if cell.Spec.UI != nil && cell.Spec.UI.Mode != "" && cell.Spec.UI.Mode != v1alpha1.UIModeOff {
 		if cell.Spec.UI.TLS != nil {
