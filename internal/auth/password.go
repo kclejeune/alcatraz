@@ -14,9 +14,11 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
@@ -33,6 +35,11 @@ type pwdSessionPayload struct {
 	ExpiresAt time.Time `json:"exp"`
 }
 
+type loginAttemptBucket struct {
+	count int
+	reset time.Time
+}
+
 // PasswordAuthenticator guards an HTTP/HTTPS route with a lightweight PIN or password login form
 // and an AES-256-GCM encrypted session cookie.
 type PasswordAuthenticator struct {
@@ -42,6 +49,9 @@ type PasswordAuthenticator struct {
 	loginPath    string
 	title        string
 	sessionTTL   time.Duration
+
+	attemptMu sync.Mutex
+	attempts  map[string]*loginAttemptBucket
 }
 
 // NewPasswordAuthenticator constructs a PasswordAuthenticator from config and resolved secrets.
@@ -129,11 +139,16 @@ func (p *PasswordAuthenticator) handleLogin(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("X-Frame-Options", "DENY")
 
 	if r.Method == http.MethodPost {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second))
 		if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
 			http.Error(w, "cross-site login rejected", http.StatusForbidden)
 			return
 		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second))
+		if !p.allowLoginAttempt(r.RemoteAddr) {
+			w.Header().Set("Retry-After", "10")
+			http.Error(w, "too many login attempts", http.StatusTooManyRequests)
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "invalid form submission", http.StatusBadRequest)
@@ -167,6 +182,39 @@ func (p *PasswordAuthenticator) handleLogin(w http.ResponseWriter, r *http.Reque
 
 	returnTo := sanitizeReturnTo(r.URL.Query().Get("returnTo"))
 	p.renderForm(w, returnTo, "", http.StatusOK)
+}
+
+func (p *PasswordAuthenticator) allowLoginAttempt(remoteAddr string) bool {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	now := time.Now()
+	p.attemptMu.Lock()
+	defer p.attemptMu.Unlock()
+	if p.attempts == nil {
+		p.attempts = make(map[string]*loginAttemptBucket)
+	}
+	if len(p.attempts) > 1024 {
+		for k, b := range p.attempts {
+			if now.After(b.reset) {
+				delete(p.attempts, k)
+			}
+		}
+	}
+	b, ok := p.attempts[host]
+	if !ok || now.After(b.reset) {
+		p.attempts[host] = &loginAttemptBucket{
+			count: 1,
+			reset: now.Add(10 * time.Second),
+		}
+		return true
+	}
+	if b.count >= 10 {
+		return false
+	}
+	b.count++
+	return true
 }
 
 func (p *PasswordAuthenticator) renderForm(

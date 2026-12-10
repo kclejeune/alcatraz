@@ -498,6 +498,18 @@ func validateRoute(
 		}
 	}
 
+	if len(r.Listen.Hosts) > 64 {
+		errs = append(errs, fmt.Errorf("%s.listen.hosts exceeds maximum of 64 entries", path))
+	}
+	if len(r.Listen.Paths) > 64 {
+		errs = append(errs, fmt.Errorf("%s.listen.paths exceeds maximum of 64 entries", path))
+	}
+	if len(r.Listen.Hosts)*max(1, len(r.Listen.Paths)) > 256 {
+		errs = append(
+			errs,
+			fmt.Errorf("%s.listen hosts x paths exceeds maximum of 256 combinations", path),
+		)
+	}
 	if r.Listen.HTTP3 && r.Listen.Protocol != ProtocolHTTPS {
 		errs = append(errs, fmt.Errorf("%s.listen.http3 is only valid on https routes", path))
 	}

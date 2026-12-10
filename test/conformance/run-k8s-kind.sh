@@ -41,7 +41,7 @@ kubectl -n alcatraz-system patch deployment/alcatraz-warden --type=json -p='[
 kubectl -n alcatraz-system rollout status deployment/alcatraz-warden --timeout=90s
 
 echo "==> Creating restricted cell namespace"
-kubectl create namespace alcatraz-cells
+kubectl create namespace alcatraz-cells --dry-run=client -o yaml | kubectl apply -f -
 kubectl label namespace alcatraz-cells pod-security.kubernetes.io/enforce=restricted
 kubectl -n alcatraz-cells create secret generic wg-key --from-literal=privateKey='cGxhY2Vob2xkZXIta2V5'
 
