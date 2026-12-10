@@ -49,7 +49,7 @@ Alcatraz reverses that trust boundary:
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
   subgraph Trusted["Trusted network"]
     clients["LAN / VPC clients"]
   end

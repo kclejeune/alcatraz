@@ -6,7 +6,7 @@ residual risks as of the MVP implementation.
 ## Trust boundaries and assets
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Trusted["Trusted Network (LAN / Main VPC)"]
         Consumer["Internal Consumers"]
         AuthProxy["Forward-Auth Proxy"]
@@ -26,10 +26,10 @@ flowchart LR
 
     Consumer -->|"1. Allowed outbound"| FW
     AuthProxy --> FW
-    FW -->|"Declared route ports only"| CellA
-    FW -->|"Declared route ports only"| CellB
-    CellA -->|"Prefix-checked dial only"| OverlayA
-    CellB -->|"Prefix-checked dial only"| OverlayB
+    FW -->|"Declared route ports"| CellA
+    FW -->|"Declared route ports"| CellB
+    CellA -->|"Prefix-checked dial"| OverlayA
+    CellB -->|"Prefix-checked dial"| OverlayB
     CellA -. "No cross-cell path" .- CellB
     DMZ -. "Blocked: DMZ -> Trusted" .-> FW
 ```

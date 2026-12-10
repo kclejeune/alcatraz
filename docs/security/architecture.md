@@ -8,14 +8,14 @@ upstreams on the overlay.
 ## Data flow
 
 ```mermaid
-flowchart LR
+flowchart TD
     C["Trusted Client"] -->|"initiate"| FW["Off-Host DMZ Firewall"]
     FW -->|"stateful allow"| SRC["Source CIDR & PROXY v2"]
     SRC --> AUTH["Inbound Auth & Scrubber"]
     AUTH --> DNS["Overlay DNS + Prefix Check"]
     DNS --> NET["Userspace Netstack (no TUN)"]
     NET -->|"dial declared target"| UP["Untrusted Overlay Service"]
-    UP -. "inbound blocked (ShieldsUp / BlockInbound)" .-> NET
+    UP -. "inbound blocked" .-> NET
     NET -. "DMZ -> LAN blocked" .-> FW
 ```
 

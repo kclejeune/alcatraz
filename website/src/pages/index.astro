@@ -258,10 +258,11 @@ const targets = [
             </a>
           </div>
 
-          <div class="mt-8 overflow-x-auto rounded-2xl border border-border bg-card p-5 shadow-sm sm:p-8">
+          <div class="mt-8 rounded-2xl border border-border bg-card p-5 shadow-sm sm:p-8">
+            {/* Desktop horizontal diagram */}
             <svg
               viewBox="0 0 920 260"
-              class="mx-auto block h-auto w-full min-w-[640px] max-w-[920px]"
+              class="mx-auto hidden h-auto w-full max-w-[920px] md:block"
               role="img"
               aria-label="Alcatraz one-way architecture: Trusted network initiates connections across a stateful DMZ firewall into isolated userspace cell processes, which dial out to Tailscale, Headscale, WireGuard, or NetBird overlays with no return path."
             >
@@ -325,6 +326,67 @@ const targets = [
               <text x="807" y="153" text-anchor="middle" fill="var(--nb-foreground)" font-size="12" font-family="var(--nb-font-sans)">WireGuard Peers</text>
               <rect x="724" y="174" width="166" height="34" rx="7" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
               <text x="807" y="195" text-anchor="middle" fill="var(--nb-foreground)" font-size="12" font-family="var(--nb-font-sans)">NetBird Networks</text>
+            </svg>
+
+            {/* Mobile vertical diagram (no horizontal scroll) */}
+            <svg
+              viewBox="0 0 360 548"
+              class="mx-auto block h-auto w-full max-w-[360px] md:hidden"
+              role="img"
+              aria-label="Alcatraz one-way architecture: Trusted network initiates connections across a stateful DMZ firewall into isolated userspace cell processes, which dial out to Tailscale, Headscale, WireGuard, or NetBird overlays with no return path."
+            >
+              {/* Trusted network */}
+              <rect x="16" y="10" width="328" height="92" rx="12" fill="var(--nb-muted)" stroke="var(--nb-border-strong)" stroke-width="1.5" />
+              <text x="180" y="36" text-anchor="middle" fill="var(--nb-foreground)" font-size="14" font-weight="600" font-family="var(--nb-font-sans)">Trusted Network</text>
+              <text x="180" y="55" text-anchor="middle" fill="var(--nb-muted-foreground)" font-size="11.5" font-family="var(--nb-font-mono)">192.168.10.0/24 · mTLS / JWT / CIDR</text>
+              <rect x="34" y="66" width="292" height="26" rx="6" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
+              <text x="180" y="83" text-anchor="middle" fill="var(--nb-foreground)" font-size="11.5" font-family="var(--nb-font-sans)">LAN / Cluster Consumers</text>
+
+              {/* Firewall boundary */}
+              <line x1="16" y1="138" x2="344" y2="138" stroke="var(--nb-brand)" stroke-width="2" stroke-dasharray="6 5" />
+              <rect x="122" y="126" width="116" height="22" rx="11" fill="var(--nb-brand-wash)" stroke="var(--nb-brand)" stroke-width="1" />
+              <text x="180" y="141" text-anchor="middle" fill="var(--nb-brand)" font-size="10.5" font-weight="600" font-family="var(--nb-font-mono)">DMZ FIREWALL</text>
+
+              {/* Allowed downward arrow */}
+              <line x1="112" y1="102" x2="112" y2="168" stroke="var(--nb-brand)" stroke-width="2.2" />
+              <polygon points="105,166 112,178 119,166" fill="var(--nb-brand)" />
+              <text x="66" y="121" text-anchor="middle" fill="var(--nb-brand)" font-size="10.5" font-weight="600" font-family="var(--nb-font-mono)">initiate ↓</text>
+
+              {/* Blocked upward arrow */}
+              <line x1="256" y1="176" x2="256" y2="148" stroke="var(--nb-danger)" stroke-width="1.8" stroke-dasharray="4 3" />
+              <circle cx="256" cy="138" r="8" fill="var(--nb-card)" stroke="var(--nb-danger)" stroke-width="1.8" />
+              <line x1="252" y1="134" x2="260" y2="142" stroke="var(--nb-danger)" stroke-width="1.8" />
+              <line x1="260" y1="134" x2="252" y2="142" stroke="var(--nb-danger)" stroke-width="1.8" />
+              <text x="300" y="164" text-anchor="middle" fill="var(--nb-danger)" font-size="10.5" font-weight="500" font-family="var(--nb-font-mono)">blocked</text>
+
+              {/* Alcatraz DMZ */}
+              <rect x="16" y="182" width="328" height="178" rx="12" fill="var(--nb-muted)" stroke="var(--nb-brand)" stroke-width="1.5" />
+              <text x="180" y="207" text-anchor="middle" fill="var(--nb-foreground)" font-size="13.5" font-weight="600" font-family="var(--nb-font-sans)">Alcatraz DMZ (Userspace Cells)</text>
+
+              <rect x="34" y="220" width="292" height="60" rx="9" fill="var(--nb-card)" stroke="var(--nb-border-strong)" stroke-width="1.2" />
+              <text x="50" y="241" fill="var(--nb-foreground)" font-size="12.5" font-weight="600" font-family="var(--nb-font-mono)">cell: partner-ts</text>
+              <text x="50" y="258" fill="var(--nb-muted-foreground)" font-size="11" font-family="var(--nb-font-sans)">tsnet netstack · 0 overlay listeners</text>
+              <text x="50" y="272" fill="var(--nb-brand)" font-size="10.5" font-family="var(--nb-font-mono)">prefix-checked dial only</text>
+
+              <rect x="34" y="290" width="292" height="60" rx="9" fill="var(--nb-card)" stroke="var(--nb-border-strong)" stroke-width="1.2" />
+              <text x="50" y="311" fill="var(--nb-foreground)" font-size="12.5" font-weight="600" font-family="var(--nb-font-mono)">cell: lab-wg / netbird</text>
+              <text x="50" y="328" fill="var(--nb-muted-foreground)" font-size="11" font-family="var(--nb-font-sans)">wireguard-go or embed · no TUN</text>
+              <text x="50" y="342" fill="var(--nb-brand)" font-size="10.5" font-family="var(--nb-font-mono)">separate OS process &amp; identity</text>
+
+              {/* Outbound dial arrow */}
+              <line x1="180" y1="360" x2="180" y2="394" stroke="var(--nb-brand)" stroke-width="2" />
+              <polygon points="174,392 180,404 186,392" fill="var(--nb-brand)" />
+              <text x="206" y="384" fill="var(--nb-muted-foreground)" font-size="10.5" font-family="var(--nb-font-mono)">dial</text>
+
+              {/* Untrusted Overlays */}
+              <rect x="16" y="408" width="328" height="128" rx="12" fill="var(--nb-muted)" stroke="var(--nb-border-strong)" stroke-width="1.5" />
+              <text x="180" y="434" text-anchor="middle" fill="var(--nb-foreground)" font-size="14" font-weight="600" font-family="var(--nb-font-sans)">Untrusted Overlays</text>
+              <rect x="34" y="446" width="292" height="24" rx="6" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
+              <text x="180" y="462" text-anchor="middle" fill="var(--nb-foreground)" font-size="11.5" font-family="var(--nb-font-sans)">Tailscale / Headscale</text>
+              <rect x="34" y="476" width="292" height="24" rx="6" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
+              <text x="180" y="492" text-anchor="middle" fill="var(--nb-foreground)" font-size="11.5" font-family="var(--nb-font-sans)">WireGuard Peers</text>
+              <rect x="34" y="506" width="292" height="24" rx="6" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
+              <text x="180" y="522" text-anchor="middle" fill="var(--nb-foreground)" font-size="11.5" font-family="var(--nb-font-sans)">NetBird Networks</text>
             </svg>
           </div>
 

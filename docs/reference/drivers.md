@@ -11,7 +11,7 @@ implement a common Go interface (`internal/driver.Driver`) with four core guaran
   before dialing and rejects anything outside with `ErrOutsideOverlayPrefixes`.
 
 ```mermaid
-flowchart LR
+flowchart TD
     Route["Declared Route (host:port)"] --> Resolve["Driver.Resolve (overlay DNS / static hosts)"]
     Resolve --> Check{"IP inside Driver.Prefixes()?"}
     Check -->|"No (LAN / metadata IP)"| Reject["Reject: ErrOutsideOverlayPrefixes"]

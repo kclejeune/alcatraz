@@ -14,7 +14,7 @@ Main VPC through AWS Transit Gateway (TGW).
 ## 1. Configure routing and direction control
 
 ```mermaid
-flowchart LR
+flowchart TD
     Main["Trusted Main VPC"] --> TGW["AWS Transit Gateway"]
     TGW --> ANFW{"AWS Network Firewall (stateful one-way)"}
     ANFW --> DMZ["Isolated DMZ VPC (Cell Subnet)"]

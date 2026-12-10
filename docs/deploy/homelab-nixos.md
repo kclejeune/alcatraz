@@ -14,7 +14,7 @@ VLAN. Do not run cells on a host inside the trusted LAN or management VLAN.
 ## 1. Configure off-host router firewall rules
 
 ```mermaid
-flowchart LR
+flowchart TD
     LAN["Trusted LAN VLAN (192.168.10.0/24)"] -->|"stateful allow on route ports"| Router{"Router Firewall"}
     Router -->|"no NAT (preserves client IP)"| Nix["NixOS Cell VLAN (192.168.50.10)"]
     Nix -->|"alcatraz.slice nftables drops RFC1918/CGNAT"| WAN["WAN + Public DNS (1.1.1.1)"]
