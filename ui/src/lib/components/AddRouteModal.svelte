@@ -17,10 +17,18 @@
   let sourceCidr = $state('127.0.0.1/32');
   let hostHeader = $state('');
   let submitting = $state(false);
+  let submitError = $state<string | null>(null);
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && open) {
+      onclose();
+    }
+  }
 
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault();
     submitting = true;
+    submitError = null;
     try {
       const cidrs = sourceCidr
         .split(',')
@@ -48,11 +56,15 @@
       upstreamHost = '';
       hostHeader = '';
       onclose();
+    } catch (err) {
+      submitError = err instanceof Error ? err.message : String(err);
     } finally {
       submitting = false;
     }
   }
 </script>
+
+<svelte:window onkeydown={handleKeydown} />
 
 {#if open}
   <div class="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Add dynamic route">
@@ -79,6 +91,11 @@
       </div>
 
       <form onsubmit={handleSubmit} class="space-y-4 p-5">
+        {#if submitError}
+          <div class="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
+            {submitError}
+          </div>
+        {/if}
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="block">
             <span class="font-mono text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">

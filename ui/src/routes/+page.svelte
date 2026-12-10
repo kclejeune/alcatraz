@@ -476,7 +476,7 @@
                   <td class="px-4 py-2.5 text-xs">{ev.identity || '-'}</td>
                   <td class="px-4 py-2.5 font-mono text-xs">{ev.bytesIn} / {ev.bytesOut}</td>
                   <td class="px-4 py-2.5 font-mono text-xs">
-                    <span class="chip {ev.closeReason === 'ok' ? 'chip-emerald' : 'chip-red'}">
+                    <span class="chip {ev.closeReason === 'ok' || ev.closeReason === 'closed' ? 'chip-emerald' : 'chip-red'}">
                       {ev.status || ev.closeReason || '-'}
                     </span>
                   </td>
@@ -498,7 +498,7 @@
             <div class="space-y-1 p-3.5 text-xs">
               <div class="flex items-center justify-between gap-2">
                 <span class="font-mono font-semibold">{ev.route}</span>
-                <span class="chip text-[10px] {ev.closeReason === 'ok' ? 'chip-emerald' : 'chip-red'}">
+                <span class="chip text-[10px] {ev.closeReason === 'ok' || ev.closeReason === 'closed' ? 'chip-emerald' : 'chip-red'}">
                   {ev.status || ev.closeReason || '-'}
                 </span>
               </div>
