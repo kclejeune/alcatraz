@@ -145,6 +145,10 @@ func (o *OIDCAuthenticator) Middleware(next http.Handler) http.Handler {
 				ident = sess.Subject
 			}
 			ctx := context.WithValue(r.Context(), oidcIdentityCtxKey{}, ident)
+			ctx = WithPrincipal(ctx, Principal{
+				User:   ident,
+				Groups: append([]string(nil), sess.Groups...),
+			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}

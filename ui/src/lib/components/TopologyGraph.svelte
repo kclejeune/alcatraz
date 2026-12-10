@@ -387,7 +387,7 @@
         </div>
         <RouteSwitch
           checked={route.enabled}
-          disabled={!canToggle}
+          disabled={!(route.canToggle ?? canToggle)}
           label="Toggle route {route.name}"
           ontoggle={() => ontoggle(route.name)}
         />

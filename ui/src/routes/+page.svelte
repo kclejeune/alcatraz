@@ -32,8 +32,12 @@
   let showAddModal = $state(false);
 
   let canToggle = $derived(hasCeiling(status?.uiMode, 'toggle'));
-  let canManageRoutes = $derived(hasCeiling(status?.uiMode, 'routes'));
-  let canReload = $derived(hasCeiling(status?.uiMode, 'networks'));
+  let canManageRoutes = $derived(
+    status?.canCreateRoute !== undefined ? status.canCreateRoute : hasCeiling(status?.uiMode, 'routes'),
+  );
+  let canReload = $derived(
+    status?.canReload !== undefined ? status.canReload : hasCeiling(status?.uiMode, 'networks'),
+  );
 
   let enabledRoutesCount = $derived(routes.filter((r) => r.enabled).length);
   let selectedRoute = $derived(routes.find((r) => r.name === selectedRouteName) ?? null);
@@ -187,6 +191,11 @@
       </div>
 
       <div class="flex shrink-0 items-center gap-2 text-xs">
+        {#if status?.user}
+          <span class="chip chip-sky hidden sm:inline-flex" title={status.groups?.length ? `Groups: ${status.groups.join(', ')}` : 'Signed-in user'}>
+            {status.user}
+          </span>
+        {/if}
         {#if status}
           <span class="hidden text-slate-500 sm:inline dark:text-zinc-400">
             Ceiling: <code class="font-mono font-medium text-slate-900 dark:text-zinc-100">{status.uiMode}</code>
@@ -382,7 +391,7 @@
                     <div class="inline-flex items-center justify-end gap-2">
                       <RouteSwitch
                         checked={route.enabled}
-                        disabled={!canToggle}
+                        disabled={!(route.canToggle ?? canToggle)}
                         label="Toggle route {route.name}"
                         ontoggle={() => handleToggle(route.name)}
                       />
@@ -428,7 +437,7 @@
               </div>
               <RouteSwitch
                 checked={route.enabled}
-                disabled={!canToggle}
+                disabled={!(route.canToggle ?? canToggle)}
                 label="Toggle route {route.name}"
                 ontoggle={() => handleToggle(route.name)}
               />

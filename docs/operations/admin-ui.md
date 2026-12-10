@@ -18,6 +18,48 @@ permits.
 All mutating endpoints require the `X-Alcatraz-UI: 1` header in addition to the configured inbound
 authentication (`oidc`, `mtls`, `jwt`, `trustedHeader`, or `token`).
 
+## User and group ACLs (`spec.ui.acls`)
+
+Add `spec.ui.acls` to restrict which routes and overlay providers specific users or groups can see,
+toggle, edit, delete, or reload. When `spec.ui.acls` is non-empty, access is default-deny and every
+rule is intersected with the hard `spec.ui.mode` ceiling:
+
+- **Subjects:** `users` (case-insensitive email/subject or `"*"`) and `groups` (OIDC `groups` claim
+  or `trustedHeader.groupsHeader`, or `"*"`).
+- **Scope:** `routes` (exact name, `"*"`, or glob like `dev-*`) and optional `providers`
+  (`tailscale`, `wireguard`, `netbird`, or `"*"`, defaulting to `"*"`).
+- **Actions:** `view`, `toggle`, `edit`, `delete`, `reload`, or `admin`. Hidden routes are also
+  filtered out of `/api/audit`.
+
+```yaml
+spec:
+  ui:
+    mode: networks
+    port: 9091
+    sources:
+      cidrs:
+        - 192.168.10.0/24
+    auth:
+      mode: oidc
+      oidc:
+        issuer: https://auth.example.com
+        clientId: alcatraz-ui
+        clientSecretRef: { name: ui-oidc, key: client_secret }
+        cookieSecretRef: { name: ui-oidc, key: cookie_secret }
+        redirectURL: https://alcatraz-ui.home.arpa/_alcatraz/oidc/callback
+        allowedDomains: [example.com]
+    acls:
+      - name: devs-staging
+        subjects: { groups: [developers] }
+        routes: [grafana, "dev-*"]
+        providers: [tailscale]
+        actions: [view, toggle]
+      - name: ops-full
+        subjects: { groups: [platform-ops], users: [alice@example.com] }
+        routes: ["*"]
+        actions: [admin]
+```
+
 ## Configuration
 
 ```yaml

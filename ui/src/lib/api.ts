@@ -8,6 +8,11 @@ export interface CellStatusResponse {
   up: boolean;
   nodeName: string;
   peers: number;
+  user?: string;
+  groups?: string[];
+  aclsEnabled?: boolean;
+  canCreateRoute?: boolean;
+  canReload?: boolean;
 }
 
 export interface RouteSummary {
@@ -23,6 +28,8 @@ export interface RouteSummary {
   sni?: string[];
   tls?: boolean;
   acme?: boolean;
+  canToggle?: boolean;
+  canDelete?: boolean;
 }
 
 export interface AuditEvent {
