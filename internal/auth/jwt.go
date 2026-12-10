@@ -114,7 +114,7 @@ func newJWTAuth(cfg *v1alpha1.JWTAuthConfig, resolver secrets.Resolver) (*jwtAut
 		audiences:     cfg.Audiences,
 		jwksURL:       cfg.JWKS.URL,
 		groupsClaim:   groupsClaim,
-		allowedUsers:  toLowerSet(cfg.AllowedUsers),
+		allowedUsers:  toExactSet(cfg.AllowedUsers),
 		allowedGroups: toExactSet(cfg.AllowedGroups),
 		httpCli: &http.Client{
 			Timeout: 5 * time.Second,
@@ -219,7 +219,7 @@ func (a *jwtAuth) AuthenticatePrincipal(r *http.Request) (Principal, []string, e
 		return Principal{}, strip, fmt.Errorf("%w: empty subject", ErrUnauthorized)
 	}
 	groups := extractJWTGroups(claimsBytes, a.groupsClaim)
-	if !matchesUserOrGroupAllowlist(sub, groups, a.allowedUsers, a.allowedGroups) {
+	if !matchesExactUserOrGroupAllowlist(sub, groups, a.allowedUsers, a.allowedGroups) {
 		return Principal{}, strip, fmt.Errorf(
 			"%w: jwt user/group not in allowlist",
 			ErrUnauthorized,

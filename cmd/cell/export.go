@@ -38,6 +38,29 @@ func newExportCmd() *cobra.Command {
 			if addr == "" {
 				addr = "192.168.50.10"
 			}
+			if !isSafeExportToken(addr) {
+				return fmt.Errorf("invalid --cell-addr %q for proxy config export", addr)
+			}
+			for _, r := range cfg.Spec.Routes {
+				for _, h := range r.Listen.Hosts {
+					if !isSafeExportToken(h) {
+						return fmt.Errorf(
+							"route %q: unsafe host %q for proxy config export",
+							r.Name,
+							h,
+						)
+					}
+				}
+				for _, p := range r.Listen.Paths {
+					if !isSafeExportToken(p) {
+						return fmt.Errorf(
+							"route %q: unsafe path %q for proxy config export",
+							r.Name,
+							p,
+						)
+					}
+				}
+			}
 			switch strings.ToLower(strings.TrimSpace(args[0])) {
 			case "caddy":
 				fmt.Print(renderCaddyExport(cfg, addr))
@@ -196,4 +219,20 @@ func renderNginxExport(cfg *v1alpha1.Cell, cellAddr string) string {
 		)
 	}
 	return b.String()
+}
+
+func isSafeExportToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+		switch r {
+		case ';', '{', '}', '"', '\'', '`', '\\', '$', '(', ')':
+			return false
+		}
+	}
+	return true
 }

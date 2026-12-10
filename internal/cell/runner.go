@@ -2,6 +2,7 @@ package cell
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -341,8 +342,11 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 					continue
 				}
 				if newCfg.Spec.Overlay.Driver != cfg.Spec.Overlay.Driver ||
-					newCfg.Spec.EffectiveRole() != cfg.Spec.EffectiveRole() {
-					logger.Warn("sighup: overlay driver or role change requires full restart")
+					newCfg.Spec.EffectiveRole() != cfg.Spec.EffectiveRole() ||
+					!restartOnlyUIEqual(cfg.Spec.UI, newCfg.Spec.UI) {
+					logger.Warn(
+						"sighup: overlay driver, role, or Admin UI listener/auth/TLS change requires full restart",
+					)
 					continue
 				}
 				if err := rm.ReloadConfig(runCtx, newCfg); err != nil {
@@ -368,6 +372,33 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	shouldDeregister := mode == v1alpha1.LifecycleEphemeral || expired.Load()
 	shutdownDriver(drv, mode, shouldDeregister, logger)
 	return nil
+}
+
+func restartOnlyUIEqual(a, b *v1alpha1.UISpec) bool {
+	type uiRestartOnly struct {
+		Enabled bool
+		Port    int
+		Address string
+		TLS     *v1alpha1.ListenerTLSConfig
+		Auth    *v1alpha1.InboundAuthSpec
+		Sources *v1alpha1.SourcePolicy
+	}
+	proj := func(u *v1alpha1.UISpec) uiRestartOnly {
+		if u == nil || u.Mode == "" || u.Mode == v1alpha1.UIModeOff {
+			return uiRestartOnly{}
+		}
+		return uiRestartOnly{
+			Enabled: true,
+			Port:    u.Port,
+			Address: u.Address,
+			TLS:     u.TLS,
+			Auth:    u.Auth,
+			Sources: u.Sources,
+		}
+	}
+	ab, _ := json.Marshal(proj(a))
+	bb, _ := json.Marshal(proj(b))
+	return string(ab) == string(bb)
 }
 
 // Deregister loads a persistent cell's state, brings up the driver, calls Deregister(), and closes.

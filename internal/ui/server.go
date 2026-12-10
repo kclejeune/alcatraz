@@ -91,6 +91,12 @@ func (s *Server) UpdateConfig(newCfg *v1alpha1.Cell) {
 	s.cfgMu.Unlock()
 }
 
+func (s *Server) configSnapshot() (*v1alpha1.Cell, *v1alpha1.UISpec, *ACLEvaluator) {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg, s.uiCfg, s.acl
+}
+
 // NewServer constructs an Admin UI server.
 func NewServer(
 	cfg *v1alpha1.Cell,
@@ -284,10 +290,15 @@ func (s *Server) requireCeiling(minMode v1alpha1.UIMode, next http.HandlerFunc) 
 			http.Error(w, "missing X-Alcatraz-UI header", http.StatusForbidden)
 			return
 		}
-		if ModeRank(s.uiCfg.Mode) < ModeRank(minMode) {
+		_, uiCfg, _ := s.configSnapshot()
+		if uiCfg == nil || ModeRank(uiCfg.Mode) < ModeRank(minMode) {
+			var cur v1alpha1.UIMode
+			if uiCfg != nil {
+				cur = uiCfg.Mode
+			}
 			http.Error(
 				w,
-				fmt.Sprintf("action requires ui.mode >= %s (current: %s)", minMode, s.uiCfg.Mode),
+				fmt.Sprintf("action requires ui.mode >= %s (current: %s)", minMode, cur),
 				http.StatusForbidden,
 			)
 			return
@@ -333,8 +344,9 @@ func (s *Server) spaHandler() http.Handler {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
-	provider := s.cfg.Spec.Overlay.Driver
-	if !s.acl.CanViewProvider(p, provider) {
+	cfg, uiCfg, acl := s.configSnapshot()
+	provider := cfg.Spec.Overlay.Driver
+	if !acl.CanViewProvider(p, provider) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -343,18 +355,18 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		st = s.drv.Status()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"cell":           s.cfg.Metadata.Name,
-		"role":           s.cfg.Spec.EffectiveRole(),
+		"cell":           cfg.Metadata.Name,
+		"role":           cfg.Spec.EffectiveRole(),
 		"driver":         provider,
-		"uiMode":         s.uiCfg.Mode,
+		"uiMode":         uiCfg.Mode,
 		"up":             st.Up,
 		"nodeName":       st.NodeName,
 		"peers":          st.PeerCount,
 		"user":           p.User,
 		"groups":         p.Groups,
-		"aclsEnabled":    s.acl.Enabled(),
-		"canCreateRoute": s.acl.CanCreateAnyRoute(p, provider),
-		"canReload":      s.acl.CanReload(p, provider),
+		"aclsEnabled":    acl.Enabled(),
+		"canCreateRoute": acl.CanCreateAnyRoute(p, provider),
+		"canReload":      acl.CanReload(p, provider),
 	})
 }
 
@@ -491,15 +503,16 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
-	provider := s.cfg.Spec.Overlay.Driver
-	if !s.acl.CanViewProvider(p, provider) {
+	cfg, _, acl := s.configSnapshot()
+	provider := cfg.Spec.Overlay.Driver
+	if !acl.CanViewProvider(p, provider) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	var events []audit.Event
 	if s.auditor != nil {
 		for _, ev := range s.auditor.Recent() {
-			if s.acl.CanAction(p, provider, ev.Route, v1alpha1.UIActionView) {
+			if acl.CanAction(p, provider, ev.Route, v1alpha1.UIActionView) {
 				ev.Path = ""
 				events = append(events, ev)
 			}
@@ -510,14 +523,15 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleToggleRoute(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
+	cfg, _, acl := s.configSnapshot()
 	name := r.PathValue("name")
-	if !s.acl.CanAction(p, s.cfg.Spec.Overlay.Driver, name, v1alpha1.UIActionToggle) {
+	if !acl.CanAction(p, cfg.Spec.Overlay.Driver, name, v1alpha1.UIActionToggle) {
 		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
 		return
 	}
 	defaultEnabled := true
 	found := false
-	for _, route := range s.cfg.Spec.Routes {
+	for _, route := range cfg.Spec.Routes {
 		if route.Name == name {
 			defaultEnabled = route.IsEnabled()
 			found = true
@@ -546,6 +560,7 @@ func (s *Server) handleToggleRoute(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
+	cfg, uiCfg, acl := s.configSnapshot()
 	var route v1alpha1.RouteSpec
 	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
 	dec.DisallowUnknownFields()
@@ -566,22 +581,22 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	if s.uiCfg != nil && len(s.uiCfg.AllowedUpstreams) > 0 {
+	if uiCfg != nil && len(uiCfg.AllowedUpstreams) > 0 {
 		if err := ValidateAllowedUpstream(
 			route.Upstream.Host,
-			s.uiCfg.AllowedUpstreams,
+			uiCfg.AllowedUpstreams,
 		); err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
 	}
 	p, _ := auth.PrincipalFromContext(r.Context())
-	provider := s.cfg.Spec.Overlay.Driver
-	if !s.acl.CanAction(p, provider, route.Name, v1alpha1.UIActionEdit) {
+	provider := cfg.Spec.Overlay.Driver
+	if !acl.CanAction(p, provider, route.Name, v1alpha1.UIActionEdit) {
 		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
 		return
 	}
-	for _, decl := range s.cfg.Spec.Routes {
+	for _, decl := range cfg.Spec.Routes {
 		if decl.Name == route.Name {
 			http.Error(w, "cannot overwrite declarative route", http.StatusConflict)
 			return
@@ -591,25 +606,25 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 	var validationErr error
 	var hijackErr error
 	err := s.store.UpsertDynamicRouteValidated(route, func(existing []v1alpha1.RouteSpec) error {
-		allExisting := make([]v1alpha1.RouteSpec, 0, len(s.cfg.Spec.Routes)+len(existing))
-		allExisting = append(allExisting, s.cfg.Spec.Routes...)
+		allExisting := make([]v1alpha1.RouteSpec, 0, len(cfg.Spec.Routes)+len(existing))
+		allExisting = append(allExisting, cfg.Spec.Routes...)
 		allExisting = append(allExisting, existing...)
 
 		// Prevent a delegated editor from hijacking traffic from a route they cannot edit
 		// by registering an overlapping host or wildcard on a shared listener port.
 		cellAddr := ""
-		if s.cfg.Spec.Listen != nil {
-			cellAddr = s.cfg.Spec.Listen.Address
+		if cfg.Spec.Listen != nil {
+			cellAddr = cfg.Spec.Listen.Address
 		}
 		for _, other := range allExisting {
-			if !s.acl.CanAction(p, provider, other.Name, v1alpha1.UIActionEdit) &&
+			if !acl.CanAction(p, provider, other.Name, v1alpha1.UIActionEdit) &&
 				routesShareListenerAndHost(cellAddr, route, other) {
 				hijackErr = errors.New("cannot share host/port with a route outside your ACL scope")
 				return hijackErr
 			}
 		}
 
-		cand := *s.cfg
+		cand := *cfg
 		cand.Spec.Routes = make([]v1alpha1.RouteSpec, 0, len(allExisting)+1)
 		cand.Spec.Routes = append(cand.Spec.Routes, allExisting...)
 		cand.Spec.Routes = append(cand.Spec.Routes, route)
@@ -628,7 +643,7 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if validationErr != nil {
-		if s.acl.Enabled() {
+		if acl.Enabled() {
 			http.Error(w, "invalid or conflicting route configuration", http.StatusBadRequest)
 			return
 		}
@@ -674,12 +689,13 @@ func canonicalHost(h string) string {
 
 func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
+	cfg, _, acl := s.configSnapshot()
 	name := r.PathValue("name")
-	if !s.acl.CanAction(p, s.cfg.Spec.Overlay.Driver, name, v1alpha1.UIActionDelete) {
+	if !acl.CanAction(p, cfg.Spec.Overlay.Driver, name, v1alpha1.UIActionDelete) {
 		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
 		return
 	}
-	for _, decl := range s.cfg.Spec.Routes {
+	for _, decl := range cfg.Spec.Routes {
 		if decl.Name == name {
 			http.Error(w, "cannot delete declarative route (toggle instead)", http.StatusConflict)
 			return
@@ -699,7 +715,8 @@ func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
-	if !s.acl.CanReload(p, s.cfg.Spec.Overlay.Driver) {
+	cfg, _, acl := s.configSnapshot()
+	if !acl.CanReload(p, cfg.Spec.Overlay.Driver) {
 		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
 		return
 	}

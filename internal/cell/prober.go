@@ -174,15 +174,15 @@ func (p *upstreamProber) probeRoute(
 		_ = conn.SetDeadline(deadline)
 	}
 	hostHeader := net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port))
-	reqLine := fmt.Sprintf(
-		"GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n",
-		httpPath,
-		hostHeader,
-	)
-	if _, err := conn.Write([]byte(reqLine)); err != nil {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+hostHeader+httpPath, nil)
+	if err != nil {
+		return fmt.Errorf("build probe request: %w", err)
+	}
+	req.Close = true
+	if err := req.Write(conn); err != nil {
 		return fmt.Errorf("write probe request: %w", err)
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	resp, err := http.ReadResponse(bufio.NewReaderSize(conn, 16<<10), req)
 	if err != nil {
 		return fmt.Errorf("read probe response: %w", err)
 	}

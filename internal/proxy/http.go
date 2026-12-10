@@ -202,28 +202,6 @@ func NewL7Route(
 	if route.Limits != nil && route.Limits.RateLimit != nil {
 		rateLim = newIPRateLimiter(route.Limits.RateLimit)
 	}
-	var crowdsec *source.CrowdSecBouncer
-	if sources != nil && sources.CrowdSec != nil && sources.CrowdSec.Enabled {
-		apiKeyBytes, err := resolver.Resolve(sources.CrowdSec.APIKeyRef)
-		if err != nil {
-			if acmeStop != nil {
-				acmeStop()
-			}
-			return nil, fmt.Errorf("route %q crowdsec apiKeyRef: %w", route.Name, err)
-		}
-		crowdsec, err = source.NewCrowdSecBouncer(
-			sources.CrowdSec,
-			string(apiKeyBytes),
-			nil,
-			logger,
-		)
-		if err != nil {
-			if acmeStop != nil {
-				acmeStop()
-			}
-			return nil, fmt.Errorf("route %q crowdsec bouncer: %w", route.Name, err)
-		}
-	}
 
 	return &L7Route{
 		cellName:       cellName,
@@ -241,13 +219,20 @@ func NewL7Route(
 		allowedHosts:   allowedHosts,
 		allowedPaths:   append([]string(nil), route.Listen.Paths...),
 		rateLimiter:    rateLim,
-		crowdsec:       crowdsec,
 		upstreamCA:     upTLS,
 		auditor:        auditor,
 		metrics:        m,
 		telemetry:      tp,
 		logger:         logger,
 	}, nil
+}
+
+// SetCrowdSecBouncer attaches a shared CrowdSec LAPI bouncer to this route.
+// The caller owns the bouncer lifecycle so sibling routes share one LAPI stream cursor.
+func (r *L7Route) SetCrowdSecBouncer(b *source.CrowdSecBouncer) {
+	r.mu.Lock()
+	r.crowdsec = b
+	r.mu.Unlock()
 }
 
 func (r *L7Route) Listen(ctx context.Context) (net.Addr, error) {
@@ -741,11 +726,7 @@ func (r *L7Route) Close() error {
 	ln := r.listener
 	udpPC := r.udpConn
 	acmeStop := r.acmeStop
-	crowdsec := r.crowdsec
 	r.mu.Unlock()
-	if crowdsec != nil {
-		crowdsec.Close()
-	}
 	if acmeStop != nil {
 		acmeStop()
 	}

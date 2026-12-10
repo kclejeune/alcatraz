@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,6 +101,23 @@ func newDoctorCmd() *cobra.Command {
 			}
 			dialer := &net.Dialer{Timeout: 1500 * time.Millisecond}
 			for _, target := range targets {
+				host, port, err := net.SplitHostPort(target)
+				if err != nil || port == "" {
+					report(
+						false,
+						"egress-canary",
+						fmt.Sprintf("invalid canary target %q (expected ip:port)", target),
+					)
+					continue
+				}
+				if _, err := netip.ParseAddr(host); err != nil {
+					report(
+						false,
+						"egress-canary",
+						fmt.Sprintf("invalid canary IP %q (expected ip:port)", target),
+					)
+					continue
+				}
 				pCtx, cancel := context.WithTimeout(cmd.Context(), 1500*time.Millisecond)
 				conn, err := dialer.DialContext(pCtx, "tcp", target)
 				cancel()
