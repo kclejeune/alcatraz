@@ -5,12 +5,12 @@ Prometheus `/metrics` listener, and optional OpenTelemetry OTLP tracing. Secrets
 and header values are never emitted to any of them.
 
 ```mermaid
-flowchart LR
+flowchart TD
     Cell["Cell Runtime"] -->|"stdout (NDJSON)"| Audit["Audit Log Collector"]
     Cell -->|"stderr"| Ops["Operational Logs"]
-    Cell -->|"dedicated metrics.port (CIDR-gated)"| Prom["Prometheus Scraper"]
-    Cell -->|"OTLP gRPC/HTTP (DMZ collector)"| OTel["OpenTelemetry Collector"]
-    Cell -. "traceparent stripped by default" .-> Up["Untrusted Overlay Upstream"]
+    Cell -->|"metrics.port (CIDR-gated)"| Prom["Prometheus Scraper"]
+    Cell -->|"OTLP gRPC/HTTP"| OTel["OpenTelemetry Collector"]
+    Cell -. "traceparent stripped" .-> Up["Untrusted Overlay Upstream"]
 ```
 
 ## JSON audit log

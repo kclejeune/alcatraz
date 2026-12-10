@@ -5,20 +5,11 @@ the route) from **upstream authentication** (what credentials the cell sends to 
 the untrusted overlay).
 
 ```mermaid
-sequenceDiagram
-    participant C as Trusted Client
-    participant In as Cell Inbound Auth
-    participant Scrub as Header & Trailer Scrubber
-    participant Up as Upstream Auth
-    participant S as Overlay Upstream
-
-    C->>In: Request + client credential (mTLS / JWT / OIDC / token)
-    In->>In: Verify identity & allowlists
-    In->>Scrub: Verified identity (logged to audit)
-    Scrub->>Scrub: Strip Authorization, OIDC cookies, X-Alcatraz-*, trailers, traceparent
-    Scrub->>Up: Clean request
-    Up->>S: Optional injectHeader or upstream mTLS cert
-    S-->>C: Response
+flowchart TD
+    C["Trusted Client (mTLS / JWT / OIDC / token)"] --> In["Inbound Auth Verification"]
+    In -->|"Verified identity logged to audit"| Scrub["Scrubber: strip Authorization, OIDC cookies, X-Alcatraz-*, trailers, traceparent"]
+    Scrub --> Up["Upstream Auth (passthrough / injectHeader / mTLS)"]
+    Up --> S["Overlay Upstream Service"]
 ```
 
 ## Inbound authentication modes

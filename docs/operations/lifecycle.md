@@ -14,7 +14,7 @@ event.
 | Explicit teardown | `Deregister()`, then `Close()` | Stop process, then `cell deregister` |
 
 ```mermaid
-flowchart LR
+flowchart TD
     Run["Running Cell"] -->|"SIGTERM / TTL (ephemeral)"| Dereg["Driver.Deregister()"]
     Dereg --> Close1["Driver.Close() -> Peer Removed"]
     Run -->|"SIGTERM (persistent)"| Close2["Driver.Close() -> Identity Kept"]
