@@ -30,6 +30,7 @@ var (
 	}
 	saGVR      = schema.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}
 	cmGVR      = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	podGVR     = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
 	secretGVR  = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 	serviceGVR = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	deployGVR  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
@@ -180,7 +181,8 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 		}
 	}
 
-	// Compute ephemeral expiresAt once and persist to status.
+	// Compute ephemeral expiresAt once and persist to status BEFORE creating/updating the
+	// Deployment so a status-write failure can never repeatedly extend the TTL or churn pods.
 	var expiresAt *time.Time
 	if cell.Spec.Lifecycle.EffectiveMode() == v1alpha1.LifecycleEphemeral {
 		if cell.Status.ExpiresAt != nil {
@@ -188,6 +190,22 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 		} else {
 			t := time.Now().UTC().Add(cell.Spec.Lifecycle.EffectiveTTL())
 			expiresAt = &t
+			if err := c.patchStatus(ctx, ns, cell.Metadata.Name, expiresAt, false); err != nil {
+				return fmt.Errorf("persist initial expiresAt: %w", err)
+			}
+		}
+	}
+
+	expired := expiresAt != nil && !time.Now().UTC().Before(*expiresAt)
+	saName := "alcatraz-" + cell.Metadata.Name
+	if !cell.Spec.IsEnabled() || expired {
+		// Ensure a disable or TTL expiry scales down an existing Deployment even if subsequent
+		// Service or manifest reconciliation encounters an error.
+		scalePatch := []byte(`{"spec":{"replicas":0}}`)
+		if _, err := c.client.Resource(deployGVR).Namespace(ns).Patch(
+			ctx, saName, types.MergePatchType, scalePatch, metav1.PatchOptions{},
+		); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("scale down disabled/expired deployment: %w", err)
 		}
 	}
 
@@ -199,8 +217,6 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 	if err != nil {
 		return err
 	}
-
-	saName := "alcatraz-" + cell.Metadata.Name
 
 	// Apply NetworkPolicy, ConfigMap, ServiceAccount, and Service BEFORE Deployment so no Cell
 	// pod can start before its egress isolation policy and config are in place.
@@ -224,7 +240,6 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 		return err
 	}
 
-	expired := expiresAt != nil && !time.Now().UTC().Before(*expiresAt)
 	return c.patchStatus(ctx, ns, cell.Metadata.Name, expiresAt, expired)
 }
 
@@ -236,33 +251,55 @@ func (c *Controller) handleDelete(
 	ns := obj.GetNamespace()
 	saName := "alcatraz-" + cell.Metadata.Name
 
-	// Scale Deployment down to 0 so the pod stops before running persistent deregister.
+	// Scale Deployment down to 0 and fail closed on transient errors so pods stop before
+	// deregistration or NetworkPolicy removal.
 	scalePatch := []byte(`{"spec":{"replicas":0}}`)
-	_, _ = c.client.Resource(deployGVR).Namespace(ns).Patch(
+	if _, err := c.client.Resource(deployGVR).Namespace(ns).Patch(
 		ctx, saName, types.MergePatchType, scalePatch, metav1.PatchOptions{},
+	); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("scale down deployment for delete: %w", err)
+	}
+
+	// Wait until all non-deregister Cell pods have terminated before starting persistent
+	// deregistration or removing the Cell's NetworkPolicy.
+	selector := fmt.Sprintf(
+		"app.kubernetes.io/name=alcatraz-cell,app.kubernetes.io/instance=%s,app.kubernetes.io/managed-by=warden",
+		cell.Metadata.Name,
 	)
+	podList, err := c.client.Resource(podGVR).Namespace(ns).List(ctx, metav1.ListOptions{
+		LabelSelector: selector,
+	})
+	if err != nil {
+		return fmt.Errorf("list cell pods before teardown: %w", err)
+	}
+	jobName := saName + "-deregister"
+	for _, pod := range podList.Items {
+		if pod.GetLabels()["job-name"] == jobName {
+			continue
+		}
+		phase, _, _ := unstructured.NestedString(pod.Object, "status", "phase")
+		if phase != "Succeeded" && phase != "Failed" {
+			c.logger.Info(
+				"waiting for cell pod to terminate before teardown",
+				"cell",
+				cell.Metadata.Name,
+				"pod",
+				pod.GetName(),
+				"phase",
+				phase,
+			)
+			return nil
+		}
+	}
 
 	if cell.Spec.Lifecycle.EffectiveMode() == v1alpha1.LifecyclePersistent {
-		if dep, err := c.client.Resource(deployGVR).
-			Namespace(ns).
-			Get(ctx, saName, metav1.GetOptions{}); err == nil {
-			if reps, _, _ := unstructured.NestedInt64(dep.Object, "status", "replicas"); reps > 0 {
-				c.logger.Info(
-					"waiting for persistent cell pod to stop",
-					"cell",
-					cell.Metadata.Name,
-					"replicas",
-					reps,
-				)
-				return nil
-			}
-		}
-
-		jobName := saName + "-deregister"
 		existingJob, err := c.client.Resource(jobGVR).
 			Namespace(ns).
 			Get(ctx, jobName, metav1.GetOptions{})
 		if err != nil {
+			if !apierrors.IsNotFound(err) {
+				return fmt.Errorf("get deregister job: %w", err)
+			}
 			job := BuildDeregisterJob(cell, RenderConfig{CellImage: c.cellImage, Namespace: ns})
 			if applyErr := c.apply(ctx, jobGVR, ns, jobName, job); applyErr != nil {
 				return fmt.Errorf("create deregister job: %w", applyErr)
@@ -277,9 +314,15 @@ func (c *Controller) handleDelete(
 			return nil
 		}
 
-		succeeded, _, _ := unstructured.NestedInt64(existingJob.Object, "status", "succeeded")
-		failed, _, _ := unstructured.NestedInt64(existingJob.Object, "status", "failed")
-		if succeeded == 0 && failed < 2 {
+		complete, failed, failReason := inspectJobTerminalCondition(existingJob.Object)
+		if failed {
+			return fmt.Errorf(
+				"persistent deregister job %q failed (%s); preserving finalizer and credentials",
+				jobName,
+				failReason,
+			)
+		}
+		if !complete {
 			c.logger.Info(
 				"waiting for persistent deregister job",
 				"cell",
@@ -345,7 +388,7 @@ func (c *Controller) handleDelete(
 	patch, _ := json.Marshal(map[string]any{
 		"metadata": map[string]any{"finalizers": remaining},
 	})
-	_, err := c.client.Resource(cellGVR).Namespace(ns).Patch(
+	_, err = c.client.Resource(cellGVR).Namespace(ns).Patch(
 		ctx, obj.GetName(), types.MergePatchType, patch, metav1.PatchOptions{},
 	)
 	return err
@@ -407,4 +450,33 @@ func (c *Controller) patchStatus(
 		ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}, "status",
 	)
 	return err
+}
+
+func inspectJobTerminalCondition(obj map[string]any) (complete, failed bool, failReason string) {
+	conds, found, err := unstructured.NestedSlice(obj, "status", "conditions")
+	if err != nil || !found {
+		return false, false, ""
+	}
+	for _, raw := range conds {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		condType, _ := m["type"].(string)
+		condStatus, _ := m["status"].(string)
+		if condStatus != "True" {
+			continue
+		}
+		switch condType {
+		case "Complete":
+			return true, false, ""
+		case "Failed":
+			reason, _ := m["reason"].(string)
+			if reason == "" {
+				reason = "JobFailed"
+			}
+			return false, true, reason
+		}
+	}
+	return false, false, ""
 }

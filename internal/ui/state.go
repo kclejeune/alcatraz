@@ -40,8 +40,10 @@ func ValidateDynamicRoutePolicy(r v1alpha1.RouteSpec) error {
 	if r.Auth.Inbound.Token != nil {
 		return errors.New("dynamic routes cannot configure token secret bindings")
 	}
-	if r.Auth.Inbound.JWT != nil && r.Auth.Inbound.JWT.JWKS.SecretRef != nil {
-		return errors.New("dynamic routes cannot configure static JWT JWKS secret bindings")
+	if r.Auth.Inbound.JWT != nil {
+		return errors.New(
+			"dynamic routes cannot configure JWT auth (remote JWKS or secret bindings)",
+		)
 	}
 	if r.Auth.Inbound.TrustedHeader != nil && r.Auth.Inbound.TrustedHeader.From != nil &&
 		r.Auth.Inbound.TrustedHeader.From.MTLS != nil {
@@ -57,8 +59,9 @@ func ValidateDynamicRoutePolicy(r v1alpha1.RouteSpec) error {
 		return errors.New("dynamic routes cannot configure mTLS CA secret bindings")
 	}
 	if r.Listen.TLS != nil &&
-		(r.Listen.TLS.CertRef.Name != "" || r.Listen.TLS.KeyRef.Name != "") {
-		return errors.New("dynamic routes cannot reference TLS certificate or key secrets")
+		(r.Listen.TLS.CertRef.Name != "" || r.Listen.TLS.KeyRef.Name != "" ||
+			r.Listen.TLS.ACME != nil) {
+		return errors.New("dynamic routes cannot reference TLS secrets or ACME configuration")
 	}
 	if r.Upstream.TLS != nil && r.Upstream.TLS.CARef != nil {
 		return errors.New("dynamic routes cannot reference upstream TLS CA secrets")

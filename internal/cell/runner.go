@@ -150,11 +150,6 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		},
 	}
 
-	logger.Info("bringing up overlay driver", "mode", mode)
-	if err := drv.Up(ctx, cfg.Spec.Overlay.DriverConfig(), creds, store); err != nil {
-		return fmt.Errorf("driver up: %w", err)
-	}
-
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
@@ -179,6 +174,20 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 			case <-runCtx.Done():
 			}
 		}()
+	}
+
+	logger.Info("bringing up overlay driver", "mode", mode)
+	if err := drv.Up(runCtx, cfg.Spec.Overlay.DriverConfig(), creds, store); err != nil {
+		return fmt.Errorf("driver up: %w", err)
+	}
+	if runCtx.Err() != nil {
+		if mode == v1alpha1.LifecycleEphemeral && drv.Capabilities().Deregister {
+			dCtx, dCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = drv.Deregister(dCtx)
+			dCancel()
+		}
+		_ = drv.Close(context.Background())
+		return nil
 	}
 
 	cellBindAddr := ""

@@ -133,6 +133,7 @@ func (p *PasswordAuthenticator) handleLogin(w http.ResponseWriter, r *http.Reque
 			http.Error(w, "cross-site login rejected", http.StatusForbidden)
 			return
 		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second))
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "invalid form submission", http.StatusBadRequest)
@@ -245,7 +246,7 @@ func (p *PasswordAuthenticator) open(encoded string, dst *pwdSessionPayload) err
 // StripSessionCookies removes all reserved Alcatraz session/state cookies before forwarding
 // upstream so no sibling passthrough route can leak session cookies across ports.
 func StripSessionCookies(r *http.Request) {
-	if r.Header.Get("Cookie") == "" {
+	if len(r.Header.Values("Cookie")) == 0 {
 		return
 	}
 	cookies := r.Cookies()
