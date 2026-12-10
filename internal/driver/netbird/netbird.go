@@ -39,12 +39,15 @@ type Config struct {
 // Driver implements driver.Driver using NetBird's embedded userspace netstack client
 // with BlockInbound enabled so no overlay peer can initiate connections to the cell.
 type Driver struct {
-	mu     sync.Mutex
-	client *nbembed.Client
-	hosts  map[string]netip.Addr
-	name   string
-	closed bool
+	mu           sync.Mutex
+	client       *nbembed.Client
+	hosts        map[string]netip.Addr
+	name         string
+	allowInbound bool
+	closed       bool
 }
+
+var _ driver.OverlayListener = (*Driver)(nil)
 
 // New constructs a new NetBird driver instance.
 func New() *Driver {
@@ -123,7 +126,7 @@ func (d *Driver) Up(
 		DeviceName:          deviceName,
 		SetupKey:            setupKey,
 		ManagementURL:       cfg.ManagementURL,
-		BlockInbound:        true,
+		BlockInbound:        !creds.AllowInbound,
 		BlockLANAccess:      true,
 		DisableClientRoutes: true,
 	}
@@ -153,9 +156,65 @@ func (d *Driver) Up(
 	d.client = cli
 	d.hosts = hosts
 	d.name = deviceName
+	d.allowInbound = creds.AllowInbound
 	d.closed = false
 	d.mu.Unlock()
 	return nil
+}
+
+// Listen binds a TCP listener on the NetBird userspace netstack. Only permitted when the cell
+// was brought up with spec.role == "overlay-listener" (AllowInbound: true).
+func (d *Driver) Listen(network, addr string) (net.Listener, error) {
+	d.mu.Lock()
+	cli := d.client
+	allow := d.allowInbound
+	d.mu.Unlock()
+	if !allow {
+		return nil, errors.New(
+			"netbird driver: inbound overlay listeners are forbidden on dialer cells",
+		)
+	}
+	if cli == nil {
+		return nil, errors.New("netbird driver is not up")
+	}
+	switch network {
+	case "tcp", "tcp4", "tcp6":
+		return cli.ListenTCP(addr)
+	default:
+		return nil, fmt.Errorf("netbird driver: unsupported overlay listen network %q", network)
+	}
+}
+
+// WhoIs resolves a connected NetBird overlay peer's verified FQDN and public key from its IP.
+func (d *Driver) WhoIs(_ context.Context, remoteAddr string) (*driver.PeerIdentity, error) {
+	d.mu.Lock()
+	cli := d.client
+	d.mu.Unlock()
+	if cli == nil {
+		return nil, errors.New("netbird driver is not up")
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return nil, fmt.Errorf("parse netbird peer address %q: %w", remoteAddr, err)
+	}
+	unmapped := addr.Unmap()
+	pubKey, fqdn, ok := cli.IdentityForIP(unmapped)
+	if !ok {
+		return nil, fmt.Errorf("unknown netbird overlay peer %s", unmapped)
+	}
+	var tags []string
+	if pubKey != "" {
+		tags = []string{"nb-key:" + pubKey}
+	}
+	return &driver.PeerIdentity{
+		NodeName: strings.TrimSuffix(strings.TrimSpace(fqdn), "."),
+		Tags:     tags,
+		Addr:     unmapped,
+	}, nil
 }
 
 func (d *Driver) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
