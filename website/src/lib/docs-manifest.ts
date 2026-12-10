@@ -159,6 +159,14 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         description:
           "Deploy Alcatraz in an isolated AWS DMZ VPC behind Transit Gateway and AWS Network Firewall.",
       },
+      {
+        id: "deploy/reverse-proxies",
+        label: "Reverse Proxies (Caddy / Traefik / nginx)",
+        source: "deploy/reverse-proxies.md",
+        title: "Reverse Proxy Integration",
+        description:
+          "Pair Alcatraz cells with Caddy, Traefik, nginx, or Kubernetes Gateway API over mTLS, trustedHeader, and PROXY v2.",
+      },
     ],
   },
   {
