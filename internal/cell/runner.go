@@ -274,14 +274,10 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	}
 
 	if uiStore != nil {
-		uiStore.SetOnChange(func() {
-			if rErr := rm.Reconcile(runCtx); rErr != nil {
-				logger.Warn("live route reconcile failed", "error", rErr)
-			}
+		uiStore.SetOnApply(func(cand ui.State) error {
+			return rm.ReconcileState(runCtx, cand)
 		})
-		uiSrv := ui.NewServer(cfg, drv, uiStore, auditor, func() {
-			rm.ReloadTLS()
-		}, logger)
+		uiSrv := ui.NewServer(cfg, drv, uiStore, auditor, rm.ReloadTLS, logger)
 		serveUI, stopUI, err := uiSrv.Start(runCtx, cellBindAddr, opts.StateDir, resolver)
 		if err != nil {
 			return abortStartup(err)

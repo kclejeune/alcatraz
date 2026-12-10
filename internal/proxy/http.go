@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -354,6 +355,7 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			return r.dialer.DialTarget(tCtx, "tcp", r.route.Upstream.Host, r.route.Upstream.Port)
 		},
 		TLSClientConfig:        r.upstreamCA,
+		TLSHandshakeTimeout:    10 * time.Second,
 		ResponseHeaderTimeout:  respHeaderTimeout,
 		IdleConnTimeout:        idleTimeout,
 		MaxResponseHeaderBytes: int64(maxHeaderBytes),
@@ -381,6 +383,11 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			// Apply upstream header stripping, optional identity forwarding, and credential
 			// injection AFTER ReverseProxy strips hop-by-hop headers so a client cannot strip
 			// injected credentials via Connection:.
+			auth.StripSessionCookies(pr.Out)
+			if upg := pr.Out.Header.Get("Upgrade"); upg != "" &&
+				!strings.EqualFold(upg, "websocket") {
+				pr.Out.Header.Del("Upgrade")
+			}
 			stripHeaders, _ := pr.In.Context().Value(inboundStripCtxKey{}).([]string)
 			var principal *auth.Principal
 			if p, ok := auth.PrincipalFromContext(pr.In.Context()); ok {
@@ -401,21 +408,7 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 		},
 	}
 
-	sem := make(chan struct{}, maxConns)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !r.rateLimiter.Allow(req.RemoteAddr) {
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "too many requests", http.StatusTooManyRequests)
-			return
-		}
-		select {
-		case sem <- struct{}{}:
-			defer func() { <-sem }()
-		default:
-			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
-			return
-		}
-
 		start := time.Now()
 		proxyIP, _ := req.Context().Value(proxyIPCtxKey{}).(string)
 
@@ -445,6 +438,12 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			}
 			if _, ok := r.allowedHosts[reqHost]; !ok {
 				http.Error(w, "unknown host", http.StatusNotFound)
+				return
+			}
+		}
+		if len(r.allowedPaths) > 0 || r.route.Listen.StripPathPrefix {
+			if !IsSafePathForRouting(req) {
+				http.Error(w, "invalid request path", http.StatusBadRequest)
 				return
 			}
 		}
@@ -561,6 +560,25 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 	if r.passwordAuth != nil {
 		rootHandler = r.passwordAuth.Middleware(rootHandler)
 	}
+	// Enforce per-IP rate limiting and concurrency caps OUTSIDE password/OIDC middleware so
+	// login/PIN attempts and callback floods cannot bypass configured limits.
+	sem := make(chan struct{}, maxConns)
+	inner := rootHandler
+	rootHandler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !r.rateLimiter.Allow(req.RemoteAddr) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		inner.ServeHTTP(w, req)
+	})
 	return rootHandler, tr.CloseIdleConnections
 }
 
@@ -603,12 +621,10 @@ func (r *L7Route) Serve(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
-		ConnContext: func(cCtx context.Context, c net.Conn) context.Context {
-			if ip := extractProxyIP(c); ip != "" {
-				return context.WithValue(cCtx, proxyIPCtxKey{}, ip)
-			}
-			return cCtx
+		BaseContext: func(net.Listener) context.Context {
+			return serveCtx
 		},
+		ConnContext: EnrichConnContext,
 	}
 	if r.route.Listen.Protocol == v1alpha1.ProtocolGRPC && !r.route.Listen.HasTLS() {
 		var p http.Protocols
@@ -649,7 +665,9 @@ func (r *L7Route) Serve(ctx context.Context) error {
 		<-serveCtx.Done()
 		sCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(sCtx)
+		if err := srv.Shutdown(sCtx); err != nil {
+			_ = srv.Close()
+		}
 		if h3Srv != nil {
 			_ = h3Srv.Close()
 		}
@@ -693,7 +711,10 @@ func (r *L7Route) Close() error {
 	if srv != nil {
 		sCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		return srv.Shutdown(sCtx)
+		if err := srv.Shutdown(sCtx); err != nil {
+			return srv.Close()
+		}
+		return nil
 	}
 	if ln != nil {
 		return ln.Close()
@@ -804,6 +825,47 @@ func (r *countingReadCloser) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
 	r.n += int64(n)
 	return n, err
+}
+
+// EnrichConnContext extracts PROXY protocol peer IP and verified overlay peer identity from a
+// wrapped net.Conn and attaches them to the HTTP request context.
+func EnrichConnContext(cCtx context.Context, c net.Conn) context.Context {
+	if ip := extractProxyIP(c); ip != "" {
+		cCtx = context.WithValue(cCtx, proxyIPCtxKey{}, ip)
+	}
+	if ident, peer := extractOverlayIdentity(c); ident != "" || peer != nil {
+		if peer != nil {
+			cCtx = auth.WithOverlayPeer(cCtx, peer)
+		}
+		if ident != "" {
+			var groups []string
+			if peer != nil {
+				groups = append([]string(nil), peer.Tags...)
+			}
+			cCtx = auth.WithPrincipal(cCtx, auth.Principal{
+				User:   ident,
+				Groups: groups,
+			})
+		}
+	}
+	return cCtx
+}
+
+func extractOverlayIdentity(c net.Conn) (string, *driver.PeerIdentity) {
+	type netConnUnwrapper interface {
+		NetConn() net.Conn
+	}
+	for c != nil {
+		if oc, ok := c.(*auth.OverlayIdentityConn); ok {
+			return oc.Identity, oc.Peer
+		}
+		if u, ok := c.(netConnUnwrapper); ok {
+			c = u.NetConn()
+			continue
+		}
+		break
+	}
+	return "", nil
 }
 
 func extractProxyIP(c net.Conn) string {

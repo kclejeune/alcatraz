@@ -24,6 +24,7 @@ type CertReloader struct {
 	keyRef   v1alpha1.SecretRef
 	logger   *slog.Logger
 
+	reloadMu sync.Mutex
 	mu       sync.RWMutex
 	cert     *tls.Certificate
 	certHash [sha256.Size]byte
@@ -53,6 +54,9 @@ func NewCertReloader(
 
 // Reload re-reads the certificate and key from the secret resolver.
 func (r *CertReloader) Reload() error {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+
 	certPEM, err := r.resolver.Resolve(r.certRef)
 	if err != nil {
 		return fmt.Errorf("load TLS cert %q: %w", r.certRef.Name, err)

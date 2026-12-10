@@ -48,9 +48,15 @@ func (r *FileResolver) Resolve(ref v1alpha1.SecretRef) ([]byte, error) {
 		}
 	}
 
+	realDir, err := filepath.EvalSymlinks(r.dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve secrets dir %q: %w", r.dir, err)
+	}
+
 	candidates := []string{filepath.Join(r.dir, ref.Name)}
 	if ref.Key != "" {
 		candidates = []string{
+			filepath.Join(r.dir, ref.Name, ref.Key),
 			filepath.Join(r.dir, ref.Name+"."+ref.Key),
 			filepath.Join(r.dir, ref.Name),
 		}
@@ -58,7 +64,19 @@ func (r *FileResolver) Resolve(ref v1alpha1.SecretRef) ([]byte, error) {
 
 	var lastErr error
 	for _, p := range candidates {
-		data, err := os.ReadFile(p)
+		realPath, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			lastErr = err
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("resolve secret %q at %q: %w", ref.Name, p, err)
+			}
+			continue
+		}
+		rel, err := filepath.Rel(realDir, realPath)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("secret %q resolves outside secrets directory", ref.Name)
+		}
+		data, err := os.ReadFile(realPath)
 		if err == nil {
 			return bytes.TrimRight(data, "\r\n"), nil
 		}

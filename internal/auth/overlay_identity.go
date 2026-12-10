@@ -96,11 +96,29 @@ func (a *OverlayIdentityAuthorizer) Authorize(peer *driver.PeerIdentity) (string
 	)
 }
 
+type overlayPeerCtxKey struct{}
+
+// WithOverlayPeer attaches a verified overlay PeerIdentity to ctx.
+func WithOverlayPeer(ctx context.Context, peer *driver.PeerIdentity) context.Context {
+	return context.WithValue(ctx, overlayPeerCtxKey{}, peer)
+}
+
+// OverlayPeerFromContext extracts a verified overlay PeerIdentity from ctx, if present.
+func OverlayPeerFromContext(ctx context.Context) *driver.PeerIdentity {
+	p, _ := ctx.Value(overlayPeerCtxKey{}).(*driver.PeerIdentity)
+	return p
+}
+
 // OverlayIdentityConn wraps a net.Conn with the verified overlay peer identity.
 type OverlayIdentityConn struct {
 	net.Conn
 	Identity string
 	Peer     *driver.PeerIdentity
+}
+
+// NetConn returns the underlying net.Conn for wrapper traversal.
+func (c *OverlayIdentityConn) NetConn() net.Conn {
+	return c.Conn
 }
 
 // PeerIdentityFromConn extracts the verified overlay identity from a wrapped connection.
@@ -123,6 +141,33 @@ type OverlayIdentityListener struct {
 	errCh  chan error
 	closed chan struct{}
 	once   sync.Once
+}
+
+// WrapOverlayWhoIsOnly wraps ln with bounded async WhoIs resolution without enforcing a single
+// route's allowlist at accept time, allowing shared-port multiplexers to enforce per-route
+// OverlayIdentityAuthorizer policies after Host/Path or SNI dispatch.
+func WrapOverlayWhoIsOnly(
+	ln net.Listener,
+	whois driver.OverlayListener,
+	logger *slog.Logger,
+) (*OverlayIdentityListener, error) {
+	if whois == nil {
+		return nil, errors.New("overlay listener driver is nil")
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	ol := &OverlayIdentityListener{
+		Listener: ln,
+		whois:    whois,
+		authz:    nil,
+		logger:   logger,
+		ready:    make(chan net.Conn, overlayWhoIsWorkers),
+		errCh:    make(chan error, 1),
+		closed:   make(chan struct{}),
+	}
+	go ol.acceptLoop()
+	return ol, nil
 }
 
 // WrapOverlayListener wraps ln with bounded async on-accept overlay peer identity verification.
@@ -195,11 +240,19 @@ func (l *OverlayIdentityListener) verify(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	identity, err := l.authz.Authorize(peer)
-	if err != nil {
-		l.logger.Warn("overlay peer rejected", "remote", conn.RemoteAddr(), "error", err)
-		_ = conn.Close()
-		return
+	var identity string
+	if l.authz != nil {
+		identity, err = l.authz.Authorize(peer)
+		if err != nil {
+			l.logger.Warn("overlay peer rejected", "remote", conn.RemoteAddr(), "error", err)
+			_ = conn.Close()
+			return
+		}
+	} else if peer != nil {
+		identity = peer.User
+		if identity == "" {
+			identity = peer.NodeName
+		}
 	}
 	wrapped := &OverlayIdentityConn{
 		Conn:     conn,

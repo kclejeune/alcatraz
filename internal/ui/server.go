@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -53,7 +54,7 @@ type Server struct {
 	store        *Store
 	auditor      *audit.Logger
 	acl          *ACLEvaluator
-	onReload     func()
+	onReload     func() error
 	certReloader *tlsutil.CertReloader
 	logger       *slog.Logger
 }
@@ -64,7 +65,7 @@ func NewServer(
 	drv driver.Driver,
 	store *Store,
 	auditor *audit.Logger,
-	onReload func(),
+	onReload func() error,
 	logger *slog.Logger,
 ) *Server {
 	if logger == nil {
@@ -137,14 +138,22 @@ func (s *Server) Start(
 	var inAuth auth.InboundAuthenticator
 	handler := s.Handler()
 	if s.uiCfg.Auth != nil && s.uiCfg.Auth.Mode != v1alpha1.InboundAuthNone {
-		if s.uiCfg.Auth.Mode == v1alpha1.InboundAuthOIDC {
+		switch s.uiCfg.Auth.Mode {
+		case v1alpha1.InboundAuthOIDC:
 			oidcAuth, err := auth.NewOIDCAuthenticator(s.uiCfg.Auth.OIDC, resolver, nil)
 			if err != nil {
 				_ = ln.Close()
 				return nil, nil, fmt.Errorf("init ui oidc auth: %w", err)
 			}
 			handler = oidcAuth.Middleware(handler)
-		} else {
+		case v1alpha1.InboundAuthPassword:
+			pwdAuth, err := auth.NewPasswordAuthenticator(s.uiCfg.Auth.Password, resolver)
+			if err != nil {
+				_ = ln.Close()
+				return nil, nil, fmt.Errorf("init ui password auth: %w", err)
+			}
+			handler = pwdAuth.Middleware(handler)
+		default:
 			inAuth, err = auth.NewInbound(*s.uiCfg.Auth, resolver)
 			if err != nil {
 				_ = ln.Close()
@@ -177,6 +186,7 @@ func (s *Server) Start(
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
 	}
 	var acmeStop func()
 	watchCtx, cancelWatch := context.WithCancel(ctx)
@@ -268,6 +278,12 @@ func (s *Server) spaHandler() http.Handler {
 			"Content-Security-Policy",
 			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'",
 		)
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_app/") {
+			if _, err := fs.Stat(sub, strings.TrimPrefix(path.Clean(r.URL.Path), "/")); err != nil {
+				http.NotFound(w, r)
+				return
+			}
+		}
 		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if clean == "" || clean == "." {
 			clean = "index.html"
@@ -437,6 +453,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	if s.auditor != nil {
 		for _, ev := range s.auditor.Recent() {
 			if s.acl.CanAction(p, provider, ev.Route, v1alpha1.UIActionView) {
+				ev.Path = ""
 				events = append(events, ev)
 			}
 		}
@@ -489,12 +506,22 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid route payload: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		http.Error(w, "invalid route payload: trailing data", http.StatusBadRequest)
+		return
+	}
 	if strings.TrimSpace(route.Name) == "" {
 		http.Error(w, "route name is required", http.StatusBadRequest)
 		return
 	}
+	if err := ValidateDynamicRoutePolicy(route); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	p, _ := auth.PrincipalFromContext(r.Context())
-	if !s.acl.CanAction(p, s.cfg.Spec.Overlay.Driver, route.Name, v1alpha1.UIActionEdit) {
+	provider := s.cfg.Spec.Overlay.Driver
+	if !s.acl.CanAction(p, provider, route.Name, v1alpha1.UIActionEdit) {
 		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
 		return
 	}
@@ -506,15 +533,29 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var validationErr error
+	var hijackErr error
 	err := s.store.UpsertDynamicRouteValidated(route, func(existing []v1alpha1.RouteSpec) error {
-		cand := *s.cfg
-		cand.Spec.Routes = make([]v1alpha1.RouteSpec, 0, len(s.cfg.Spec.Routes)+len(existing)+1)
-		cand.Spec.Routes = append(cand.Spec.Routes, s.cfg.Spec.Routes...)
-		for _, dyn := range existing {
-			if dyn.Name != route.Name {
-				cand.Spec.Routes = append(cand.Spec.Routes, dyn)
+		allExisting := make([]v1alpha1.RouteSpec, 0, len(s.cfg.Spec.Routes)+len(existing))
+		allExisting = append(allExisting, s.cfg.Spec.Routes...)
+		allExisting = append(allExisting, existing...)
+
+		// Prevent a delegated editor from hijacking traffic from a route they cannot edit
+		// by registering an overlapping host or wildcard on a shared listener port.
+		cellAddr := ""
+		if s.cfg.Spec.Listen != nil {
+			cellAddr = s.cfg.Spec.Listen.Address
+		}
+		for _, other := range allExisting {
+			if !s.acl.CanAction(p, provider, other.Name, v1alpha1.UIActionEdit) &&
+				routesShareListenerAndHost(cellAddr, route, other) {
+				hijackErr = errors.New("cannot share host/port with a route outside your ACL scope")
+				return hijackErr
 			}
 		}
+
+		cand := *s.cfg
+		cand.Spec.Routes = make([]v1alpha1.RouteSpec, 0, len(allExisting)+1)
+		cand.Spec.Routes = append(cand.Spec.Routes, allExisting...)
 		cand.Spec.Routes = append(cand.Spec.Routes, route)
 		if err := cand.Validate(); err != nil {
 			validationErr = err
@@ -522,15 +563,57 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if errors.Is(err, ErrRouteExists) {
+		http.Error(w, "dynamic route already exists", http.StatusConflict)
+		return
+	}
+	if hijackErr != nil {
+		http.Error(w, hijackErr.Error(), http.StatusForbidden)
+		return
+	}
 	if validationErr != nil {
+		if s.acl.Enabled() {
+			http.Error(w, "invalid or conflicting route configuration", http.StatusBadRequest)
+			return
+		}
 		http.Error(w, "invalid route: "+validationErr.Error(), http.StatusBadRequest)
 		return
 	}
 	if err != nil {
-		http.Error(w, "persist dynamic route failed", http.StatusInternalServerError)
+		http.Error(w, "apply dynamic route failed", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"route": route.Name})
+}
+
+func routesShareListenerAndHost(
+	cellAddr string,
+	a, b v1alpha1.RouteSpec,
+) bool {
+	if a.Listen.Port != b.Listen.Port ||
+		a.EffectiveAddress(cellAddr) != b.EffectiveAddress(cellAddr) {
+		return false
+	}
+	if len(a.Listen.Hosts) == 0 || len(b.Listen.Hosts) == 0 {
+		return true
+	}
+	for _, ha := range a.Listen.Hosts {
+		ca := canonicalHost(ha)
+		for _, hb := range b.Listen.Hosts {
+			if ca == canonicalHost(hb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func canonicalHost(h string) string {
+	h = strings.TrimSpace(strings.ToLower(h))
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	return strings.TrimSuffix(h, ".")
 }
 
 func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
@@ -564,11 +647,21 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
 		return
 	}
+	var errs []error
 	if s.certReloader != nil {
-		_ = s.certReloader.Reload()
+		if err := s.certReloader.Reload(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if s.onReload != nil {
-		s.onReload()
+		if err := s.onReload(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		s.logger.Warn("tls reload failed", "errors", errors.Join(errs...))
+		http.Error(w, "tls reload failed", http.StatusInternalServerError)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"reloaded": true})
 }
