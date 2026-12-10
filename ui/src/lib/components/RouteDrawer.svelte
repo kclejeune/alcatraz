@@ -75,7 +75,7 @@
           </div>
           <RouteSwitch
             checked={route.enabled}
-            disabled={!canToggle}
+            disabled={!(route.canToggle ?? canToggle)}
             label="Toggle route {route.name}"
             ontoggle={() => ontoggle(route.name)}
           />
@@ -164,7 +164,7 @@
       </div>
 
       <!-- Footer actions -->
-      {#if route.source === 'ui' && canManageRoutes}
+      {#if route.source === 'ui' && (route.canDelete ?? canManageRoutes)}
         <div class="border-t border-slate-200 px-5 py-3.5 dark:border-zinc-800">
           <button
             type="button"

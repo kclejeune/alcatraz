@@ -127,6 +127,35 @@ type UISpec struct {
 	Sources *SourcePolicy      `json:"sources,omitempty"`
 	Auth    *InboundAuthSpec   `json:"auth,omitempty"`
 	TLS     *ListenerTLSConfig `json:"tls,omitempty"`
+	ACLs    []UIACLRule        `json:"acls,omitempty"`
+}
+
+// UIAction is a permission granted by a UI ACL rule (always capped by spec.ui.mode).
+type UIAction string
+
+const (
+	UIActionView   UIAction = "view"
+	UIActionToggle UIAction = "toggle"
+	UIActionEdit   UIAction = "edit"
+	UIActionDelete UIAction = "delete"
+	UIActionReload UIAction = "reload"
+	UIActionAdmin  UIAction = "admin"
+)
+
+// UIACLSubject matches authenticated users and/or groups.
+type UIACLSubject struct {
+	Users  []string `json:"users,omitempty"`
+	Groups []string `json:"groups,omitempty"`
+}
+
+// UIACLRule grants NetBird-style user/group permissions over routes and overlay providers.
+// When spec.ui.acls is non-empty, access is default-deny and intersected with spec.ui.mode.
+type UIACLRule struct {
+	Name      string       `json:"name"`
+	Subjects  UIACLSubject `json:"subjects"`
+	Routes    []string     `json:"routes"`
+	Providers []string     `json:"providers,omitempty"`
+	Actions   []UIAction   `json:"actions"`
 }
 
 // EffectiveAddress resolves the UI bind address, falling back to the cell default.

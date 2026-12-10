@@ -329,6 +329,39 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 			errs = append(errs, err)
 		}
 	}
+	if len(ui.ACLs) > 0 {
+		seenACL := make(map[string]struct{}, len(ui.ACLs))
+		for i, rule := range ui.ACLs {
+			rPath := fmt.Sprintf("%s.acls[%d]", path, i)
+			if strings.TrimSpace(rule.Name) == "" {
+				errs = append(errs, fmt.Errorf("%s.name is required", rPath))
+			} else if _, dup := seenACL[rule.Name]; dup {
+				errs = append(errs, fmt.Errorf("%s: duplicate acl name %q", rPath, rule.Name))
+			} else {
+				seenACL[rule.Name] = struct{}{}
+			}
+			if len(rule.Subjects.Users) == 0 && len(rule.Subjects.Groups) == 0 {
+				errs = append(
+					errs,
+					fmt.Errorf("%s.subjects must specify at least one user or group", rPath),
+				)
+			}
+			if len(rule.Routes) == 0 {
+				errs = append(errs, fmt.Errorf("%s.routes must be non-empty", rPath))
+			}
+			if len(rule.Actions) == 0 {
+				errs = append(errs, fmt.Errorf("%s.actions must be non-empty", rPath))
+			}
+			for _, act := range rule.Actions {
+				switch act {
+				case UIActionView, UIActionToggle, UIActionEdit, UIActionDelete, UIActionReload,
+					UIActionAdmin:
+				default:
+					errs = append(errs, fmt.Errorf("%s.actions: invalid action %q", rPath, act))
+				}
+			}
+		}
+	}
 	return errors.Join(errs...)
 }
 
