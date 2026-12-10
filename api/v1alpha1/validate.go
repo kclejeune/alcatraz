@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -496,6 +497,15 @@ func validateRoute(
 
 	if r.Listen.HTTP3 && r.Listen.Protocol != ProtocolHTTPS {
 		errs = append(errs, fmt.Errorf("%s.listen.http3 is only valid on https routes", path))
+	}
+	if r.Listen.HTTP3 && cellRole == CellRoleOverlayListener {
+		errs = append(
+			errs,
+			fmt.Errorf(
+				"%s.listen.http3 is not supported on overlay-listener cells",
+				path,
+			),
+		)
 	}
 	if len(r.Listen.Paths) > 0 {
 		if r.Listen.Protocol != ProtocolHTTP && r.Listen.Protocol != ProtocolHTTPS {
@@ -1193,7 +1203,7 @@ func buildShareKeys(r *RouteSpec) []string {
 	}
 	out := make([]string, 0, len(r.Listen.Hosts)*len(paths))
 	for _, h := range r.Listen.Hosts {
-		lh := strings.ToLower(strings.TrimSpace(h))
+		lh := canonicalShareHost(h)
 		if lh == "" {
 			out = append(out, "")
 			continue
@@ -1207,4 +1217,12 @@ func buildShareKeys(r *RouteSpec) []string {
 		}
 	}
 	return out
+}
+
+func canonicalShareHost(hostport string) string {
+	hostport = strings.TrimSpace(hostport)
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		hostport = host
+	}
+	return strings.ToLower(strings.TrimSuffix(hostport, "."))
 }

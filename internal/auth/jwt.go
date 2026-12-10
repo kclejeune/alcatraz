@@ -106,8 +106,19 @@ func newJWTAuth(cfg *v1alpha1.JWTAuthConfig, resolver secrets.Resolver) (*jwtAut
 		issuer:    cfg.Issuer,
 		audiences: cfg.Audiences,
 		jwksURL:   cfg.JWKS.URL,
-		httpCli:   &http.Client{Timeout: 5 * time.Second},
-		keys:      make(map[string]jwkEntry),
+		httpCli: &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("stopped after 5 redirects")
+				}
+				if !strings.EqualFold(req.URL.Scheme, "https") {
+					return errors.New("refusing JWKS redirect to non-https URL")
+				}
+				return nil
+			},
+		},
+		keys: make(map[string]jwkEntry),
 	}
 
 	if cfg.JWKS.SecretRef != nil {
@@ -185,9 +196,9 @@ func (a *jwtAuth) Authenticate(r *http.Request) (string, []string, error) {
 		return "", strip, fmt.Errorf("%w: token not yet valid", ErrUnauthorized)
 	}
 
-	sub := claims.Sub
+	sub := strings.TrimSpace(claims.Sub)
 	if sub == "" {
-		sub = "unknown"
+		return "", strip, fmt.Errorf("%w: empty subject", ErrUnauthorized)
 	}
 	return "jwt:" + sub, strip, nil
 }
@@ -229,6 +240,9 @@ func (a *jwtAuth) lookupKeys(kid string) []jwkEntry {
 		_ = a.refreshRemoteJWKS()
 		a.mu.RLock()
 		defer a.mu.RUnlock()
+		if !a.fetchedAt.IsZero() && time.Since(a.fetchedAt) > time.Hour {
+			return nil
+		}
 		if kid != "" {
 			if k, ok := a.keys[kid]; ok {
 				return []jwkEntry{k}

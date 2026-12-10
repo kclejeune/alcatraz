@@ -61,13 +61,24 @@ func (v *MTLSVerifier) ApplyToTLSConfig(tc *tls.Config) {
 	tc.ClientAuth = tls.RequireAndVerifyClientCert
 }
 
-// VerifyState validates a verified TLS connection state against the SAN allowlist and
-// returns the authenticated identity string for audit logging.
+// VerifyState validates a TLS connection's client certificate against this verifier's own CA pool
+// and SAN allowlist, returning the authenticated identity string for audit logging.
 func (v *MTLSVerifier) VerifyState(state *tls.ConnectionState) (string, error) {
-	if state == nil || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
-		return "", errors.New("missing verified client certificate chain")
+	if state == nil || len(state.PeerCertificates) == 0 {
+		return "", errors.New("missing client certificate")
 	}
-	leaf := state.VerifiedChains[0][0]
+	leaf := state.PeerCertificates[0]
+	intermediates := x509.NewCertPool()
+	for _, cert := range state.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         v.pool,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		return "", fmt.Errorf("client certificate not trusted by route CA: %w", err)
+	}
 
 	if v.anyFromCA {
 		if len(leaf.URIs) > 0 {

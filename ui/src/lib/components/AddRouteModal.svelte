@@ -38,15 +38,20 @@
         .split(',')
         .map((c) => c.trim())
         .filter(Boolean);
-      const hosts = hostHeader
-        .split(',')
-        .map((h) => h.trim())
-        .filter(Boolean);
-      const paths = pathPrefixes
-        .split(',')
-        .map((p) => p.trim())
-        .filter(Boolean);
-      const rps = Number(rateRps);
+      const isHTTP = protocol === 'http' || protocol === 'https';
+      const hosts = isHTTP
+        ? hostHeader
+            .split(',')
+            .map((h) => h.trim())
+            .filter(Boolean)
+        : [];
+      const paths = isHTTP
+        ? pathPrefixes
+            .split(',')
+            .map((p) => p.trim())
+            .filter(Boolean)
+        : [];
+      const rps = isHTTP ? Number(rateRps) : 0;
       const burst = Number(rateBurst) || 10;
       await onsubmit({
         name: name.trim(),
@@ -90,7 +95,7 @@
       class="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px] dark:bg-black/70"
     ></button>
 
-    <div class="relative z-10 w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+    <div class="relative z-10 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
       <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-zinc-800">
         <h3 class="text-sm font-semibold">Add Dynamic Route</h3>
         <button

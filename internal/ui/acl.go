@@ -65,7 +65,11 @@ func (e *ACLEvaluator) CanAction(
 		if !matchProvider(rule.Providers, provider) {
 			continue
 		}
-		if action != v1alpha1.UIActionReload && !matchRoute(rule.Routes, routeName) {
+		if action == v1alpha1.UIActionReload {
+			if !hasGlobalRoutePattern(rule.Routes) {
+				continue
+			}
+		} else if !matchRoute(rule.Routes, routeName) {
 			continue
 		}
 		if ruleGrantsAction(rule.Actions, action) {
@@ -122,6 +126,9 @@ func (e *ACLEvaluator) ceilingAllows(action v1alpha1.UIAction) bool {
 
 func matchSubject(subj v1alpha1.UIACLSubject, p auth.Principal) bool {
 	user := strings.ToLower(strings.TrimSpace(p.User))
+	if user == "" && len(p.Groups) == 0 {
+		return false
+	}
 	for _, u := range subj.Users {
 		u = strings.ToLower(strings.TrimSpace(u))
 		if u == "*" || (user != "" && u == user) {
@@ -131,6 +138,15 @@ func matchSubject(subj v1alpha1.UIACLSubject, p auth.Principal) bool {
 	for _, g := range subj.Groups {
 		g = strings.TrimSpace(g)
 		if g == "*" || slices.Contains(p.Groups, g) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasGlobalRoutePattern(patterns []string) bool {
+	for _, pat := range patterns {
+		if strings.TrimSpace(pat) == "*" {
 			return true
 		}
 	}

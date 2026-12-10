@@ -180,7 +180,31 @@ func (d *Driver) Dial(ctx context.Context, network, addr string) (net.Conn, erro
 	if srv == nil {
 		return nil, errors.New("tailscale driver is not up")
 	}
-	return srv.Dial(ctx, network, addr)
+	dst, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"tailscale netstack dial requires literal ip:port (%q): %w",
+			addr,
+			err,
+		)
+	}
+	if sys := srv.Sys(); sys != nil {
+		if td, ok := sys.Dialer.GetOK(); ok && td != nil {
+			switch network {
+			case "tcp", "tcp4", "tcp6":
+				if td.NetstackDialTCP != nil {
+					return td.NetstackDialTCP(ctx, dst)
+				}
+			case "udp", "udp4", "udp6":
+				if td.NetstackDialUDP != nil {
+					return td.NetstackDialUDP(ctx, dst)
+				}
+			default:
+				return nil, fmt.Errorf("unsupported tailscale dial network %q", network)
+			}
+		}
+	}
+	return nil, errors.New("tailscale netstack dialer unavailable; refusing host fallback")
 }
 
 // Listen binds a listener inside the tailnet (only permitted on overlay-listener cells).

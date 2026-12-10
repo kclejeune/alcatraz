@@ -18,6 +18,9 @@ func ParseAllowlist(cidrs []string) (*Allowlist, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse source CIDR %q: %w", c, err)
 		}
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
 		prefixes = append(prefixes, p)
 	}
 	return &Allowlist{prefixes: prefixes}, nil

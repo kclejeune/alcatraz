@@ -85,21 +85,36 @@
     applyTheme(next);
   }
 
+  let refreshSeq = 0;
+  let pendingToggles = $state<Record<string, boolean>>({});
+
   async function refresh() {
+    const seq = ++refreshSeq;
     try {
       const [st, rt, au] = await Promise.all([api.status(), api.routes(), api.audit()]);
+      if (seq !== refreshSeq) return;
       status = st;
       routes = rt.routes ?? [];
       events = au.events ?? [];
       errorMsg = null;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : String(err);
+      if (seq !== refreshSeq) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      errorMsg = msg;
+      if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('unauthorized')) {
+        status = null;
+        routes = [];
+        events = [];
+        selectedRouteName = null;
+      }
     } finally {
-      loading = false;
+      if (seq === refreshSeq) loading = false;
     }
   }
 
   async function handleToggle(name: string) {
+    if (pendingToggles[name]) return;
+    pendingToggles = { ...pendingToggles, [name]: true };
     noticeMsg = null;
     try {
       const res = await api.toggleRoute(name);
@@ -107,6 +122,10 @@
       await refresh();
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : String(err);
+    } finally {
+      const next = { ...pendingToggles };
+      delete next[name];
+      pendingToggles = next;
     }
   }
 
@@ -375,7 +394,15 @@
             <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
               {#each filteredRoutes as route (route.name)}
                 <tr
+                  tabindex="0"
                   onclick={() => (selectedRouteName = route.name)}
+                  onkeydown={(e) => {
+                    if ((e.target as HTMLElement)?.closest('button')) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      selectedRouteName = route.name;
+                    }
+                  }}
                   class="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-zinc-800/50"
                 >
                   <td class="px-4 py-3 font-mono text-xs font-semibold">{route.name}</td>
@@ -391,7 +418,7 @@
                     <div class="inline-flex items-center justify-end gap-2">
                       <RouteSwitch
                         checked={route.enabled}
-                        disabled={!(route.canToggle ?? canToggle)}
+                        disabled={!(route.canToggle ?? canToggle) || Boolean(pendingToggles[route.name])}
                         label="Toggle route {route.name}"
                         ontoggle={() => handleToggle(route.name)}
                       />
@@ -417,6 +444,7 @@
               tabindex="0"
               onclick={() => (selectedRouteName = route.name)}
               onkeydown={(e) => {
+                if ((e.target as HTMLElement)?.closest('button')) return;
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   selectedRouteName = route.name;
@@ -437,7 +465,7 @@
               </div>
               <RouteSwitch
                 checked={route.enabled}
-                disabled={!(route.canToggle ?? canToggle)}
+                disabled={!(route.canToggle ?? canToggle) || Boolean(pendingToggles[route.name])}
                 label="Toggle route {route.name}"
                 ontoggle={() => handleToggle(route.name)}
               />

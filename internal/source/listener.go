@@ -63,6 +63,11 @@ func (c *ClientConn) ProxyIP() netip.Addr {
 	return c.proxyIP
 }
 
+// NetConn returns the underlying net.Conn for wrapper traversal.
+func (c *ClientConn) NetConn() net.Conn {
+	return c.Conn
+}
+
 // Listener enforces source CIDR allowlists and optional PROXY protocol v2 on Accept().
 type Listener struct {
 	net.Listener
@@ -294,6 +299,23 @@ func AddrIP(addr net.Addr) (netip.Addr, bool) {
 	}
 	if ap, err := netip.ParseAddrPort(addr.String()); err == nil {
 		return ap.Addr().Unmap(), true
+	}
+	return netip.Addr{}, false
+}
+
+// AddrStringIP extracts a normalized netip.Addr from a host:port or IP string (e.g.
+// req.RemoteAddr).
+func AddrStringIP(remoteAddr string) (netip.Addr, bool) {
+	if ap, err := netip.ParseAddrPort(remoteAddr); err == nil {
+		return ap.Addr().Unmap(), true
+	}
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		if ip, err := netip.ParseAddr(host); err == nil {
+			return ip.Unmap(), true
+		}
+	}
+	if ip, err := netip.ParseAddr(remoteAddr); err == nil {
+		return ip.Unmap(), true
 	}
 	return netip.Addr{}, false
 }

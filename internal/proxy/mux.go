@@ -60,6 +60,10 @@ func (m *HostMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 		return
 	}
+	if !IsSafePathForRouting(r) {
+		http.Error(w, "invalid request path", http.StatusBadRequest)
+		return
+	}
 	entries, ok := m.hosts[host]
 	if !ok {
 		http.Error(w, "unknown host", http.StatusNotFound)
@@ -72,6 +76,24 @@ func (m *HostMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.Error(w, "not found", http.StatusNotFound)
+}
+
+// IsSafePathForRouting rejects ambiguous encoded path separators (%2f, %5c), backslashes, and
+// dot-segments (.. or .) so path-prefix dispatch/authorization and upstream normalization cannot
+// disagree.
+func IsSafePathForRouting(r *http.Request) bool {
+	escaped := strings.ToLower(r.URL.EscapedPath())
+	if strings.Contains(escaped, "%2f") ||
+		strings.Contains(escaped, "%5c") ||
+		strings.Contains(r.URL.Path, "\\") {
+		return false
+	}
+	for _, seg := range strings.Split(r.URL.Path, "/") {
+		if seg == ".." || seg == "." {
+			return false
+		}
+	}
+	return true
 }
 
 // MatchPathPrefixes reports whether reqPath matches any normalized path prefix.

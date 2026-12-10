@@ -260,7 +260,11 @@ func (d *Driver) Up(
 		}
 		fmt.Fprintf(&uapi, "public_key=%s\n", pubHex)
 
-		if peer.PresharedKeyRef != nil && strings.TrimSpace(peer.PresharedKeyRef.Name) != "" {
+		if peer.PresharedKeyRef != nil {
+			if strings.TrimSpace(peer.PresharedKeyRef.Name) == "" {
+				dev.Close()
+				return fmt.Errorf("wireguard peer[%d]: presharedKeyRef.name is required", i)
+			}
 			if creds.ResolveSecret == nil {
 				dev.Close()
 				return fmt.Errorf(
@@ -277,6 +281,13 @@ func (d *Driver) Up(
 			if err != nil {
 				dev.Close()
 				return fmt.Errorf("wireguard peer[%d] preshared key: %w", i, err)
+			}
+			if pskHex == strings.Repeat("00", 32) {
+				dev.Close()
+				return fmt.Errorf(
+					"wireguard peer[%d] preshared key must not be all zeros",
+					i,
+				)
 			}
 			fmt.Fprintf(&uapi, "preshared_key=%s\n", pskHex)
 		}

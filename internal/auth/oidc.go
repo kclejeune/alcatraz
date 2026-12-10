@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -29,11 +30,6 @@ const (
 	oidcSessionCookie    = "alcatraz_oidc_session"
 	oidcStateCookie      = "alcatraz_oidc_state"
 	defaultOIDCSessionTT = 8 * time.Hour
-)
-
-var (
-	aadOIDCState   = []byte("alcatraz-oidc-state-v1")
-	aadOIDCSession = []byte("alcatraz-oidc-session-v1")
 )
 
 type oidcIdentityCtxKey struct{}
@@ -70,6 +66,8 @@ type OIDCAuthenticator struct {
 	secureCookie bool
 	clientSecret string
 	aead         cipher.AEAD
+	stateAAD     []byte
+	sessionAAD   []byte
 	httpClient   *http.Client
 	sessionTTL   time.Duration
 
@@ -99,6 +97,9 @@ func NewOIDCAuthenticator(
 	if err != nil {
 		return nil, fmt.Errorf("resolve oidc cookieSecretRef: %w", err)
 	}
+	if len(bytes.TrimSpace(cookieSecretBytes)) < 16 {
+		return nil, errors.New("oidc cookieSecretRef must be at least 16 bytes")
+	}
 	key := sha256.Sum256(cookieSecretBytes)
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
@@ -109,18 +110,32 @@ func NewOIDCAuthenticator(
 		return nil, fmt.Errorf("init oidc gcm: %w", err)
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
+		httpClient = &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("stopped after 5 redirects")
+				}
+				if !strings.EqualFold(req.URL.Scheme, "https") {
+					return errors.New("refusing redirect to non-https URL")
+				}
+				return nil
+			},
+		}
 	}
 	ttl := cfg.SessionTTL.Duration
 	if ttl <= 0 {
 		ttl = defaultOIDCSessionTT
 	}
+	scope := strings.TrimRight(cfg.Issuer, "/") + "|" + cfg.ClientID + "|" + cfg.RedirectURL
 	return &OIDCAuthenticator{
 		cfg:          cfg,
 		callbackPath: parsedRedirect.Path,
 		secureCookie: strings.EqualFold(parsedRedirect.Scheme, "https"),
 		clientSecret: strings.TrimSpace(string(clientSecretBytes)),
 		aead:         aead,
+		stateAAD:     []byte("alcatraz-oidc-state-v1|" + scope),
+		sessionAAD:   []byte("alcatraz-oidc-session-v1|" + scope),
 		httpClient:   httpClient,
 		sessionTTL:   ttl,
 	}, nil
@@ -140,9 +155,9 @@ func (o *OIDCAuthenticator) Middleware(next http.Handler) http.Handler {
 				return
 			}
 			stripOIDCCookies(r)
-			ident := sess.Email
-			if ident == "" {
-				ident = sess.Subject
+			ident := sess.Subject
+			if sess.EmailVerified && strings.TrimSpace(sess.Email) != "" {
+				ident = strings.TrimSpace(sess.Email)
 			}
 			ctx := context.WithValue(r.Context(), oidcIdentityCtxKey{}, ident)
 			ctx = WithPrincipal(ctx, Principal{
@@ -171,7 +186,14 @@ func (o *OIDCAuthenticator) discover(
 		return nil, nil, fmt.Errorf("oidc discovery: %w", err)
 	}
 	ep := provider.Endpoint()
-	for _, raw := range []string{ep.AuthURL, ep.TokenURL} {
+	var disc struct {
+		JWKSURL string `json:"jwks_uri"`
+	}
+	_ = provider.Claims(&disc)
+	for _, raw := range []string{ep.AuthURL, ep.TokenURL, disc.JWKSURL} {
+		if raw == "" {
+			continue
+		}
 		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "https://") {
 			return nil, nil, fmt.Errorf("oidc discovery endpoint %q must use https://", raw)
 		}
@@ -219,7 +241,7 @@ func (o *OIDCAuthenticator) startLogin(w http.ResponseWriter, r *http.Request) {
 		CodeVerifier: verifier,
 		ReturnTo:     returnTo,
 		ExpiresAt:    time.Now().UTC().Add(10 * time.Minute),
-	}, aadOIDCState)
+	}, o.stateAAD)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -257,7 +279,7 @@ func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 	var st oidcStatePayload
 	if err := o.open(
 		stateCookie.Value,
-		aadOIDCState,
+		o.stateAAD,
 		&st,
 	); err != nil ||
 		time.Now().UTC().After(st.ExpiresAt) {
@@ -320,7 +342,7 @@ func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	sealed, err := o.seal(sess, aadOIDCSession)
+	sealed, err := o.seal(sess, o.sessionAAD)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -351,7 +373,7 @@ func (o *OIDCAuthenticator) readSession(r *http.Request) (*oidcSessionPayload, e
 		return nil, err
 	}
 	var sess oidcSessionPayload
-	if err := o.open(c.Value, aadOIDCSession, &sess); err != nil {
+	if err := o.open(c.Value, o.sessionAAD, &sess); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(sess.Subject) == "" {
