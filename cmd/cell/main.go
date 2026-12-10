@@ -66,6 +66,7 @@ func newRootCmd(logger *slog.Logger) *cobra.Command {
 		defer stop()
 
 		return cell.Run(ctx, cfg, cell.Options{
+			ConfigPath:          configPath,
 			StateDir:            stateDir,
 			SecretsDir:          secretsDir,
 			ExpiresAt:           expiresAt,
@@ -93,6 +94,8 @@ func newRootCmd(logger *slog.Logger) *cobra.Command {
 
 	root.AddCommand(
 		newValidateCmd(),
+		newDoctorCmd(),
+		newExportCmd(),
 		newDeregisterCmd(logger),
 		newRenewCmd(),
 		newUpCmd(),

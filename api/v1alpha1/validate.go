@@ -364,6 +364,11 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 			}
 		}
 	}
+	for i, pat := range ui.AllowedUpstreams {
+		if strings.TrimSpace(pat) == "" {
+			errs = append(errs, fmt.Errorf("%s.allowedUpstreams[%d] must be non-empty", path, i))
+		}
+	}
 	return errors.Join(errs...)
 }
 

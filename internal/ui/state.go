@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
@@ -67,6 +70,47 @@ func ValidateDynamicRoutePolicy(r v1alpha1.RouteSpec) error {
 		return errors.New("dynamic routes cannot reference upstream TLS CA secrets")
 	}
 	return nil
+}
+
+// ValidateAllowedUpstream verifies that host matches at least one entry in allowedUpstreams
+// (exact hostname, path.Match glob pattern, or IP/CIDR prefix) when the allowlist is non-empty.
+func ValidateAllowedUpstream(host string, allowedUpstreams []string) error {
+	if len(allowedUpstreams) == 0 {
+		return nil
+	}
+	normHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	ip, parseErr := netip.ParseAddr(normHost)
+	isIP := parseErr == nil
+	if isIP {
+		ip = ip.Unmap()
+	}
+	for _, entry := range allowedUpstreams {
+		pat := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(entry), "."))
+		if pat == "" {
+			continue
+		}
+		if isIP {
+			if pfx, err := netip.ParsePrefix(pat); err == nil {
+				if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+					pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+				}
+				if pfx.Contains(ip) {
+					return nil
+				}
+				continue
+			}
+			if a, err := netip.ParseAddr(pat); err == nil && a.Unmap() == ip {
+				return nil
+			}
+		}
+		if pat == normHost {
+			return nil
+		}
+		if matched, err := path.Match(pat, normHost); err == nil && matched {
+			return nil
+		}
+	}
+	return fmt.Errorf("upstream host %q is not permitted by spec.ui.allowedUpstreams", host)
 }
 
 // Store manages thread-safe access and atomic persistence of UI State.
