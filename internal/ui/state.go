@@ -75,6 +75,9 @@ func ValidateDynamicRoutePolicy(r v1alpha1.RouteSpec) error {
 	if r.Upstream.TLS != nil && r.Upstream.TLS.CARef != nil {
 		return errors.New("dynamic routes cannot reference upstream TLS CA secrets")
 	}
+	if r.Upstream.HealthCheck != nil {
+		return errors.New("dynamic routes cannot configure upstream health checks")
+	}
 	return nil
 }
 

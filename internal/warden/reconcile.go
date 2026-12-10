@@ -524,10 +524,6 @@ func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
 		refs = append(refs, cell.Spec.Sources.CrowdSec.APIKeyRef)
 	}
 	if cell.Spec.UI != nil && cell.Spec.UI.Mode != "" && cell.Spec.UI.Mode != v1alpha1.UIModeOff {
-		if cell.Spec.UI.Sources != nil && cell.Spec.UI.Sources.CrowdSec != nil &&
-			cell.Spec.UI.Sources.CrowdSec.Enabled {
-			refs = append(refs, cell.Spec.UI.Sources.CrowdSec.APIKeyRef)
-		}
 		if cell.Spec.UI.TLS != nil {
 			refs = append(refs, cell.Spec.UI.TLS.CertRef, cell.Spec.UI.TLS.KeyRef)
 		}

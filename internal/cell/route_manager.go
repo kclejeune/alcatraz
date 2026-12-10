@@ -81,9 +81,10 @@ type routeManager struct {
 	prober       *upstreamProber
 	logger       *slog.Logger
 
-	mu      sync.Mutex
-	stopped bool
-	groups  map[routeGroupKey]*activeGroup
+	mu       sync.Mutex
+	stopped  bool
+	groups   map[routeGroupKey]*activeGroup
+	bouncers map[string]*source.CrowdSecBouncer
 }
 
 // ReloadConfig hot-reloads the declarative Cell configuration (routes and source policies) and
@@ -95,17 +96,8 @@ func (rm *routeManager) ReloadConfig(parentCtx context.Context, newCfg *v1alpha1
 		snap = rm.uiStore.Snapshot()
 	}
 	rm.mu.Lock()
-	prevCfg := rm.cfg
-	rm.cfg = newCfg
-	rm.mu.Unlock()
-
-	if err := rm.ReconcileState(parentCtx, snap); err != nil {
-		rm.mu.Lock()
-		rm.cfg = prevCfg
-		rm.mu.Unlock()
-		return err
-	}
-	return nil
+	defer rm.mu.Unlock()
+	return rm.reconcileStateLocked(parentCtx, newCfg, snap)
 }
 
 // Reconcile reconciles route listeners to match the current uiStore snapshot.
@@ -123,19 +115,39 @@ func (rm *routeManager) Reconcile(parentCtx context.Context) error {
 func (rm *routeManager) ReconcileState(parentCtx context.Context, snap ui.State) error {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
+	return rm.reconcileStateLocked(parentCtx, rm.cfg, snap)
+}
+
+func (rm *routeManager) reconcileStateLocked(
+	parentCtx context.Context,
+	candCfg *v1alpha1.Cell,
+	snap ui.State,
+) error {
 	if rm.stopped {
 		return errors.New("route manager is stopped")
 	}
 	if rm.groups == nil {
 		rm.groups = make(map[routeGroupKey]*activeGroup)
 	}
+	prevCfg := rm.cfg
 
-	effectiveRoutes := append([]v1alpha1.RouteSpec(nil), rm.cfg.Spec.Routes...)
+	if candCfg.Spec.UI != nil && len(candCfg.Spec.UI.AllowedUpstreams) > 0 {
+		for _, dr := range snap.DynamicRoutes {
+			if err := ui.ValidateAllowedUpstream(
+				dr.Upstream.Host,
+				candCfg.Spec.UI.AllowedUpstreams,
+			); err != nil {
+				return fmt.Errorf("dynamic route %q: %w", dr.Name, err)
+			}
+		}
+	}
+
+	effectiveRoutes := append([]v1alpha1.RouteSpec(nil), candCfg.Spec.Routes...)
 	routeToggles := snap.RouteToggles
 	effectiveRoutes = append(effectiveRoutes, snap.DynamicRoutes...)
 
 	// Validate the full merged route set BEFORE touching any live listeners.
-	mergedCell := *rm.cfg
+	mergedCell := *candCfg
 	mergedCell.Spec.Routes = effectiveRoutes
 	if err := mergedCell.Validate(); err != nil {
 		return fmt.Errorf("validate merged routes: %w", err)
@@ -183,7 +195,7 @@ func (rm *routeManager) ReconcileState(parentCtx context.Context, snap ui.State)
 			continue
 		}
 		desired[k] = allGroups[k]
-		desiredFP[k] = groupFingerprint(allGroups[k], rm.cfg.Spec.Sources)
+		desiredFP[k] = groupFingerprint(allGroups[k], candCfg.Spec.Sources)
 	}
 
 	// Pre-validate shared listener source/PROXY policies for every desired group BEFORE stopping
@@ -199,7 +211,7 @@ func (rm *routeManager) ReconcileState(parentCtx context.Context, snap ui.State)
 				enabledRoutes = append(enabledRoutes, e.Route)
 			}
 		}
-		if _, err := unionGroupSources(enabledRoutes, rm.cfg.Spec.Sources); err != nil {
+		if _, err := unionGroupSources(enabledRoutes, candCfg.Spec.Sources); err != nil {
 			return err
 		}
 	}
@@ -223,9 +235,9 @@ func (rm *routeManager) ReconcileState(parentCtx context.Context, snap ui.State)
 		if _, unchanged := rm.groups[k]; unchanged {
 			continue
 		}
-		ag, err := rm.startGroupLocked(parentCtx, k, entries, desiredFP[k])
+		ag, err := rm.startGroupLocked(parentCtx, candCfg, k, entries, desiredFP[k])
 		if err != nil {
-			// Roll back only the groups modified during this reconcile.
+			// Roll back only the groups modified during this reconcile using prevCfg.
 			for _, sk := range started {
 				if g, ok := rm.groups[sk]; ok {
 					g.stop()
@@ -233,9 +245,10 @@ func (rm *routeManager) ReconcileState(parentCtx context.Context, snap ui.State)
 				}
 			}
 			for rk, prevEntries := range removedEntries {
-				prevFP := groupFingerprint(prevEntries, rm.cfg.Spec.Sources)
+				prevFP := groupFingerprint(prevEntries, prevCfg.Spec.Sources)
 				if prevAG, rbErr := rm.startGroupLocked(
 					parentCtx,
+					prevCfg,
 					rk,
 					prevEntries,
 					prevFP,
@@ -250,6 +263,7 @@ func (rm *routeManager) ReconcileState(parentCtx context.Context, snap ui.State)
 		rm.groups[k] = ag
 		started = append(started, k)
 	}
+	rm.cfg = candCfg
 	if rm.prober != nil {
 		var probeRoutes []v1alpha1.RouteSpec
 		for _, k := range order {
@@ -264,8 +278,41 @@ func (rm *routeManager) ReconcileState(parentCtx context.Context, snap ui.State)
 	return nil
 }
 
+func (rm *routeManager) getOrCreateBouncerLocked(
+	cs *v1alpha1.CrowdSecConfig,
+) (*source.CrowdSecBouncer, error) {
+	if cs == nil || !cs.Enabled {
+		return nil, nil
+	}
+	if rm.bouncers == nil {
+		rm.bouncers = make(map[string]*source.CrowdSecBouncer)
+	}
+	key := fmt.Sprintf(
+		"%s|%s|%s|%s|%t",
+		strings.TrimRight(strings.TrimSpace(cs.LAPIURL), "/"),
+		cs.APIKeyRef.Name,
+		cs.APIKeyRef.Key,
+		cs.PollInterval.Duration,
+		cs.FailClosed,
+	)
+	if existing, ok := rm.bouncers[key]; ok {
+		return existing, nil
+	}
+	apiKeyBytes, err := rm.resolver.Resolve(cs.APIKeyRef)
+	if err != nil {
+		return nil, fmt.Errorf("crowdsec apiKeyRef: %w", err)
+	}
+	b, err := source.NewCrowdSecBouncer(cs, string(apiKeyBytes), nil, rm.logger)
+	if err != nil {
+		return nil, fmt.Errorf("crowdsec bouncer: %w", err)
+	}
+	rm.bouncers[key] = b
+	return b, nil
+}
+
 func (rm *routeManager) startGroupLocked(
 	parentCtx context.Context,
+	cfg *v1alpha1.Cell,
 	key routeGroupKey,
 	entries []groupEntry,
 	fp string,
@@ -278,9 +325,9 @@ func (rm *routeManager) startGroupLocked(
 	}
 	var err error
 	if len(entries) == 1 {
-		err = rm.startSingleLocked(groupCtx, ag, entries[0].Route)
+		err = rm.startSingleLocked(groupCtx, cfg, ag, entries[0].Route)
 	} else {
-		err = rm.startSharedGroupLocked(groupCtx, ag, key, entries)
+		err = rm.startSharedGroupLocked(groupCtx, cfg, ag, key, entries)
 	}
 	if err != nil {
 		ag.stop()
@@ -327,6 +374,10 @@ func (rm *routeManager) StopAll() {
 		ag.stop()
 		delete(rm.groups, k)
 	}
+	for k, b := range rm.bouncers {
+		b.Close()
+		delete(rm.bouncers, k)
+	}
 }
 
 func (rm *routeManager) bindOverlay(r v1alpha1.RouteSpec) (net.Listener, error) {
@@ -352,16 +403,17 @@ func (rm *routeManager) bindOverlay(r v1alpha1.RouteSpec) (net.Listener, error) 
 
 func (rm *routeManager) startSingleLocked(
 	runCtx context.Context,
+	cfg *v1alpha1.Cell,
 	ag *activeGroup,
 	r v1alpha1.RouteSpec,
 ) error {
-	effSources := r.EffectiveSources(rm.cfg.Spec.Sources)
+	effSources := r.EffectiveSources(cfg.Spec.Sources)
 	bindAddr := r.EffectiveAddress(rm.cellBindAddr)
 
 	switch r.Listen.Protocol {
 	case v1alpha1.ProtocolTCP:
 		tcpRoute := proxy.NewTCPRoute(
-			rm.cfg.Metadata.Name,
+			cfg.Metadata.Name,
 			r,
 			bindAddr,
 			effSources,
@@ -393,7 +445,7 @@ func (rm *routeManager) startSingleLocked(
 
 	case v1alpha1.ProtocolUDP:
 		udpRoute, err := proxy.NewUDPRoute(
-			rm.cfg.Metadata.Name,
+			cfg.Metadata.Name,
 			r,
 			bindAddr,
 			effSources,
@@ -420,7 +472,7 @@ func (rm *routeManager) startSingleLocked(
 
 	case v1alpha1.ProtocolTLSPassthrough:
 		sniRoute := proxy.NewTLSPassthroughRoute(
-			rm.cfg.Metadata.Name,
+			cfg.Metadata.Name,
 			r,
 			bindAddr,
 			effSources,
@@ -452,7 +504,7 @@ func (rm *routeManager) startSingleLocked(
 
 	case v1alpha1.ProtocolHTTP, v1alpha1.ProtocolHTTPS, v1alpha1.ProtocolGRPC:
 		l7Route, err := proxy.NewL7Route(
-			rm.cfg.Metadata.Name,
+			cfg.Metadata.Name,
 			r,
 			bindAddr,
 			rm.stateDir,
@@ -466,6 +518,14 @@ func (rm *routeManager) startSingleLocked(
 		)
 		if err != nil {
 			return err
+		}
+		if effSources != nil && effSources.CrowdSec != nil && effSources.CrowdSec.Enabled {
+			b, err := rm.getOrCreateBouncerLocked(effSources.CrowdSec)
+			if err != nil {
+				_ = l7Route.Close()
+				return fmt.Errorf("route %q: %w", r.Name, err)
+			}
+			l7Route.SetCrowdSecBouncer(b)
 		}
 		if rm.overlayLn != nil {
 			ovLn, err := rm.bindOverlay(r)
@@ -506,15 +566,16 @@ func (rm *routeManager) startSingleLocked(
 
 func (rm *routeManager) startSharedGroupLocked(
 	runCtx context.Context,
+	cfg *v1alpha1.Cell,
 	ag *activeGroup,
 	key routeGroupKey,
 	entries []groupEntry,
 ) error {
 	switch key.protocol {
 	case v1alpha1.ProtocolTLSPassthrough:
-		return rm.startSharedSNILocked(runCtx, ag, key, entries)
+		return rm.startSharedSNILocked(runCtx, cfg, ag, key, entries)
 	case v1alpha1.ProtocolHTTP, v1alpha1.ProtocolHTTPS:
-		return rm.startSharedL7Locked(runCtx, ag, key, entries)
+		return rm.startSharedL7Locked(runCtx, cfg, ag, key, entries)
 	default:
 		return fmt.Errorf("shared port %d not supported for protocol %q", key.port, key.protocol)
 	}
@@ -522,6 +583,7 @@ func (rm *routeManager) startSharedGroupLocked(
 
 func (rm *routeManager) startSharedSNILocked(
 	runCtx context.Context,
+	cfg *v1alpha1.Cell,
 	ag *activeGroup,
 	key routeGroupKey,
 	entries []groupEntry,
@@ -539,7 +601,7 @@ func (rm *routeManager) startSharedSNILocked(
 			continue
 		}
 		enabledRoutes = append(enabledRoutes, r)
-		effSources := r.EffectiveSources(rm.cfg.Spec.Sources)
+		effSources := r.EffectiveSources(cfg.Spec.Sources)
 		allow, err := source.ParseAllowlist(effSources.CIDRs)
 		if err != nil {
 			return fmt.Errorf("route %q sources: %w", r.Name, err)
@@ -552,7 +614,7 @@ func (rm *routeManager) startSharedSNILocked(
 			}
 		}
 		sniRoute := proxy.NewTLSPassthroughRoute(
-			rm.cfg.Metadata.Name,
+			cfg.Metadata.Name,
 			r,
 			key.bindAddr,
 			effSources,
@@ -583,7 +645,7 @@ func (rm *routeManager) startSharedSNILocked(
 	}
 	sniMux := proxy.NewSNIMux(handlers)
 
-	unionSources, err := unionGroupSources(enabledRoutes, rm.cfg.Spec.Sources)
+	unionSources, err := unionGroupSources(enabledRoutes, cfg.Spec.Sources)
 	if err != nil {
 		return err
 	}
@@ -642,6 +704,7 @@ func (rm *routeManager) startSharedSNILocked(
 
 func (rm *routeManager) startSharedL7Locked(
 	runCtx context.Context,
+	cfg *v1alpha1.Cell,
 	ag *activeGroup,
 	key routeGroupKey,
 	entries []groupEntry,
@@ -687,7 +750,7 @@ func (rm *routeManager) startSharedL7Locked(
 			continue
 		}
 		enabledRoutes = append(enabledRoutes, r)
-		effSources := r.EffectiveSources(rm.cfg.Spec.Sources)
+		effSources := r.EffectiveSources(cfg.Spec.Sources)
 		allow, err := source.ParseAllowlist(effSources.CIDRs)
 		if err != nil {
 			cleanupAll()
@@ -702,7 +765,7 @@ func (rm *routeManager) startSharedL7Locked(
 			}
 		}
 		l7, err := proxy.NewL7Route(
-			rm.cfg.Metadata.Name,
+			cfg.Metadata.Name,
 			r,
 			key.bindAddr,
 			rm.stateDir,
@@ -717,6 +780,15 @@ func (rm *routeManager) startSharedL7Locked(
 		if err != nil {
 			cleanupAll()
 			return err
+		}
+		if effSources != nil && effSources.CrowdSec != nil && effSources.CrowdSec.Enabled {
+			b, err := rm.getOrCreateBouncerLocked(effSources.CrowdSec)
+			if err != nil {
+				_ = l7.Close()
+				cleanupAll()
+				return fmt.Errorf("route %q: %w", r.Name, err)
+			}
+			l7.SetCrowdSecBouncer(b)
 		}
 		built = append(built, l7)
 		h, closeIdle := l7.BuildHandler(runCtx, 0)
@@ -772,7 +844,7 @@ func (rm *routeManager) startSharedL7Locked(
 		}
 	}
 
-	unionSources, err := unionGroupSources(enabledRoutes, rm.cfg.Spec.Sources)
+	unionSources, err := unionGroupSources(enabledRoutes, cfg.Spec.Sources)
 	if err != nil {
 		cleanupAll()
 		return err

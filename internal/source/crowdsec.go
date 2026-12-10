@@ -238,7 +238,7 @@ func parseCrowdSecTarget(val string) (netip.Addr, netip.Prefix, bool) {
 		if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
 			pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
 		}
-		return netip.Addr{}, pfx, true
+		return netip.Addr{}, pfx.Masked(), true
 	}
 	ip, err := netip.ParseAddr(val)
 	if err != nil {

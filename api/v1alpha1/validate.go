@@ -389,6 +389,12 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 			}
 		}
 	}
+	if ui.Sources != nil && ui.Sources.CrowdSec != nil && ui.Sources.CrowdSec.Enabled {
+		errs = append(
+			errs,
+			fmt.Errorf("%s.sources.crowdsec is not supported on the Admin UI listener", path),
+		)
+	}
 	for i, pat := range ui.AllowedUpstreams {
 		if strings.TrimSpace(pat) == "" {
 			errs = append(errs, fmt.Errorf("%s.allowedUpstreams[%d] must be non-empty", path, i))
@@ -765,6 +771,41 @@ func validateRoute(
 			)
 		}
 	}
+	if effSources != nil && effSources.CrowdSec != nil && effSources.CrowdSec.Enabled {
+		isL7 := r.Listen.Protocol == ProtocolHTTP ||
+			r.Listen.Protocol == ProtocolHTTPS ||
+			r.Listen.Protocol == ProtocolGRPC
+		if !isL7 {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s: sources.crowdsec is only supported on http, https, or grpc routes",
+					path,
+				),
+			)
+		}
+	}
+	if r.Upstream.HealthCheck != nil && r.Upstream.HealthCheck.Enabled {
+		if r.Listen.Protocol == ProtocolUDP {
+			errs = append(
+				errs,
+				fmt.Errorf("%s.upstream.healthCheck is not supported on udp routes", path),
+			)
+		}
+		if p := r.Upstream.HealthCheck.Path; p != "" {
+			if !strings.HasPrefix(p, "/") ||
+				strings.ContainsAny(p, " \t\r\n") {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"%s.upstream.healthCheck.path %q must start with '/' and contain no whitespace or control characters",
+						path,
+						p,
+					),
+				)
+			}
+		}
+	}
 
 	if err := validateRouteAuth(path+".auth", r, cellRole); err != nil {
 		errs = append(errs, err)
@@ -1136,6 +1177,15 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 				),
 			)
 		}
+		if !r.Listen.HasTLS() {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.inbound.mode \"basic\" requires TLS (listen.protocol https or grpc with tls)",
+					path,
+				),
+			)
+		}
 		if in.Basic == nil {
 			errs = append(errs, fmt.Errorf("%s.inbound.basic is required", path))
 		} else if len(in.Basic.Users) == 0 {
@@ -1145,8 +1195,14 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 			for i, u := range in.Basic.Users {
 				uPath := fmt.Sprintf("%s.inbound.basic.users[%d]", path, i)
 				uname := strings.TrimSpace(u.Username)
-				if uname == "" {
-					errs = append(errs, fmt.Errorf("%s.username is required", uPath))
+				if uname == "" || strings.ContainsAny(uname, ":\r\n") {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.username must be non-empty and must not contain ':' or newlines",
+							uPath,
+						),
+					)
 				} else if _, dup := seenUsers[uname]; dup {
 					errs = append(errs, fmt.Errorf("%s: duplicate username %q", uPath, uname))
 				} else {

@@ -229,6 +229,25 @@ func toExactSet(items []string) map[string]struct{} {
 	return m
 }
 
+func matchesExactUserOrGroupAllowlist(
+	user string,
+	groups []string,
+	allowedUsers, allowedGroups map[string]struct{},
+) bool {
+	if len(allowedUsers) == 0 && len(allowedGroups) == 0 {
+		return true
+	}
+	if _, ok := allowedUsers[strings.TrimSpace(user)]; ok {
+		return true
+	}
+	for _, g := range groups {
+		if _, ok := allowedGroups[strings.TrimSpace(g)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func matchesUserOrGroupAllowlist(
 	user string,
 	groups []string,
