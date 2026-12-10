@@ -15,6 +15,8 @@ Configure `routes[].auth.inbound`:
 | `trustedHeader` | `http`, `https`, `grpc` | Reads caller identity from a forward-auth proxy header (`Remote-User`, etc.). |
 | `jwt` | `http`, `https`, `grpc` | Verifies JWT signatures via JWKS, `issuer`, and `audience`. |
 | `mtls` | `https`, `grpc` | Verifies client TLS certificates against `caRef` and a SAN allowlist. |
+| `oidc` | `http`, `https` | Browser OIDC Authorization Code + PKCE login with AES-GCM encrypted session cookie and claim allowlists. |
+| `overlayIdentity` | `tcp`, `http`, `https`, `grpc` | Verifies overlay peer identity (`allowedUsers`, `allowedNodes`, `allowedTags`) on `spec.role: overlay-listener` cells. |
 
 ### `token`
 

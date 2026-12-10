@@ -71,16 +71,14 @@ Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 | Kubernetes | `warden` manifest hardening, projected secrets, NetworkPolicy egress exceptions, deregister Job | `internal/warden` tests (`envtest` and `kind`/Calico planned for CI) |
 | NixOS | Module evaluation, `systemd-analyze security`, `alcatraz.slice` nftables rules, `extraInputRules` | `nix/tests.nix` (`nixosTest`) |
 
-## Post-MVP scope (deferred, no target date)
+## Post-MVP scope (implemented & deferred)
 
-- **Kernel-class drivers:** OpenVPN and strongSwan/IPsec behind `isolation: kata | node-pool`.
-- **SOCKS driver:** `openconnect` with `ocproxy` or `tunsocks`.
-- **OpenZiti driver:** userspace OpenZiti SDK integration.
-- **Envoy sidecar:** external L7 policy via `ext_authz`.
-- **High availability:** multiple replicas per cell, each holding a distinct overlay identity.
-- **Public exposure:** public listeners, ACME certificates, built-in login, and custom-domain SNI routing.
-- **Overlay listener cell:** a separate cell role joining a trusted overlay with `overlayIdentity` inbound auth (including on `tcp` routes).
-- **Opt-in Admin UI:** declarative `ui.mode` ceiling (`off`, `toggle`, `routes`, `networks`, `admin`) storing UI-managed objects separately while keeping declarative config authoritative.
+- [x] **Overlay listener cell:** `spec.role: overlay-listener` with `driver.OverlayListener` (`tailscale` `WhoIs`) and `auth.inbound.mode: overlayIdentity` (`allowedUsers`, `allowedNodes`, `allowedTags`) on L4 and L7 routes.
+- [x] **Public exposure / reverse-proxy mode:** shared-port `listen.hosts` / `listen.sni` virtual hosting (`HostMux` / `SNIMux`), automated ACME TLS (`listen.tls.acme`), and OIDC Authorization Code + PKCE browser login (`auth.inbound.mode: oidc`).
+- [x] **Opt-in Admin UI:** embedded single-binary dashboard (`spec.ui`) with declarative mode ceilings (`off`, `toggle`, `routes`, `networks`, `admin`), CSRF guard, and separate `ui-state.json` persistence.
+- [ ] **Kernel-class drivers:** OpenVPN and strongSwan/IPsec behind `isolation: kata | node-pool`.
+- [ ] **SOCKS / OpenZiti drivers & Envoy sidecar:** `openconnect` with `ocproxy`/`tunsocks`, OpenZiti SDK, and `ext_authz`.
+- [ ] **High availability:** multiple replicas per cell, each holding a distinct overlay identity.
 
 ## Open questions
 

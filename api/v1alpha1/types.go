@@ -34,15 +34,37 @@ const (
 	LifecycleEphemeral  LifecycleMode = "ephemeral"
 )
 
+// CellRole defines whether a cell dials out to an untrusted overlay ("dialer", default)
+// or listens on a trusted overlay with peer identity verification ("overlay-listener").
+type CellRole string
+
+const (
+	CellRoleDialer          CellRole = "dialer"
+	CellRoleOverlayListener CellRole = "overlay-listener"
+)
+
+// UIMode defines the declarative capability ceiling for the opt-in Admin UI.
+type UIMode string
+
+const (
+	UIModeOff      UIMode = "off"
+	UIModeToggle   UIMode = "toggle"
+	UIModeRoutes   UIMode = "routes"
+	UIModeNetworks UIMode = "networks"
+	UIModeAdmin    UIMode = "admin"
+)
+
 // InboundAuthMode defines how consumer-to-cell requests are authenticated.
 type InboundAuthMode string
 
 const (
-	InboundAuthNone          InboundAuthMode = "none"
-	InboundAuthToken         InboundAuthMode = "token"
-	InboundAuthTrustedHeader InboundAuthMode = "trustedHeader"
-	InboundAuthJWT           InboundAuthMode = "jwt"
-	InboundAuthMTLS          InboundAuthMode = "mtls"
+	InboundAuthNone            InboundAuthMode = "none"
+	InboundAuthToken           InboundAuthMode = "token"
+	InboundAuthTrustedHeader   InboundAuthMode = "trustedHeader"
+	InboundAuthJWT             InboundAuthMode = "jwt"
+	InboundAuthMTLS            InboundAuthMode = "mtls"
+	InboundAuthOIDC            InboundAuthMode = "oidc"
+	InboundAuthOverlayIdentity InboundAuthMode = "overlayIdentity"
 )
 
 // UpstreamAuthMode defines how cell-to-upstream requests are authenticated.
@@ -75,9 +97,11 @@ type Cell struct {
 // CellSpec defines the desired state of a Cell.
 type CellSpec struct {
 	Enabled   *bool           `json:"enabled,omitempty"`
+	Role      CellRole        `json:"role,omitempty"`
 	Listen    *ListenDefaults `json:"listen,omitempty"`
 	Metrics   *EndpointConfig `json:"metrics,omitempty"`
 	Health    *EndpointConfig `json:"health,omitempty"`
+	UI        *UISpec         `json:"ui,omitempty"`
 	Telemetry *TelemetrySpec  `json:"telemetry,omitempty"`
 	Overlay   OverlaySpec     `json:"overlay"`
 	Lifecycle LifecycleSpec   `json:"lifecycle,omitempty"`
@@ -85,6 +109,32 @@ type CellSpec struct {
 	Sources   *SourcePolicy   `json:"sources,omitempty"`
 	Exposure  *ExposureSpec   `json:"exposure,omitempty"`
 	Routes    []RouteSpec     `json:"routes"`
+}
+
+// EffectiveRole returns the cell role, defaulting to dialer when unset.
+func (s *CellSpec) EffectiveRole() CellRole {
+	if s.Role == "" {
+		return CellRoleDialer
+	}
+	return s.Role
+}
+
+// UISpec configures the opt-in embedded Admin UI with a declarative mode ceiling.
+type UISpec struct {
+	Mode    UIMode             `json:"mode"`
+	Address string             `json:"address,omitempty"`
+	Port    int                `json:"port"`
+	Sources *SourcePolicy      `json:"sources,omitempty"`
+	Auth    *InboundAuthSpec   `json:"auth,omitempty"`
+	TLS     *ListenerTLSConfig `json:"tls,omitempty"`
+}
+
+// EffectiveAddress resolves the UI bind address, falling back to the cell default.
+func (u *UISpec) EffectiveAddress(cellDefault string) string {
+	if u != nil && u.Address != "" {
+		return u.Address
+	}
+	return cellDefault
 }
 
 // IsEnabled returns whether the cell is enabled (defaults to true).
@@ -260,6 +310,7 @@ type RouteListenSpec struct {
 	Protocol Protocol           `json:"protocol"`
 	TLS      *ListenerTLSConfig `json:"tls,omitempty"`
 	SNI      []string           `json:"sni,omitempty"`
+	Hosts    []string           `json:"hosts,omitempty"`
 	HTTP3    bool               `json:"http3,omitempty"`
 }
 
@@ -271,10 +322,21 @@ func (l *RouteListenSpec) HasTLS() bool {
 	return l.Protocol == ProtocolGRPC && l.TLS != nil
 }
 
-// ListenerTLSConfig specifies single-value certificate and key secret references.
+// ListenerTLSConfig specifies single-value certificate and key secret references or ACME
+// automation.
 type ListenerTLSConfig struct {
-	CertRef SecretRef `json:"certRef"`
-	KeyRef  SecretRef `json:"keyRef"`
+	CertRef SecretRef   `json:"certRef,omitempty"`
+	KeyRef  SecretRef   `json:"keyRef,omitempty"`
+	ACME    *ACMEConfig `json:"acme,omitempty"`
+}
+
+// ACMEConfig configures automated TLS certificate provisioning via ACME (e.g. Let's Encrypt).
+type ACMEConfig struct {
+	Enabled      bool     `json:"enabled"`
+	Email        string   `json:"email,omitempty"`
+	DirectoryURL string   `json:"directoryURL,omitempty"`
+	Hosts        []string `json:"hosts"`
+	CacheDir     string   `json:"cacheDir,omitempty"`
 }
 
 // UpstreamSpec identifies the single overlay destination for a route.
@@ -300,12 +362,36 @@ type RouteAuthSpec struct {
 
 // InboundAuthSpec configures how consumers authenticate to the cell.
 type InboundAuthSpec struct {
-	Mode                 InboundAuthMode          `json:"mode"`
-	AllowUnauthenticated bool                     `json:"allowUnauthenticated,omitempty"`
-	Token                *TokenAuthConfig         `json:"token,omitempty"`
-	TrustedHeader        *TrustedHeaderAuthConfig `json:"trustedHeader,omitempty"`
-	JWT                  *JWTAuthConfig           `json:"jwt,omitempty"`
-	MTLS                 *MTLSAuthConfig          `json:"mtls,omitempty"`
+	Mode                 InboundAuthMode            `json:"mode"`
+	AllowUnauthenticated bool                       `json:"allowUnauthenticated,omitempty"`
+	Token                *TokenAuthConfig           `json:"token,omitempty"`
+	TrustedHeader        *TrustedHeaderAuthConfig   `json:"trustedHeader,omitempty"`
+	JWT                  *JWTAuthConfig             `json:"jwt,omitempty"`
+	MTLS                 *MTLSAuthConfig            `json:"mtls,omitempty"`
+	OIDC                 *OIDCAuthConfig            `json:"oidc,omitempty"`
+	OverlayIdentity      *OverlayIdentityAuthConfig `json:"overlayIdentity,omitempty"`
+}
+
+// OIDCAuthConfig authenticates browser callers via OIDC Authorization Code + PKCE flow.
+type OIDCAuthConfig struct {
+	Issuer          string    `json:"issuer"`
+	ClientID        string    `json:"clientID"`
+	ClientSecretRef SecretRef `json:"clientSecretRef"`
+	RedirectURL     string    `json:"redirectURL"`
+	Scopes          []string  `json:"scopes,omitempty"`
+	CookieSecretRef SecretRef `json:"cookieSecretRef"`
+	SessionTTL      Duration  `json:"sessionTTL,omitempty"`
+	AllowedEmails   []string  `json:"allowedEmails,omitempty"`
+	AllowedDomains  []string  `json:"allowedDomains,omitempty"`
+	AllowedGroups   []string  `json:"allowedGroups,omitempty"`
+}
+
+// OverlayIdentityAuthConfig authenticates callers on an overlay-listener cell by verified peer
+// identity.
+type OverlayIdentityAuthConfig struct {
+	AllowedUsers []string `json:"allowedUsers,omitempty"`
+	AllowedNodes []string `json:"allowedNodes,omitempty"`
+	AllowedTags  []string `json:"allowedTags,omitempty"`
 }
 
 // TokenAuthConfig authenticates consumers using named shared secrets in a header.

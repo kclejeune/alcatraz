@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Alcatraz Cell UI</title>
+  <style>
+    :root { --bg:#fafafa; --card:#fff; --fg:#171717; --muted:#666; --border:#e5e5e5; --brand:#1a659e; --ok:#15803d; --err:#b91c1c; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#0d0d0d; --card:#151515; --fg:#f5f5f5; --muted:#a3a3a3; --border:#262626; --brand:#6ec1e4; --ok:#4ade80; --err:#f87171; }
+    }
+    * { box-sizing: border-box; }
+    body { margin:0; font:14px/1.5 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--fg); }
+    header { border-bottom:1px solid var(--border); background:var(--card); padding:14px 24px; display:flex; justify-content:space-between; align-items:center; }
+    main { max-width:1040px; margin:24px auto; padding:0 20px; display:grid; gap:20px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; }
+    .label { font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); font-family:ui-monospace,monospace; }
+    .val { font-size:18px; font-weight:600; margin-top:4px; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-weight:500; }
+    code { font-family:ui-monospace,monospace; font-size:12px; }
+    button { background:var(--brand); color:#fff; border:0; border-radius:6px; padding:5px 10px; cursor:pointer; font-size:12px; }
+    button:disabled { opacity:.4; cursor:not-allowed; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; border:1px solid var(--border); }
+    .ok { color:var(--ok); }
+    .err { color:var(--err); }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>Alcatraz</strong> <span id="cell-name" class="pill">loading</span></div>
+    <div>UI ceiling: <code id="ui-mode">-</code></div>
+  </header>
+  <main>
+    <section class="grid">
+      <div class="card"><div class="label">Driver</div><div id="driver-name" class="val">-</div></div>
+      <div class="card"><div class="label">Status</div><div id="driver-up" class="val">-</div></div>
+      <div class="card"><div class="label">Peers</div><div id="driver-peers" class="val">-</div></div>
+      <div class="card"><div class="label">Role</div><div id="cell-role" class="val">-</div></div>
+    </section>
+    <section class="card">
+      <div class="label" style="margin-bottom:10px">Routes</div>
+      <table>
+        <thead><tr><th>Name</th><th>Listen</th><th>Upstream</th><th>Source</th><th>State</th><th>Action</th></tr></thead>
+        <tbody id="routes-body"></tbody>
+      </table>
+    </section>
+    <section class="card">
+      <div class="label" style="margin-bottom:10px">Recent Audit Events</div>
+      <table>
+        <thead><tr><th>Time</th><th>Route</th><th>Source</th><th>Identity</th><th>Result</th></tr></thead>
+        <tbody id="audit-body"></tbody>
+      </table>
+    </section>
+  </main>
+  <script>
+    async function refresh() {
+      const [st, rt, au] = await Promise.all([
+        fetch('/api/status').then(r => r.json()),
+        fetch('/api/routes').then(r => r.json()),
+        fetch('/api/audit').then(r => r.json())
+      ]);
+      document.getElementById('cell-name').textContent = st.cell;
+      document.getElementById('ui-mode').textContent = st.uiMode;
+      document.getElementById('driver-name').textContent = st.driver;
+      document.getElementById('driver-up').textContent = st.up ? 'Up' : 'Down';
+      document.getElementById('driver-up').className = 'val ' + (st.up ? 'ok' : 'err');
+      document.getElementById('driver-peers').textContent = String(st.peers);
+      document.getElementById('cell-role').textContent = st.role;
+
+      const makeCell = (text, mono) => {
+        const td = document.createElement('td');
+        if (mono) {
+          const code = document.createElement('code');
+          code.textContent = text;
+          td.appendChild(code);
+        } else {
+          td.textContent = text;
+        }
+        return td;
+      };
+
+      const canToggle = ['toggle','routes','networks','admin'].includes(st.uiMode);
+      const rb = document.getElementById('routes-body');
+      rb.replaceChildren();
+      for (const r of rt.routes || []) {
+        const tr = document.createElement('tr');
+        tr.append(
+          makeCell(r.name || '', true),
+          makeCell(`${r.protocol || ''}:${r.port || ''}`, true),
+          makeCell(r.upstream || '', true),
+          makeCell(r.source || '', false),
+          makeCell(r.enabled ? 'enabled' : 'disabled', false),
+        );
+        const actionTd = document.createElement('td');
+        const btn = document.createElement('button');
+        btn.textContent = r.enabled ? 'Disable' : 'Enable';
+        btn.disabled = !canToggle;
+        btn.onclick = async () => {
+          await fetch('/api/routes/' + encodeURIComponent(r.name) + '/toggle', { method: 'POST', headers: { 'X-Alcatraz-UI': '1' } });
+          refresh();
+        };
+        actionTd.appendChild(btn);
+        tr.appendChild(actionTd);
+        rb.appendChild(tr);
+      }
+
+      const ab = document.getElementById('audit-body');
+      ab.replaceChildren();
+      for (const ev of (au.events || []).slice().reverse()) {
+        const tr = document.createElement('tr');
+        tr.append(
+          makeCell(ev.timestamp || '', true),
+          makeCell(ev.route || '', true),
+          makeCell(ev.source || '', true),
+          makeCell(ev.identity || '-', false),
+          makeCell(String(ev.closeReason || ev.status || ''), false),
+        );
+        ab.appendChild(tr);
+      }
+    }
+    refresh();
+    setInterval(refresh, 5000);
+  </script>
+</body>
+</html>

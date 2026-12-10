@@ -50,8 +50,24 @@ type Status struct {
 
 // Credentials carries the resolved primary credential and lifecycle hint for an overlay driver.
 type Credentials struct {
-	Raw       []byte
-	Ephemeral bool
+	Raw          []byte
+	Ephemeral    bool
+	AllowInbound bool // only true for spec.role == "overlay-listener" cells
+}
+
+// PeerIdentity holds verified overlay peer metadata returned by OverlayListener.WhoIs.
+type PeerIdentity struct {
+	User     string
+	NodeName string
+	Tags     []string
+	Addr     netip.Addr
+}
+
+// OverlayListener is an optional interface implemented by drivers that support
+// spec.role == "overlay-listener" cells joining a trusted overlay to accept connections.
+type OverlayListener interface {
+	Listen(network, addr string) (net.Listener, error)
+	WhoIs(ctx context.Context, remoteAddr string) (*PeerIdentity, error)
 }
 
 // ErrStateNotFound is returned by StateStore.Get when a key does not exist.
