@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -8,26 +9,25 @@ import (
 	"path/filepath"
 	"strings"
 
-	"golang.org/x/crypto/acme"
-	"golang.org/x/crypto/acme/autocert"
+	"github.com/caddyserver/certmagic"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 )
 
-// NewACMETLSConfig creates a TLS config backed by ACME (TLS-ALPN-01) with strict host allowlisting
-// and on-disk certificate caching.
+// NewACMETLSConfig creates a TLS config backed by Caddy's certmagic (TLS-ALPN-01) with strict
+// host allowlisting and on-disk certificate caching.
 func NewACMETLSConfig(cfg *v1alpha1.ACMEConfig, defaultCacheDir string) (*tls.Config, error) {
 	if cfg == nil || !cfg.Enabled {
 		return nil, errors.New("acme config is not enabled")
 	}
-	hosts := make([]string, 0, len(cfg.Hosts))
+	allowed := make(map[string]struct{}, len(cfg.Hosts))
 	for _, h := range cfg.Hosts {
 		h = strings.ToLower(strings.TrimSpace(h))
 		if h != "" {
-			hosts = append(hosts, h)
+			allowed[h] = struct{}{}
 		}
 	}
-	if len(hosts) == 0 {
+	if len(allowed) == 0 {
 		return nil, errors.New("acme.hosts must be non-empty")
 	}
 
@@ -42,17 +42,40 @@ func NewACMETLSConfig(cfg *v1alpha1.ACMEConfig, defaultCacheDir string) (*tls.Co
 		return nil, fmt.Errorf("create acme cache dir: %w", err)
 	}
 
-	mgr := &autocert.Manager{
-		Prompt:     autocert.AcceptTOS,
-		Email:      strings.TrimSpace(cfg.Email),
-		HostPolicy: autocert.HostWhitelist(hosts...),
-		Cache:      autocert.DirCache(cacheDir),
-	}
-	if dir := strings.TrimSpace(cfg.DirectoryURL); dir != "" {
-		mgr.Client = &acme.Client{DirectoryURL: dir}
+	storage := &certmagic.FileStorage{Path: cacheDir}
+	template := certmagic.Config{
+		Storage: storage,
+		OnDemand: &certmagic.OnDemandConfig{
+			DecisionFunc: func(_ context.Context, name string) error {
+				if _, ok := allowed[strings.ToLower(strings.TrimSpace(name))]; !ok {
+					return fmt.Errorf("host %q not in acme.hosts allowlist", name)
+				}
+				return nil
+			},
+		},
 	}
 
-	tlsCfg := mgr.TLSConfig()
+	var magic *certmagic.Config
+	cache := certmagic.NewCache(certmagic.CacheOptions{
+		GetConfigForCert: func(_ certmagic.Certificate) (*certmagic.Config, error) {
+			return magic, nil
+		},
+	})
+	magic = certmagic.New(cache, template)
+
+	ca := strings.TrimSpace(cfg.DirectoryURL)
+	if ca == "" {
+		ca = certmagic.LetsEncryptProductionCA
+	}
+	issuer := certmagic.NewACMEIssuer(magic, certmagic.ACMEIssuer{
+		CA:                   ca,
+		Email:                strings.TrimSpace(cfg.Email),
+		Agreed:               true,
+		DisableHTTPChallenge: true,
+	})
+	magic.Issuers = []certmagic.Issuer{issuer}
+
+	tlsCfg := magic.TLSConfig()
 	tlsCfg.MinVersion = tls.VersionTLS12
 	return tlsCfg, nil
 }

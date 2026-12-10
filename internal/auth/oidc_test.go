@@ -46,18 +46,21 @@ func TestOIDCAuthenticator_EndToEnd(t *testing.T) {
 	var lastNonce string
 	var idp *httptest.Server
 	idp = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(oidcDiscovery{
-				Issuer:                idp.URL,
-				AuthorizationEndpoint: idp.URL + "/authorize",
-				TokenEndpoint:         idp.URL + "/token",
-				JWKSURI:               idp.URL + "/jwks",
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 idp.URL,
+				"authorization_endpoint": idp.URL + "/authorize",
+				"token_endpoint":         idp.URL + "/token",
+				"jwks_uri":               idp.URL + "/jwks",
 			})
 		case "/jwks":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"keys": []map[string]string{{
 					"kty": "RSA",
+					"alg": "RS256",
+					"use": "sig",
 					"kid": "k1",
 					"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
 					"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
@@ -73,7 +76,11 @@ func TestOIDCAuthenticator_EndToEnd(t *testing.T) {
 				"nonce":          lastNonce,
 				"exp":            time.Now().Add(time.Hour).Unix(),
 			})
-			_ = json.NewEncoder(w).Encode(map[string]string{"id_token": tok})
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"access_token": "test-access-token",
+				"token_type":   "Bearer",
+				"id_token":     tok,
+			})
 		default:
 			http.NotFound(w, r)
 		}

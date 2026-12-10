@@ -18,6 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 	"github.com/kclejeune/alcatraz/internal/secrets"
 )
@@ -32,13 +35,6 @@ var (
 	aadOIDCState   = []byte("alcatraz-oidc-state-v1")
 	aadOIDCSession = []byte("alcatraz-oidc-session-v1")
 )
-
-type oidcDiscovery struct {
-	Issuer                string `json:"issuer"`
-	AuthorizationEndpoint string `json:"authorization_endpoint"`
-	TokenEndpoint         string `json:"token_endpoint"`
-	JWKSURI               string `json:"jwks_uri"`
-}
 
 type oidcStatePayload struct {
 	State        string    `json:"state"`
@@ -57,7 +53,7 @@ type oidcSessionPayload struct {
 }
 
 // OIDCAuthenticator enforces OIDC Authorization Code + PKCE browser login with an encrypted
-// session cookie and claim allowlists.
+// session cookie and claim allowlists, backed by coreos/go-oidc and golang.org/x/oauth2.
 type OIDCAuthenticator struct {
 	cfg          *v1alpha1.OIDCAuthConfig
 	callbackPath string
@@ -66,9 +62,9 @@ type OIDCAuthenticator struct {
 	httpClient   *http.Client
 	sessionTTL   time.Duration
 
-	mu       sync.Mutex
-	disc     *oidcDiscovery
-	verifier *jwtAuth
+	mu        sync.Mutex
+	oauth2Cfg *oauth2.Config
+	verifier  *oidc.IDTokenVerifier
 }
 
 // NewOIDCAuthenticator constructs an OIDCAuthenticator from config and resolved secrets.
@@ -139,57 +135,46 @@ func (o *OIDCAuthenticator) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-func (o *OIDCAuthenticator) discover(ctx context.Context) (*oidcDiscovery, *jwtAuth, error) {
+func (o *OIDCAuthenticator) discover(
+	ctx context.Context,
+) (*oauth2.Config, *oidc.IDTokenVerifier, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.disc != nil && o.verifier != nil {
-		return o.disc, o.verifier, nil
+	if o.oauth2Cfg != nil && o.verifier != nil {
+		return o.oauth2Cfg, o.verifier, nil
 	}
-	wellKnown := strings.TrimRight(o.cfg.Issuer, "/") + "/.well-known/openid-configuration"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wellKnown, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	resp, err := o.httpClient.Do(req)
+
+	clientCtx := oidc.ClientContext(ctx, o.httpClient)
+	provider, err := oidc.NewProvider(clientCtx, strings.TrimRight(o.cfg.Issuer, "/"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("oidc discovery: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("oidc discovery status %d", resp.StatusCode)
-	}
-	var disc oidcDiscovery
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&disc); err != nil {
-		return nil, nil, fmt.Errorf("decode oidc discovery: %w", err)
-	}
-	if strings.TrimRight(disc.Issuer, "/") != strings.TrimRight(o.cfg.Issuer, "/") {
-		return nil, nil, fmt.Errorf(
-			"oidc discovery issuer %q does not match %q",
-			disc.Issuer,
-			o.cfg.Issuer,
-		)
-	}
-	for _, ep := range []string{disc.AuthorizationEndpoint, disc.TokenEndpoint, disc.JWKSURI} {
-		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(ep)), "https://") {
-			return nil, nil, fmt.Errorf("oidc discovery endpoint %q must use https://", ep)
+	ep := provider.Endpoint()
+	for _, raw := range []string{ep.AuthURL, ep.TokenURL} {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "https://") {
+			return nil, nil, fmt.Errorf("oidc discovery endpoint %q must use https://", raw)
 		}
 	}
-	verifier, err := newJWTAuth(&v1alpha1.JWTAuthConfig{
-		Issuer:    o.cfg.Issuer,
-		Audiences: []string{o.cfg.ClientID},
-		JWKS:      v1alpha1.JWKSConfig{URL: disc.JWKSURI},
-	}, nil)
-	if err != nil {
-		return nil, nil, fmt.Errorf("init oidc jwks verifier: %w", err)
+
+	scopes := o.cfg.Scopes
+	if len(scopes) == 0 {
+		scopes = []string{oidc.ScopeOpenID, "profile", "email"}
 	}
-	verifier.httpCli = o.httpClient
-	o.disc = &disc
-	o.verifier = verifier
-	return o.disc, o.verifier, nil
+	o.oauth2Cfg = &oauth2.Config{
+		ClientID:     o.cfg.ClientID,
+		ClientSecret: o.clientSecret,
+		Endpoint:     ep,
+		RedirectURL:  o.cfg.RedirectURL,
+		Scopes:       scopes,
+	}
+	o.verifier = provider.Verifier(&oidc.Config{
+		ClientID: o.cfg.ClientID,
+	})
+	return o.oauth2Cfg, o.verifier, nil
 }
 
 func (o *OIDCAuthenticator) startLogin(w http.ResponseWriter, r *http.Request) {
-	disc, _, err := o.discover(r.Context())
+	oauth2Cfg, _, err := o.discover(r.Context())
 	if err != nil {
 		http.Error(w, "oidc discovery unavailable", http.StatusBadGateway)
 		return
@@ -204,13 +189,7 @@ func (o *OIDCAuthenticator) startLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	verifier, err := randomToken(32)
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	verifier := oauth2.GenerateVerifier()
 
 	returnTo := sanitizeReturnTo(r.URL.RequestURI())
 	sealed, err := o.seal(oidcStatePayload{
@@ -235,31 +214,16 @@ func (o *OIDCAuthenticator) startLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   600,
 	})
 
-	scopes := o.cfg.Scopes
-	if len(scopes) == 0 {
-		scopes = []string{"openid", "profile", "email"}
-	}
-	u, err := url.Parse(disc.AuthorizationEndpoint)
-	if err != nil {
-		http.Error(w, "invalid authorization endpoint", http.StatusBadGateway)
-		return
-	}
-	q := u.Query()
-	q.Set("response_type", "code")
-	q.Set("client_id", o.cfg.ClientID)
-	q.Set("redirect_uri", o.cfg.RedirectURL)
-	q.Set("scope", strings.Join(scopes, " "))
-	q.Set("state", state)
-	q.Set("nonce", nonce)
-	q.Set("code_challenge", challenge)
-	q.Set("code_challenge_method", "S256")
-	u.RawQuery = q.Encode()
-
-	http.Redirect(w, r, u.String(), http.StatusFound)
+	authURL := oauth2Cfg.AuthCodeURL(
+		state,
+		oidc.Nonce(nonce),
+		oauth2.S256ChallengeOption(verifier),
+	)
+	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
-	disc, verifier, err := o.discover(r.Context())
+	oauth2Cfg, verifier, err := o.discover(r.Context())
 	if err != nil {
 		http.Error(w, "oidc discovery unavailable", http.StatusBadGateway)
 		return
@@ -290,60 +254,41 @@ func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code},
-		"redirect_uri":  {o.cfg.RedirectURL},
-		"client_id":     {o.cfg.ClientID},
-		"client_secret": {o.clientSecret},
-		"code_verifier": {st.CodeVerifier},
-	}
-	tokenReq, err := http.NewRequestWithContext(
-		r.Context(),
-		http.MethodPost,
-		disc.TokenEndpoint,
-		strings.NewReader(form.Encode()),
-	)
+	oauthCtx := context.WithValue(r.Context(), oauth2.HTTPClient, o.httpClient)
+	token, err := oauth2Cfg.Exchange(oauthCtx, code, oauth2.VerifierOption(st.CodeVerifier))
 	if err != nil {
-		http.Error(w, "token request error", http.StatusInternalServerError)
+		http.Error(w, "token exchange failed", http.StatusUnauthorized)
 		return
 	}
-	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	tokenResp, err := o.httpClient.Do(tokenReq)
-	if err != nil {
-		http.Error(w, "token exchange failed", http.StatusBadGateway)
-		return
-	}
-	defer func() { _ = tokenResp.Body.Close() }()
-	if tokenResp.StatusCode != http.StatusOK {
-		http.Error(w, "token exchange rejected", http.StatusUnauthorized)
-		return
-	}
-	var tok struct {
-		IDToken string `json:"id_token"`
-	}
-	if err := json.NewDecoder(io.LimitReader(tokenResp.Body, 1<<20)).
-		Decode(&tok); err != nil ||
-		tok.IDToken == "" {
+	rawIDToken, ok := token.Extra("id_token").(string)
+	if !ok || rawIDToken == "" {
 		http.Error(w, "missing id_token", http.StatusUnauthorized)
 		return
 	}
 
-	authReq := r.Clone(r.Context())
-	authReq.Header = make(http.Header)
-	authReq.Header.Set("Authorization", "Bearer "+tok.IDToken)
-	sub, _, err := verifier.Authenticate(authReq)
-	if err != nil || sub == "" {
+	idToken, err := verifier.Verify(oidc.ClientContext(r.Context(), o.httpClient), rawIDToken)
+	if err != nil || idToken.Subject == "" {
 		http.Error(w, "invalid id_token", http.StatusUnauthorized)
 		return
 	}
-	claims := extractOIDCClaims(tok.IDToken)
-	if st.Nonce == "" || subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(st.Nonce)) != 1 {
+	if st.Nonce == "" ||
+		subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(st.Nonce)) != 1 {
 		http.Error(w, "invalid id_token nonce", http.StatusUnauthorized)
 		return
 	}
+
+	var claims struct {
+		Email         string   `json:"email"`
+		EmailVerified bool     `json:"email_verified"`
+		Groups        []string `json:"groups"`
+	}
+	if err := idToken.Claims(&claims); err != nil {
+		http.Error(w, "invalid id_token claims", http.StatusUnauthorized)
+		return
+	}
+
 	sess := oidcSessionPayload{
-		Subject:       sub,
+		Subject:       idToken.Subject,
 		Email:         claims.Email,
 		EmailVerified: claims.EmailVerified,
 		Groups:        claims.Groups,
@@ -473,27 +418,6 @@ func randomToken(n int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-type oidcTokenClaims struct {
-	Email         string   `json:"email"`
-	EmailVerified bool     `json:"email_verified"`
-	Nonce         string   `json:"nonce"`
-	Groups        []string `json:"groups"`
-}
-
-func extractOIDCClaims(idToken string) oidcTokenClaims {
-	parts := strings.Split(idToken, ".")
-	if len(parts) != 3 {
-		return oidcTokenClaims{}
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return oidcTokenClaims{}
-	}
-	var claims oidcTokenClaims
-	_ = json.Unmarshal(payload, &claims)
-	return claims
 }
 
 func stripOIDCCookies(r *http.Request) {
