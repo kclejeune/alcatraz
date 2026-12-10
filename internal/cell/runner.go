@@ -273,6 +273,13 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		logger:       logger,
 	}
 
+	// Run initial route reconciliation BEFORE starting the Admin UI HTTP server so no UI
+	// mutation can race initial startup reconciliation.
+	if err := rm.Reconcile(runCtx); err != nil {
+		return abortStartup(err)
+	}
+	listeners = append(listeners, rm.StopAll)
+
 	if uiStore != nil {
 		uiStore.SetOnApply(func(cand ui.State) error {
 			return rm.ReconcileState(runCtx, cand)
@@ -291,11 +298,6 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 			}
 		}()
 	}
-
-	if err := rm.Reconcile(runCtx); err != nil {
-		return abortStartup(err)
-	}
-	listeners = append(listeners, rm.StopAll)
 
 	<-runCtx.Done()
 	for _, stop := range listeners {

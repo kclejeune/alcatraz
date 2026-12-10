@@ -75,8 +75,12 @@ func main() {
 				plan.Service,
 				plan.Deployment,
 			}
-			for i, doc := range docs {
-				if i > 0 {
+			printed := 0
+			for _, doc := range docs {
+				if doc == nil {
+					continue
+				}
+				if printed > 0 {
 					fmt.Println("---")
 				}
 				out, err := yaml.Marshal(doc)
@@ -84,6 +88,7 @@ func main() {
 					return err
 				}
 				_, _ = os.Stdout.Write(out)
+				printed++
 			}
 			return nil
 		},

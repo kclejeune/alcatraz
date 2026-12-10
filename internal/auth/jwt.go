@@ -306,6 +306,14 @@ func (a *jwtAuth) loadJWKSBytes(raw []byte) error {
 		}
 		fallback = append(fallback, entry)
 	}
+	if len(set.Keys) == 0 && a.jwksURL != "" {
+		a.mu.Lock()
+		a.keys = make(map[string]jwkEntry)
+		a.fallback = nil
+		a.fetchedAt = time.Now()
+		a.mu.Unlock()
+		return nil
+	}
 	if len(fallback) == 0 {
 		return errors.New("JWKS contains no supported public keys")
 	}

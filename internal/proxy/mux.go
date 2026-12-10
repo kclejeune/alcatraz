@@ -85,7 +85,8 @@ func IsSafePathForRouting(r *http.Request) bool {
 	escaped := strings.ToLower(r.URL.EscapedPath())
 	if strings.Contains(escaped, "%2f") ||
 		strings.Contains(escaped, "%5c") ||
-		strings.Contains(r.URL.Path, "\\") {
+		strings.Contains(r.URL.Path, "\\") ||
+		strings.Contains(r.URL.Path, "//") {
 		return false
 	}
 	for _, seg := range strings.Split(r.URL.Path, "/") {

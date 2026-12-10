@@ -183,7 +183,9 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 	}
 
 	saName := "alcatraz-" + cell.Metadata.Name
-	cellYAML, err := yaml.Marshal(cell)
+	runtimeCell := *cell
+	runtimeCell.Status = v1alpha1.CellStatus{}
+	cellYAML, err := yaml.Marshal(&runtimeCell)
 	if err != nil {
 		return nil, fmt.Errorf("marshal cell config: %w", err)
 	}
@@ -263,33 +265,36 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 		},
 	}
 
-	svcType := "ClusterIP"
-	etp := ""
-	var svcAnnotations map[string]string
-	if cell.Spec.Exposure != nil {
-		if cell.Spec.Exposure.ServiceType != "" {
-			svcType = cell.Spec.Exposure.ServiceType
+	var service map[string]any
+	if len(servicePorts) > 0 {
+		svcType := "ClusterIP"
+		etp := ""
+		var svcAnnotations map[string]string
+		if cell.Spec.Exposure != nil {
+			if cell.Spec.Exposure.ServiceType != "" {
+				svcType = cell.Spec.Exposure.ServiceType
+			}
+			etp = cell.Spec.Exposure.ExternalTrafficPolicy
+			svcAnnotations = cell.Spec.Exposure.Annotations
 		}
-		etp = cell.Spec.Exposure.ExternalTrafficPolicy
-		svcAnnotations = cell.Spec.Exposure.Annotations
-	}
-	svcSpec := map[string]any{
-		"type":     svcType,
-		"selector": labels,
-		"ports":    servicePorts,
-	}
-	if etp != "" && (svcType == "LoadBalancer" || svcType == "NodePort") {
-		svcSpec["externalTrafficPolicy"] = etp
-	}
-	svcMeta := map[string]any{"name": saName, "namespace": ns, "labels": labels}
-	if len(svcAnnotations) > 0 {
-		svcMeta["annotations"] = svcAnnotations
-	}
-	service := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Service",
-		"metadata":   svcMeta,
-		"spec":       svcSpec,
+		svcSpec := map[string]any{
+			"type":     svcType,
+			"selector": labels,
+			"ports":    servicePorts,
+		}
+		if etp != "" && (svcType == "LoadBalancer" || svcType == "NodePort") {
+			svcSpec["externalTrafficPolicy"] = etp
+		}
+		svcMeta := map[string]any{"name": saName, "namespace": ns, "labels": labels}
+		if len(svcAnnotations) > 0 {
+			svcMeta["annotations"] = svcAnnotations
+		}
+		service = map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Service",
+			"metadata":   svcMeta,
+			"spec":       svcSpec,
+		}
 	}
 
 	netpol := map[string]any{
@@ -370,8 +375,7 @@ func BuildDeregisterJob(cell *v1alpha1.Cell, cfg RenderConfig) map[string]any {
 	jobLabels := map[string]string{
 		"app.kubernetes.io/name":       "alcatraz-cell",
 		"app.kubernetes.io/instance":   cell.Metadata.Name,
-		"app.kubernetes.io/managed-by": "alcatraz-warden",
-		"alcatraz.kclj.io/cell":        cell.Metadata.Name,
+		"app.kubernetes.io/managed-by": "warden",
 	}
 	return map[string]any{
 		"apiVersion": "batch/v1",

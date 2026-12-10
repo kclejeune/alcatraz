@@ -265,6 +265,7 @@ func validateEndpoint(path string, ep *EndpointConfig, usedPorts map[int]string)
 type sharedPortState struct {
 	protocol Protocol
 	address  string
+	http3    bool
 	owner    string
 	keys     map[string]string // lowercased host or SNI -> route path
 }
@@ -414,6 +415,7 @@ func validateRoute(
 				sp := sharedPorts[r.Listen.Port]
 				canShare := sp != nil && sp.protocol == r.Listen.Protocol &&
 					sp.address == r.Listen.Address &&
+					!sp.http3 && !r.Listen.HTTP3 &&
 					(r.Listen.Protocol == ProtocolHTTP ||
 						r.Listen.Protocol == ProtocolHTTPS ||
 						r.Listen.Protocol == ProtocolTLSPassthrough)
@@ -473,6 +475,7 @@ func validateRoute(
 				sharedPorts[r.Listen.Port] = &sharedPortState{
 					protocol: r.Listen.Protocol,
 					address:  r.Listen.Address,
+					http3:    r.Listen.HTTP3,
 					owner:    path,
 					keys:     keys,
 				}
