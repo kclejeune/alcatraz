@@ -19,9 +19,10 @@ import (
 
 // Collector holds Alcatraz Prometheus metrics on a dedicated registry.
 type Collector struct {
-	registry *prometheus.Registry
-	conns    *prometheus.CounterVec
-	bytes    *prometheus.CounterVec
+	registry  *prometheus.Registry
+	conns     *prometheus.CounterVec
+	bytes     *prometheus.CounterVec
+	reachable *prometheus.GaugeVec
 }
 
 // NewCollector creates a Collector and registers route and driver metrics.
@@ -37,7 +38,12 @@ func NewCollector(cellName string, drv driver.Driver) *Collector {
 		Help: "Total bytes transferred per route and direction (in/out).",
 	}, []string{"cell", "route", "direction"})
 
-	reg.MustRegister(conns, bytesCounter)
+	reachable := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "alcatraz_route_upstream_reachable",
+		Help: "1 if the route's latest upstream reachability probe succeeded, 0 otherwise.",
+	}, []string{"cell", "route"})
+
+	reg.MustRegister(conns, bytesCounter, reachable)
 	if drv != nil {
 		reg.MustRegister(&driverCollector{
 			cellName: cellName,
@@ -65,10 +71,23 @@ func NewCollector(cellName string, drv driver.Driver) *Collector {
 		})
 	}
 	return &Collector{
-		registry: reg,
-		conns:    conns,
-		bytes:    bytesCounter,
+		registry:  reg,
+		conns:     conns,
+		bytes:     bytesCounter,
+		reachable: reachable,
 	}
+}
+
+// SetUpstreamReachable updates the per-route upstream reachability gauge (1 = up, 0 = down).
+func (c *Collector) SetUpstreamReachable(cell, route string, up bool) {
+	if c == nil || c.reachable == nil {
+		return
+	}
+	v := 0.0
+	if up {
+		v = 1.0
+	}
+	c.reachable.WithLabelValues(cell, route).Set(v)
 }
 
 // RecordConnection increments connection and byte counters for a route.

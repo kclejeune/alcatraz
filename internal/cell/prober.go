@@ -1,0 +1,194 @@
+package cell
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/driver"
+	"github.com/kclejeune/alcatraz/internal/metrics"
+)
+
+const (
+	defaultProbeInterval = 30 * time.Second
+	defaultProbeTimeout  = 3 * time.Second
+)
+
+// ProbeResult captures the latest upstream reachability check for a route.
+type ProbeResult struct {
+	Reachable bool
+	Error     string
+	CheckedAt time.Time
+}
+
+// upstreamProber periodically dials routes with upstream.healthCheck.enabled: true through the
+// overlay dialer, updating Prometheus metrics and exposing status to the Admin UI.
+type upstreamProber struct {
+	cellName  string
+	dialer    *driver.Dialer
+	collector *metrics.Collector
+	logger    *slog.Logger
+
+	mu      sync.RWMutex
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	results map[string]ProbeResult
+}
+
+func newUpstreamProber(
+	cellName string,
+	dialer *driver.Dialer,
+	collector *metrics.Collector,
+	logger *slog.Logger,
+) *upstreamProber {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &upstreamProber{
+		cellName:  cellName,
+		dialer:    dialer,
+		collector: collector,
+		logger:    logger,
+		results:   make(map[string]ProbeResult),
+	}
+}
+
+// Update replaces the active probe loops to match routes.
+func (p *upstreamProber) Update(parentCtx context.Context, routes []v1alpha1.RouteSpec) {
+	p.Stop()
+	if p.dialer == nil {
+		return
+	}
+	var targets []v1alpha1.RouteSpec
+	for _, r := range routes {
+		if r.Upstream.HealthCheck != nil && r.Upstream.HealthCheck.Enabled {
+			targets = append(targets, r)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(parentCtx)
+	p.mu.Lock()
+	p.cancel = cancel
+	p.mu.Unlock()
+
+	for _, rt := range targets {
+		route := rt
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			p.runRouteLoop(ctx, route)
+		}()
+	}
+}
+
+// Stop cancels all active probe goroutines and waits for them to exit.
+func (p *upstreamProber) Stop() {
+	p.mu.Lock()
+	cancel := p.cancel
+	p.cancel = nil
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	p.wg.Wait()
+}
+
+// Status returns the latest probe result for routeName, if one has run.
+func (p *upstreamProber) Status(routeName string) (reachable bool, ok bool, errMsg string) {
+	p.mu.RLock()
+	res, exists := p.results[routeName]
+	p.mu.RUnlock()
+	if !exists {
+		return false, false, ""
+	}
+	return res.Reachable, true, res.Error
+}
+
+func (p *upstreamProber) runRouteLoop(ctx context.Context, r v1alpha1.RouteSpec) {
+	hc := r.Upstream.HealthCheck
+	interval := hc.Interval.Duration
+	if interval <= 0 {
+		interval = defaultProbeInterval
+	}
+	timeout := hc.Timeout.Duration
+	if timeout <= 0 {
+		timeout = defaultProbeTimeout
+	}
+
+	probeOnce := func() {
+		pCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := p.probeRoute(pCtx, r, hc.Path)
+		cancel()
+
+		res := ProbeResult{
+			Reachable: err == nil,
+			CheckedAt: time.Now().UTC(),
+		}
+		if err != nil {
+			res.Error = err.Error()
+		}
+		p.mu.Lock()
+		p.results[r.Name] = res
+		p.mu.Unlock()
+		p.collector.SetUpstreamReachable(p.cellName, r.Name, res.Reachable)
+	}
+
+	probeOnce()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			probeOnce()
+		}
+	}
+}
+
+func (p *upstreamProber) probeRoute(
+	ctx context.Context,
+	r v1alpha1.RouteSpec,
+	httpPath string,
+) error {
+	conn, err := p.dialer.DialTarget(ctx, "tcp", r.Upstream.Host, r.Upstream.Port)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	if httpPath == "" {
+		return nil
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	hostHeader := net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port))
+	reqLine := fmt.Sprintf(
+		"GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n",
+		httpPath,
+		hostHeader,
+	)
+	if _, err := conn.Write([]byte(reqLine)); err != nil {
+		return fmt.Errorf("write probe request: %w", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		return fmt.Errorf("read probe response: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("upstream probe status %d", resp.StatusCode)
+	}
+	return nil
+}

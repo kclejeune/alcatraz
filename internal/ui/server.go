@@ -15,6 +15,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
@@ -48,6 +49,7 @@ func ModeRank(mode v1alpha1.UIMode) int {
 
 // Server serves the opt-in embedded Admin UI and ceiling-gated JSON API.
 type Server struct {
+	cfgMu        sync.RWMutex
 	cfg          *v1alpha1.Cell
 	uiCfg        *v1alpha1.UISpec
 	drv          driver.Driver
@@ -55,8 +57,38 @@ type Server struct {
 	auditor      *audit.Logger
 	acl          *ACLEvaluator
 	onReload     func() error
+	probeStatus  func(routeName string) (reachable bool, ok bool, errMsg string)
 	certReloader *tlsutil.CertReloader
 	logger       *slog.Logger
+}
+
+// SetProbeStatus registers an optional callback returning upstream reachability probe results.
+func (s *Server) SetProbeStatus(
+	fn func(routeName string) (reachable bool, ok bool, errMsg string),
+) {
+	s.cfgMu.Lock()
+	s.probeStatus = fn
+	s.cfgMu.Unlock()
+}
+
+// UpdateConfig atomically swaps the declarative Cell config and ACL evaluator on SIGHUP reload.
+func (s *Server) UpdateConfig(newCfg *v1alpha1.Cell) {
+	if newCfg == nil {
+		return
+	}
+	var mode v1alpha1.UIMode
+	var acls []v1alpha1.UIACLRule
+	if newCfg.Spec.UI != nil {
+		mode = newCfg.Spec.UI.Mode
+		acls = newCfg.Spec.UI.ACLs
+	}
+	s.cfgMu.Lock()
+	s.cfg = newCfg
+	if newCfg.Spec.UI != nil {
+		s.uiCfg = newCfg.Spec.UI
+		s.acl = NewACLEvaluator(mode, acls)
+	}
+	s.cfgMu.Unlock()
 }
 
 // NewServer constructs an Admin UI server.
@@ -343,6 +375,8 @@ type routeSummary struct {
 	ACME            bool     `json:"acme,omitempty"`
 	ForwardIdentity bool     `json:"forwardIdentity,omitempty"`
 	RateLimit       string   `json:"rateLimit,omitempty"`
+	Reachable       *bool    `json:"reachable,omitempty"`
+	ProbeError      string   `json:"probeError,omitempty"`
 	CanToggle       bool     `json:"canToggle"`
 	CanDelete       bool     `json:"canDelete"`
 }
@@ -403,41 +437,53 @@ func summarizeRoute(
 
 func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
-	provider := s.cfg.Spec.Overlay.Driver
-	if !s.acl.CanViewProvider(p, provider) {
+	s.cfgMu.RLock()
+	cfg := s.cfg
+	acl := s.acl
+	probeFn := s.probeStatus
+	s.cfgMu.RUnlock()
+
+	provider := cfg.Spec.Overlay.Driver
+	if !acl.CanViewProvider(p, provider) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	snap := s.store.Snapshot()
-	out := make([]routeSummary, 0, len(s.cfg.Spec.Routes)+len(snap.DynamicRoutes))
-	for _, rt := range s.cfg.Spec.Routes {
-		if !s.acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionView) {
+	attachProbe := func(sum *routeSummary) {
+		if probeFn != nil {
+			if okUp, hasProbe, errMsg := probeFn(sum.Name); hasProbe {
+				sum.Reachable = &okUp
+				sum.ProbeError = errMsg
+			}
+		}
+	}
+	out := make([]routeSummary, 0, len(cfg.Spec.Routes)+len(snap.DynamicRoutes))
+	for _, rt := range cfg.Spec.Routes {
+		if !acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionView) {
 			continue
 		}
 		enabled := rt.IsEnabled()
 		if v, ok := snap.RouteToggles[rt.Name]; ok {
 			enabled = v
 		}
-		canToggle := s.acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionToggle)
-		out = append(
-			out,
-			summarizeRoute(rt, s.cfg.Spec.Sources, enabled, "declarative", canToggle, false),
-		)
+		canToggle := acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionToggle)
+		sum := summarizeRoute(rt, cfg.Spec.Sources, enabled, "declarative", canToggle, false)
+		attachProbe(&sum)
+		out = append(out, sum)
 	}
 	for _, rt := range snap.DynamicRoutes {
-		if !s.acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionView) {
+		if !acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionView) {
 			continue
 		}
 		enabled := rt.IsEnabled()
 		if v, ok := snap.RouteToggles[rt.Name]; ok {
 			enabled = v
 		}
-		canToggle := s.acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionToggle)
-		canDelete := s.acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionDelete)
-		out = append(
-			out,
-			summarizeRoute(rt, s.cfg.Spec.Sources, enabled, "ui", canToggle, canDelete),
-		)
+		canToggle := acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionToggle)
+		canDelete := acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionDelete)
+		sum := summarizeRoute(rt, cfg.Spec.Sources, enabled, "ui", canToggle, canDelete)
+		attachProbe(&sum)
+		out = append(out, sum)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"routes": out})
 }
@@ -518,6 +564,15 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 	if err := ValidateDynamicRoutePolicy(route); err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
+	}
+	if s.uiCfg != nil && len(s.uiCfg.AllowedUpstreams) > 0 {
+		if err := ValidateAllowedUpstream(
+			route.Upstream.Host,
+			s.uiCfg.AllowedUpstreams,
+		); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
 	}
 	p, _ := auth.PrincipalFromContext(r.Context())
 	provider := s.cfg.Spec.Overlay.Driver

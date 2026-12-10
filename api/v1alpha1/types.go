@@ -122,13 +122,14 @@ func (s *CellSpec) EffectiveRole() CellRole {
 
 // UISpec configures the opt-in embedded Admin UI with a declarative mode ceiling.
 type UISpec struct {
-	Mode    UIMode             `json:"mode"`
-	Address string             `json:"address,omitempty"`
-	Port    int                `json:"port"`
-	Sources *SourcePolicy      `json:"sources,omitempty"`
-	Auth    *InboundAuthSpec   `json:"auth,omitempty"`
-	TLS     *ListenerTLSConfig `json:"tls,omitempty"`
-	ACLs    []UIACLRule        `json:"acls,omitempty"`
+	Mode             UIMode             `json:"mode"`
+	Address          string             `json:"address,omitempty"`
+	Port             int                `json:"port"`
+	Sources          *SourcePolicy      `json:"sources,omitempty"`
+	Auth             *InboundAuthSpec   `json:"auth,omitempty"`
+	TLS              *ListenerTLSConfig `json:"tls,omitempty"`
+	ACLs             []UIACLRule        `json:"acls,omitempty"`
+	AllowedUpstreams []string           `json:"allowedUpstreams,omitempty"`
 }
 
 // UIAction is a permission granted by a UI ACL rule (always capped by spec.ui.mode).
@@ -374,10 +375,20 @@ type ACMEConfig struct {
 
 // UpstreamSpec identifies the single overlay destination for a route.
 type UpstreamSpec struct {
-	Host       string             `json:"host"`
-	Port       int                `json:"port"`
-	TLS        *UpstreamTLSConfig `json:"tls,omitempty"`
-	HostHeader string             `json:"hostHeader,omitempty"`
+	Host        string               `json:"host"`
+	Port        int                  `json:"port"`
+	TLS         *UpstreamTLSConfig   `json:"tls,omitempty"`
+	HostHeader  string               `json:"hostHeader,omitempty"`
+	HealthCheck *UpstreamHealthCheck `json:"healthCheck,omitempty"`
+}
+
+// UpstreamHealthCheck configures lightweight periodic reachability probing for an upstream over
+// the overlay netstack.
+type UpstreamHealthCheck struct {
+	Enabled  bool     `json:"enabled"`
+	Interval Duration `json:"interval,omitempty"` // default 30s
+	Timeout  Duration `json:"timeout,omitempty"`  // default 3s
+	Path     string   `json:"path,omitempty"`     // optional HTTP GET path; empty means TCP dial
 }
 
 // UpstreamTLSConfig configures TLS between the cell and the overlay upstream.

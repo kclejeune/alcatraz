@@ -78,11 +78,34 @@ type routeManager struct {
 	collector    *metrics.Collector
 	tp           *telemetry.Provider
 	uiStore      *ui.Store
+	prober       *upstreamProber
 	logger       *slog.Logger
 
 	mu      sync.Mutex
 	stopped bool
 	groups  map[routeGroupKey]*activeGroup
+}
+
+// ReloadConfig hot-reloads the declarative Cell configuration (routes and source policies) and
+// incrementally reconciles only changed listener groups. If reconciliation fails, the previous
+// configuration is preserved.
+func (rm *routeManager) ReloadConfig(parentCtx context.Context, newCfg *v1alpha1.Cell) error {
+	var snap ui.State
+	if rm.uiStore != nil {
+		snap = rm.uiStore.Snapshot()
+	}
+	rm.mu.Lock()
+	prevCfg := rm.cfg
+	rm.cfg = newCfg
+	rm.mu.Unlock()
+
+	if err := rm.ReconcileState(parentCtx, snap); err != nil {
+		rm.mu.Lock()
+		rm.cfg = prevCfg
+		rm.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 // Reconcile reconciles route listeners to match the current uiStore snapshot.
@@ -227,6 +250,17 @@ func (rm *routeManager) ReconcileState(parentCtx context.Context, snap ui.State)
 		rm.groups[k] = ag
 		started = append(started, k)
 	}
+	if rm.prober != nil {
+		var probeRoutes []v1alpha1.RouteSpec
+		for _, k := range order {
+			for _, e := range desired[k] {
+				if e.Enabled {
+					probeRoutes = append(probeRoutes, e.Route)
+				}
+			}
+		}
+		rm.prober.Update(parentCtx, probeRoutes)
+	}
 	return nil
 }
 
@@ -286,6 +320,9 @@ func (rm *routeManager) StopAll() {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	rm.stopped = true
+	if rm.prober != nil {
+		rm.prober.Stop()
+	}
 	for k, ag := range rm.groups {
 		ag.stop()
 		delete(rm.groups, k)

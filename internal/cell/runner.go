@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
@@ -29,6 +31,7 @@ const shutdownBudget = 10 * time.Second
 
 // Options configures how a cell process runs.
 type Options struct {
+	ConfigPath          string
 	StateDir            string
 	SecretsDir          string
 	ExpiresAt           *time.Time
@@ -268,6 +271,7 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		}
 	}
 
+	prober := newUpstreamProber(cfg.Metadata.Name, dialer, collector, logger)
 	rm := &routeManager{
 		cfg:          cfg,
 		cellBindAddr: cellBindAddr,
@@ -279,6 +283,7 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		collector:    collector,
 		tp:           tp,
 		uiStore:      uiStore,
+		prober:       prober,
 		logger:       logger,
 	}
 
@@ -289,11 +294,13 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	}
 	listeners = append(listeners, rm.StopAll)
 
+	var uiSrv *ui.Server
 	if uiStore != nil {
 		uiStore.SetOnApply(func(cand ui.State) error {
 			return rm.ReconcileState(runCtx, cand)
 		})
-		uiSrv := ui.NewServer(cfg, drv, uiStore, auditor, rm.ReloadTLS, logger)
+		uiSrv = ui.NewServer(cfg, drv, uiStore, auditor, rm.ReloadTLS, logger)
+		uiSrv.SetProbeStatus(prober.Status)
 		serveUI, stopUI, err := uiSrv.Start(runCtx, cellBindAddr, opts.StateDir, resolver)
 		if err != nil {
 			return abortStartup(err)
@@ -307,6 +314,48 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 			}
 		}()
 	}
+
+	// Watch SIGHUP for live TLS cert reload + declarative route/source/ACL hot-reload.
+	sighup := make(chan os.Signal, 1)
+	signal.Notify(sighup, syscall.SIGHUP)
+	defer signal.Stop(sighup)
+	go func() {
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-sighup:
+				if err := rm.ReloadTLS(); err != nil {
+					logger.Warn("sighup tls reload failed", "error", err)
+				}
+				if opts.ConfigPath == "" {
+					continue
+				}
+				newCfg, err := v1alpha1.LoadFile(opts.ConfigPath)
+				if err != nil {
+					logger.Warn("sighup reload config failed", "error", err)
+					continue
+				}
+				if err := ValidateWithDriver(newCfg); err != nil {
+					logger.Warn("sighup config validation failed", "error", err)
+					continue
+				}
+				if newCfg.Spec.Overlay.Driver != cfg.Spec.Overlay.Driver ||
+					newCfg.Spec.EffectiveRole() != cfg.Spec.EffectiveRole() {
+					logger.Warn("sighup: overlay driver or role change requires full restart")
+					continue
+				}
+				if err := rm.ReloadConfig(runCtx, newCfg); err != nil {
+					logger.Warn("sighup route reconcile failed", "error", err)
+					continue
+				}
+				if uiSrv != nil {
+					uiSrv.UpdateConfig(newCfg)
+				}
+				logger.Info("sighup: hot-reloaded declarative routes and policies")
+			}
+		}
+	}()
 
 	<-runCtx.Done()
 	for _, stop := range listeners {
