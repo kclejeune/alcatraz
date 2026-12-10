@@ -65,6 +65,7 @@ const (
 	InboundAuthMTLS            InboundAuthMode = "mtls"
 	InboundAuthOIDC            InboundAuthMode = "oidc"
 	InboundAuthOverlayIdentity InboundAuthMode = "overlayIdentity"
+	InboundAuthPassword        InboundAuthMode = "password"
 )
 
 // UpstreamAuthMode defines how cell-to-upstream requests are authenticated.
@@ -340,6 +341,7 @@ type RouteListenSpec struct {
 	TLS      *ListenerTLSConfig `json:"tls,omitempty"`
 	SNI      []string           `json:"sni,omitempty"`
 	Hosts    []string           `json:"hosts,omitempty"`
+	Paths    []string           `json:"paths,omitempty"`
 	HTTP3    bool               `json:"http3,omitempty"`
 }
 
@@ -399,6 +401,17 @@ type InboundAuthSpec struct {
 	MTLS                 *MTLSAuthConfig            `json:"mtls,omitempty"`
 	OIDC                 *OIDCAuthConfig            `json:"oidc,omitempty"`
 	OverlayIdentity      *OverlayIdentityAuthConfig `json:"overlayIdentity,omitempty"`
+	Password             *PasswordAuthConfig        `json:"password,omitempty"`
+}
+
+// PasswordAuthConfig protects an HTTP/HTTPS route with a lightweight shared PIN or password form
+// and an AES-GCM encrypted session cookie.
+type PasswordAuthConfig struct {
+	SecretRef       SecretRef `json:"secretRef"`
+	CookieSecretRef SecretRef `json:"cookieSecretRef"`
+	SessionTTL      Duration  `json:"sessionTTL,omitempty"`
+	LoginPath       string    `json:"loginPath,omitempty"`
+	Title           string    `json:"title,omitempty"`
 }
 
 // OIDCAuthConfig authenticates browser callers via OIDC Authorization Code + PKCE flow.
@@ -477,10 +490,11 @@ type SANAllowlist struct {
 
 // UpstreamAuthSpec configures credentials presented by the cell to the upstream.
 type UpstreamAuthSpec struct {
-	Mode         UpstreamAuthMode    `json:"mode"`
-	StripHeaders []string            `json:"stripHeaders,omitempty"`
-	InjectHeader *InjectHeaderConfig `json:"injectHeader,omitempty"`
-	MTLS         *UpstreamMTLSConfig `json:"mtls,omitempty"`
+	Mode            UpstreamAuthMode    `json:"mode"`
+	StripHeaders    []string            `json:"stripHeaders,omitempty"`
+	InjectHeader    *InjectHeaderConfig `json:"injectHeader,omitempty"`
+	MTLS            *UpstreamMTLSConfig `json:"mtls,omitempty"`
+	ForwardIdentity bool                `json:"forwardIdentity,omitempty"`
 }
 
 // InjectHeaderConfig injects a secret-backed header into upstream requests.
@@ -498,11 +512,18 @@ type UpstreamMTLSConfig struct {
 
 // RouteLimits bounds resource usage on both consumer and untrusted upstream sides.
 type RouteLimits struct {
-	MaxConns              int      `json:"maxConns,omitempty"`
-	DialTimeout           Duration `json:"dialTimeout,omitempty"`
-	IdleTimeout           Duration `json:"idleTimeout,omitempty"`
-	ResponseHeaderTimeout Duration `json:"responseHeaderTimeout,omitempty"`
-	MaxHeaderBytes        int      `json:"maxHeaderBytes,omitempty"`
+	MaxConns              int            `json:"maxConns,omitempty"`
+	DialTimeout           Duration       `json:"dialTimeout,omitempty"`
+	IdleTimeout           Duration       `json:"idleTimeout,omitempty"`
+	ResponseHeaderTimeout Duration       `json:"responseHeaderTimeout,omitempty"`
+	MaxHeaderBytes        int            `json:"maxHeaderBytes,omitempty"`
+	RateLimit             *RateLimitSpec `json:"rateLimit,omitempty"`
+}
+
+// RateLimitSpec configures per-source-IP token-bucket rate limiting on L7 routes.
+type RateLimitSpec struct {
+	RequestsPerSecond float64 `json:"requestsPerSecond"`
+	Burst             int     `json:"burst"`
 }
 
 // CellStatus reports observed state (primarily used by warden in Kubernetes).

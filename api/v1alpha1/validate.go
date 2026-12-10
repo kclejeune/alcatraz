@@ -416,10 +416,7 @@ func validateRoute(
 					(r.Listen.Protocol == ProtocolHTTP ||
 						r.Listen.Protocol == ProtocolHTTPS ||
 						r.Listen.Protocol == ProtocolTLSPassthrough)
-				shareKeys := r.Listen.Hosts
-				if r.Listen.Protocol == ProtocolTLSPassthrough {
-					shareKeys = r.Listen.SNI
-				}
+				shareKeys := buildShareKeys(r)
 				if !canShare || len(shareKeys) == 0 || len(sp.keys) == 0 {
 					errs = append(
 						errs,
@@ -431,8 +428,7 @@ func validateRoute(
 						),
 					)
 				} else {
-					for _, k := range shareKeys {
-						lk := strings.ToLower(strings.TrimSpace(k))
+					for _, lk := range shareKeys {
 						if lk == "" {
 							errs = append(
 								errs,
@@ -444,7 +440,7 @@ func validateRoute(
 							errs = append(
 								errs,
 								fmt.Errorf(
-									"%s: host/sni %q on shared port %d conflicts with %s",
+									"%s: host/path/sni %q on shared port %d conflicts with %s",
 									path,
 									lk,
 									r.Listen.Port,
@@ -459,12 +455,7 @@ func validateRoute(
 			} else {
 				usedTCPPorts[r.Listen.Port] = path
 				keys := make(map[string]string)
-				shareKeys := r.Listen.Hosts
-				if r.Listen.Protocol == ProtocolTLSPassthrough {
-					shareKeys = r.Listen.SNI
-				}
-				for _, k := range shareKeys {
-					lk := strings.ToLower(strings.TrimSpace(k))
+				for _, lk := range buildShareKeys(r) {
 					if lk == "" {
 						errs = append(
 							errs,
@@ -473,7 +464,7 @@ func validateRoute(
 						continue
 					}
 					if _, dup := keys[lk]; dup {
-						errs = append(errs, fmt.Errorf("%s: duplicate host/sni %q", path, lk))
+						errs = append(errs, fmt.Errorf("%s: duplicate host/path/sni %q", path, lk))
 						continue
 					}
 					keys[lk] = path
@@ -505,6 +496,22 @@ func validateRoute(
 
 	if r.Listen.HTTP3 && r.Listen.Protocol != ProtocolHTTPS {
 		errs = append(errs, fmt.Errorf("%s.listen.http3 is only valid on https routes", path))
+	}
+	if len(r.Listen.Paths) > 0 {
+		if r.Listen.Protocol != ProtocolHTTP && r.Listen.Protocol != ProtocolHTTPS {
+			errs = append(
+				errs,
+				fmt.Errorf("%s.listen.paths is only valid on http or https routes", path),
+			)
+		}
+		for _, p := range r.Listen.Paths {
+			if !strings.HasPrefix(strings.TrimSpace(p), "/") {
+				errs = append(
+					errs,
+					fmt.Errorf("%s.listen.paths entry %q must start with '/'", path, p),
+				)
+			}
+		}
 	}
 
 	switch r.Listen.Protocol {
@@ -638,6 +645,26 @@ func validateRoute(
 		}
 		if r.Limits.MaxHeaderBytes < 0 {
 			errs = append(errs, fmt.Errorf("%s.limits.maxHeaderBytes must be non-negative", path))
+		}
+		if r.Limits.RateLimit != nil {
+			if !isL7 {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"%s.limits.rateLimit is only valid on http, https, or grpc routes",
+						path,
+					),
+				)
+			}
+			if r.Limits.RateLimit.RequestsPerSecond <= 0 {
+				errs = append(
+					errs,
+					fmt.Errorf("%s.limits.rateLimit.requestsPerSecond must be > 0", path),
+				)
+			}
+			if r.Limits.RateLimit.Burst < 1 {
+				errs = append(errs, fmt.Errorf("%s.limits.rateLimit.burst must be >= 1", path))
+			}
 		}
 	}
 
@@ -989,12 +1016,64 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 				}
 			}
 		}
+	case InboundAuthPassword:
+		if r.Listen.Protocol != ProtocolHTTP && r.Listen.Protocol != ProtocolHTTPS {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.inbound.mode \"password\" is only valid on http or https routes",
+					path,
+				),
+			)
+		}
+		if in.Password == nil {
+			errs = append(errs, fmt.Errorf("%s.inbound.password is required", path))
+		} else {
+			if strings.TrimSpace(in.Password.SecretRef.Name) == "" {
+				errs = append(
+					errs,
+					fmt.Errorf("%s.inbound.password.secretRef.name is required", path),
+				)
+			}
+			if strings.TrimSpace(in.Password.CookieSecretRef.Name) == "" {
+				errs = append(
+					errs,
+					fmt.Errorf("%s.inbound.password.cookieSecretRef.name is required", path),
+				)
+			}
+			if in.Password.LoginPath != "" && !strings.HasPrefix(in.Password.LoginPath, "/") {
+				errs = append(
+					errs,
+					fmt.Errorf("%s.inbound.password.loginPath must start with '/'", path),
+				)
+			}
+		}
 	default:
 		errs = append(errs, fmt.Errorf("%s.inbound.mode %q is invalid", path, in.Mode))
 	}
 
 	if r.Auth.Upstream != nil {
 		up := r.Auth.Upstream
+		if up.ForwardIdentity {
+			if !isL7 {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"%s.upstream.forwardIdentity is only valid on http, https, or grpc routes",
+						path,
+					),
+				)
+			}
+			if in.Mode == InboundAuthNone {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"%s.upstream.forwardIdentity requires an authenticated inbound mode",
+						path,
+					),
+				)
+			}
+		}
 		switch up.Mode {
 		case "", UpstreamAuthPassthrough:
 		case UpstreamAuthInjectHeader:
@@ -1075,4 +1154,34 @@ func isValidRouteName(name string) bool {
 		}
 	}
 	return true
+}
+
+func buildShareKeys(r *RouteSpec) []string {
+	if r.Listen.Protocol == ProtocolTLSPassthrough {
+		out := make([]string, 0, len(r.Listen.SNI))
+		for _, s := range r.Listen.SNI {
+			out = append(out, strings.ToLower(strings.TrimSpace(s)))
+		}
+		return out
+	}
+	paths := r.Listen.Paths
+	if len(paths) == 0 {
+		paths = []string{"/"}
+	}
+	out := make([]string, 0, len(r.Listen.Hosts)*len(paths))
+	for _, h := range r.Listen.Hosts {
+		lh := strings.ToLower(strings.TrimSpace(h))
+		if lh == "" {
+			out = append(out, "")
+			continue
+		}
+		for _, p := range paths {
+			np := strings.TrimRight(strings.TrimSpace(p), "/")
+			if np == "" {
+				np = "/"
+			}
+			out = append(out, lh+"|"+np)
+		}
+	}
+	return out
 }

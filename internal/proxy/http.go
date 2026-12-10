@@ -54,11 +54,14 @@ type L7Route struct {
 	dialer         *driver.Dialer
 	inboundAuth    auth.InboundAuthenticator
 	oidcAuth       *auth.OIDCAuthenticator
+	passwordAuth   *auth.PasswordAuthenticator
 	upstreamPolicy *auth.UpstreamPolicy
 	certReloader   *tlsutil.CertReloader
 	acmeTLS        *tls.Config
 	acmeStop       func()
 	allowedHosts   map[string]struct{}
+	allowedPaths   []string
+	rateLimiter    *ipRateLimiter
 	upstreamCA     *tls.Config
 	auditor        *audit.Logger
 	metrics        *metrics.Collector
@@ -97,7 +100,9 @@ func NewL7Route(
 
 	var inAuth auth.InboundAuthenticator
 	var oidcAuth *auth.OIDCAuthenticator
-	if route.Auth.Inbound.Mode == v1alpha1.InboundAuthOIDC {
+	var passwordAuth *auth.PasswordAuthenticator
+	switch route.Auth.Inbound.Mode {
+	case v1alpha1.InboundAuthOIDC:
 		var err error
 		oidcAuth, err = auth.NewOIDCAuthenticator(route.Auth.Inbound.OIDC, resolver, nil)
 		if err != nil {
@@ -107,7 +112,17 @@ func NewL7Route(
 			v1alpha1.InboundAuthSpec{Mode: v1alpha1.InboundAuthNone},
 			resolver,
 		)
-	} else {
+	case v1alpha1.InboundAuthPassword:
+		var err error
+		passwordAuth, err = auth.NewPasswordAuthenticator(route.Auth.Inbound.Password, resolver)
+		if err != nil {
+			return nil, fmt.Errorf("route %q password auth: %w", route.Name, err)
+		}
+		inAuth, _ = auth.NewInbound(
+			v1alpha1.InboundAuthSpec{Mode: v1alpha1.InboundAuthNone},
+			resolver,
+		)
+	default:
 		var err error
 		inAuth, err = auth.NewInbound(route.Auth.Inbound, resolver)
 		if err != nil {
@@ -181,6 +196,11 @@ func NewL7Route(
 		}
 	}
 
+	var rateLim *ipRateLimiter
+	if route.Limits != nil && route.Limits.RateLimit != nil {
+		rateLim = newIPRateLimiter(route.Limits.RateLimit)
+	}
+
 	return &L7Route{
 		cellName:       cellName,
 		route:          route,
@@ -189,11 +209,14 @@ func NewL7Route(
 		dialer:         dialer,
 		inboundAuth:    inAuth,
 		oidcAuth:       oidcAuth,
+		passwordAuth:   passwordAuth,
 		upstreamPolicy: upPolicy,
 		certReloader:   certReloader,
 		acmeTLS:        acmeTLS,
 		acmeStop:       acmeStop,
 		allowedHosts:   allowedHosts,
+		allowedPaths:   append([]string(nil), route.Listen.Paths...),
+		rateLimiter:    rateLim,
 		upstreamCA:     upTLS,
 		auditor:        auditor,
 		metrics:        m,
@@ -346,11 +369,15 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			if r.route.Upstream.HostHeader == "consumer" {
 				pr.Out.Host = pr.In.Host
 			}
-			// Apply upstream header stripping and credential injection AFTER ReverseProxy
-			// strips hop-by-hop headers so a client cannot strip injected credentials via
-			// Connection:.
+			// Apply upstream header stripping, optional identity forwarding, and credential
+			// injection AFTER ReverseProxy strips hop-by-hop headers so a client cannot strip
+			// injected credentials via Connection:.
 			stripHeaders, _ := pr.In.Context().Value(inboundStripCtxKey{}).([]string)
-			r.upstreamPolicy.Apply(pr.Out, stripHeaders)
+			var principal *auth.Principal
+			if p, ok := auth.PrincipalFromContext(pr.In.Context()); ok {
+				principal = &p
+			}
+			r.upstreamPolicy.ApplyWithIdentity(pr.Out, stripHeaders, principal)
 			// Strip W3C trace headers before untrusted overlays unless explicitly opted in.
 			pr.Out.Header.Del("Traceparent")
 			pr.Out.Header.Del("Tracestate")
@@ -367,6 +394,11 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 
 	sem := make(chan struct{}, maxConns)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !r.rateLimiter.Allow(req.RemoteAddr) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
 		select {
 		case sem <- struct{}{}:
 			defer func() { <-sem }()
@@ -407,6 +439,10 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 				return
 			}
 		}
+		if len(r.allowedPaths) > 0 && !MatchPathPrefixes(req.URL.Path, r.allowedPaths) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 
 		identity, stripHeaders, err := r.inboundAuth.Authenticate(req)
 		if err != nil {
@@ -428,10 +464,28 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			return
 		}
 		if identity == "" {
-			identity = auth.OIDCIdentityFromContext(req.Context())
+			if p, ok := auth.PrincipalFromContext(req.Context()); ok && p.User != "" {
+				identity = p.User
+			} else {
+				identity = auth.OIDCIdentityFromContext(req.Context())
+			}
 		}
 		if identity != "" {
 			span.SetAttributes(attribute.String("alcatraz.identity", identity))
+			if _, hasPrincipal := auth.PrincipalFromContext(spanCtx); !hasPrincipal {
+				var groups []string
+				if r.route.Auth.Inbound.Mode == v1alpha1.InboundAuthTrustedHeader &&
+					r.route.Auth.Inbound.TrustedHeader != nil &&
+					r.route.Auth.Inbound.TrustedHeader.GroupsHeader != "" {
+					groups = auth.ParseGroupsHeader(
+						req.Header.Get(r.route.Auth.Inbound.TrustedHeader.GroupsHeader),
+					)
+				}
+				spanCtx = auth.WithPrincipal(spanCtx, auth.Principal{
+					User:   identity,
+					Groups: groups,
+				})
+			}
 		}
 
 		bodyCounter := &countingReadCloser{ReadCloser: req.Body}
@@ -493,7 +547,10 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 
 	var rootHandler http.Handler = handler
 	if r.oidcAuth != nil {
-		rootHandler = r.oidcAuth.Middleware(handler)
+		rootHandler = r.oidcAuth.Middleware(rootHandler)
+	}
+	if r.passwordAuth != nil {
+		rootHandler = r.passwordAuth.Middleware(rootHandler)
 	}
 	return rootHandler, tr.CloseIdleConnections
 }
