@@ -17,6 +17,12 @@ export interface RouteSummary {
   upstream: string;
   enabled: boolean;
   source: 'declarative' | 'ui';
+  authMode?: string;
+  sourceCidrs?: string[];
+  hosts?: string[];
+  sni?: string[];
+  tls?: boolean;
+  acme?: boolean;
 }
 
 export interface AuditEvent {
@@ -39,8 +45,9 @@ export interface AuditEvent {
 
 export interface NewRouteInput {
   name: string;
-  listen: { port: number; protocol: string };
+  listen: { port: number; protocol: string; hosts?: string[] };
   upstream: { host: string; port: number };
+  sources?: { cidrs: string[] };
   auth: { inbound: { mode: string } };
 }
 

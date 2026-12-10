@@ -260,12 +260,41 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 type routeSummary struct {
-	Name     string `json:"name"`
-	Protocol string `json:"protocol"`
-	Port     int    `json:"port"`
-	Upstream string `json:"upstream"`
-	Enabled  bool   `json:"enabled"`
-	Source   string `json:"source"` // "declarative" | "ui"
+	Name        string   `json:"name"`
+	Protocol    string   `json:"protocol"`
+	Port        int      `json:"port"`
+	Upstream    string   `json:"upstream"`
+	Enabled     bool     `json:"enabled"`
+	Source      string   `json:"source"` // "declarative" | "ui"
+	AuthMode    string   `json:"authMode,omitempty"`
+	SourceCIDRs []string `json:"sourceCidrs,omitempty"`
+	Hosts       []string `json:"hosts,omitempty"`
+	SNI         []string `json:"sni,omitempty"`
+	TLS         bool     `json:"tls,omitempty"`
+	ACME        bool     `json:"acme,omitempty"`
+}
+
+func summarizeRoute(r v1alpha1.RouteSpec, enabled bool, origin string) routeSummary {
+	authMode := string(r.Auth.Inbound.Mode)
+	if authMode == "" {
+		authMode = string(v1alpha1.InboundAuthNone)
+	}
+	hasTLS := r.Listen.TLS != nil
+	hasACME := r.Listen.TLS != nil && r.Listen.TLS.ACME != nil && r.Listen.TLS.ACME.Enabled
+	return routeSummary{
+		Name:        r.Name,
+		Protocol:    string(r.Listen.Protocol),
+		Port:        r.Listen.Port,
+		Upstream:    net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port)),
+		Enabled:     enabled,
+		Source:      origin,
+		AuthMode:    authMode,
+		SourceCIDRs: r.Sources.CIDRs,
+		Hosts:       r.Listen.Hosts,
+		SNI:         r.Listen.SNI,
+		TLS:         hasTLS,
+		ACME:        hasACME,
+	}
 }
 
 func (s *Server) handleListRoutes(w http.ResponseWriter, _ *http.Request) {
@@ -276,28 +305,14 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, _ *http.Request) {
 		if v, ok := snap.RouteToggles[r.Name]; ok {
 			enabled = v
 		}
-		out = append(out, routeSummary{
-			Name:     r.Name,
-			Protocol: string(r.Listen.Protocol),
-			Port:     r.Listen.Port,
-			Upstream: net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port)),
-			Enabled:  enabled,
-			Source:   "declarative",
-		})
+		out = append(out, summarizeRoute(r, enabled, "declarative"))
 	}
 	for _, r := range snap.DynamicRoutes {
 		enabled := r.IsEnabled()
 		if v, ok := snap.RouteToggles[r.Name]; ok {
 			enabled = v
 		}
-		out = append(out, routeSummary{
-			Name:     r.Name,
-			Protocol: string(r.Listen.Protocol),
-			Port:     r.Listen.Port,
-			Upstream: net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port)),
-			Enabled:  enabled,
-			Source:   "ui",
-		})
+		out = append(out, summarizeRoute(r, enabled, "ui"))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"routes": out})
 }
