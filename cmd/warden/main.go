@@ -68,7 +68,13 @@ func main() {
 			if err != nil {
 				return err
 			}
-			docs := []any{plan.ServiceAccount, plan.Deployment, plan.Service, plan.NetworkPolicy}
+			docs := []any{
+				plan.NetworkPolicy,
+				plan.ConfigMap,
+				plan.ServiceAccount,
+				plan.Service,
+				plan.Deployment,
+			}
 			for i, doc := range docs {
 				if i > 0 {
 					fmt.Println("---")

@@ -16,6 +16,8 @@ services:
       - friend-ts-authkey
     volumes:
       - friend-ts-state:/var/lib/alcatraz
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     # Bind strictly to the host's DMZ-side IP, never 0.0.0.0.
     ports:
       - "192.168.50.10:8443:8443"
