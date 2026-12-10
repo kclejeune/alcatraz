@@ -790,3 +790,12 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 		--nb-header-height: calc(6rem + 1px);
 	}
 }
+
+/* Theme-switched documentation screenshots (matches GitHub's native fragments). */
+:root[data-mode="dark"] img[src$="#gh-light-mode-only"] {
+	display: none;
+}
+
+:root:not([data-mode="dark"]) img[src$="#gh-dark-mode-only"] {
+	display: none;
+}
