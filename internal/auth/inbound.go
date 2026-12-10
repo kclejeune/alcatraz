@@ -43,6 +43,9 @@ func NewInbound(
 			return nil, err
 		}
 		return &mtlsAuth{verifier: v}, nil
+	case v1alpha1.InboundAuthOverlayIdentity:
+		// Enforced at the listener layer by WrapOverlayListener on overlay-listener cells.
+		return &noneAuth{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported inbound auth mode %q", spec.Mode)
 	}

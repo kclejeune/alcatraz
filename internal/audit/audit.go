@@ -29,10 +29,14 @@ type Event struct {
 	SpanID      string    `json:"spanId,omitempty"`
 }
 
-// Logger emits newline-delimited JSON audit events to an io.Writer (default os.Stdout).
+const recentEventCapacity = 100
+
+// Logger emits newline-delimited JSON audit events to an io.Writer (default os.Stdout)
+// and keeps a bounded ring buffer of recent secret-free events for the optional Admin UI.
 type Logger struct {
-	mu  sync.Mutex
-	enc *json.Encoder
+	mu     sync.Mutex
+	enc    *json.Encoder
+	recent []Event
 }
 
 // NewLogger constructs an audit Logger writing to w (defaults to os.Stdout).
@@ -54,4 +58,22 @@ func (l *Logger) Log(ev Event) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	_ = l.enc.Encode(ev)
+	if len(l.recent) >= recentEventCapacity {
+		copy(l.recent, l.recent[1:])
+		l.recent[len(l.recent)-1] = ev
+	} else {
+		l.recent = append(l.recent, ev)
+	}
+}
+
+// Recent returns a copy of the most recent audit events (up to 100).
+func (l *Logger) Recent() []Event {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]Event, len(l.recent))
+	copy(out, l.recent)
+	return out
 }

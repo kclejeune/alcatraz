@@ -15,6 +15,7 @@ import (
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 	"github.com/kclejeune/alcatraz/internal/audit"
+	"github.com/kclejeune/alcatraz/internal/auth"
 	"github.com/kclejeune/alcatraz/internal/driver"
 	"github.com/kclejeune/alcatraz/internal/egress"
 	"github.com/kclejeune/alcatraz/internal/lifecycle"
@@ -23,6 +24,7 @@ import (
 	"github.com/kclejeune/alcatraz/internal/secrets"
 	"github.com/kclejeune/alcatraz/internal/source"
 	"github.com/kclejeune/alcatraz/internal/telemetry"
+	"github.com/kclejeune/alcatraz/internal/ui"
 )
 
 const shutdownBudget = 10 * time.Second
@@ -142,8 +144,9 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	}
 
 	creds := driver.Credentials{
-		Raw:       credBytes,
-		Ephemeral: mode == v1alpha1.LifecycleEphemeral,
+		Raw:          credBytes,
+		Ephemeral:    mode == v1alpha1.LifecycleEphemeral,
+		AllowInbound: cfg.Spec.EffectiveRole() == v1alpha1.CellRoleOverlayListener,
 	}
 
 	logger.Info("bringing up overlay driver", "mode", mode)
@@ -230,9 +233,86 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		}()
 	}
 
-	// Start declared routes.
-	for _, r := range cfg.Spec.Routes {
-		if !r.IsEnabled() {
+	// Start optional embedded Admin UI when spec.ui.mode != off.
+	var uiStore *ui.Store
+	if cfg.Spec.UI != nil && cfg.Spec.UI.Mode != "" && cfg.Spec.UI.Mode != v1alpha1.UIModeOff {
+		uiStore, err = ui.NewStore(opts.StateDir)
+		if err != nil {
+			return abortStartup(fmt.Errorf("init ui store: %w", err))
+		}
+		uiSrv := ui.NewServer(cfg, drv, uiStore, auditor, func() {
+			logger.Info("admin UI triggered reload")
+		}, logger)
+		serveUI, stopUI, err := uiSrv.Start(runCtx, cellBindAddr, opts.StateDir, resolver)
+		if err != nil {
+			return abortStartup(err)
+		}
+		listeners = append(listeners, stopUI)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := serveUI(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Warn("admin UI server error", "error", err)
+			}
+		}()
+	}
+
+	var overlayLn driver.OverlayListener
+	if cfg.Spec.EffectiveRole() == v1alpha1.CellRoleOverlayListener {
+		var ok bool
+		overlayLn, ok = drv.(driver.OverlayListener)
+		if !ok {
+			return abortStartup(
+				fmt.Errorf(
+					"driver %q does not implement OverlayListener required for spec.role %q",
+					drv.Name(),
+					cfg.Spec.EffectiveRole(),
+				),
+			)
+		}
+	}
+
+	effectiveRoutes := append([]v1alpha1.RouteSpec(nil), cfg.Spec.Routes...)
+	var routeToggles map[string]bool
+	if uiStore != nil {
+		snap := uiStore.Snapshot()
+		routeToggles = snap.RouteToggles
+		effectiveRoutes = append(effectiveRoutes, snap.DynamicRoutes...)
+	}
+
+	bindOverlay := func(r v1alpha1.RouteSpec) (net.Listener, error) {
+		rawLn, err := overlayLn.Listen("tcp", ":"+strconv.Itoa(r.Listen.Port))
+		if err != nil {
+			return nil, fmt.Errorf(
+				"overlay listen :%d for route %q: %w",
+				r.Listen.Port,
+				r.Name,
+				err,
+			)
+		}
+		if r.Auth.Inbound.Mode == v1alpha1.InboundAuthOverlayIdentity {
+			wrapped, err := auth.WrapOverlayListener(
+				rawLn,
+				overlayLn,
+				r.Auth.Inbound.OverlayIdentity,
+				logger,
+			)
+			if err != nil {
+				_ = rawLn.Close()
+				return nil, fmt.Errorf("route %q overlayIdentity listener: %w", r.Name, err)
+			}
+			return wrapped, nil
+		}
+		return rawLn, nil
+	}
+
+	// Start declared (and UI-managed) routes.
+	for _, r := range effectiveRoutes {
+		enabled := r.IsEnabled()
+		if v, ok := routeToggles[r.Name]; ok {
+			enabled = v
+		}
+		if !enabled {
 			logger.Info("skipping disabled route", "route", r.Name)
 			continue
 		}
@@ -252,7 +332,15 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 				tp,
 				logger,
 			)
-			if _, err := tcpRoute.Listen(runCtx); err != nil {
+			if overlayLn != nil {
+				ovLn, err := bindOverlay(r)
+				if err != nil {
+					return abortStartup(err)
+				}
+				if _, err := tcpRoute.ListenWith(ovLn); err != nil {
+					return abortStartup(err)
+				}
+			} else if _, err := tcpRoute.Listen(runCtx); err != nil {
 				return abortStartup(err)
 			}
 			listeners = append(listeners, func() { _ = tcpRoute.Close() })
@@ -331,7 +419,15 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 			if err != nil {
 				return abortStartup(err)
 			}
-			if _, err := l7Route.Listen(runCtx); err != nil {
+			if overlayLn != nil {
+				ovLn, err := bindOverlay(r)
+				if err != nil {
+					return abortStartup(err)
+				}
+				if _, err := l7Route.ListenWith(runCtx, ovLn); err != nil {
+					return abortStartup(err)
+				}
+			} else if _, err := l7Route.Listen(runCtx); err != nil {
 				return abortStartup(err)
 			}
 			listeners = append(listeners, func() { _ = l7Route.Close() })

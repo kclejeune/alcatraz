@@ -104,6 +104,12 @@ func (t *TCPRoute) Listen(ctx context.Context) (net.Addr, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen %s for route %q: %w", addr, t.route.Name, err)
 	}
+	return t.ListenWith(rawLn)
+}
+
+// ListenWith wraps an externally bound listener (such as an overlay listener) with source CIDR
+// enforcement and attaches it to the route.
+func (t *TCPRoute) ListenWith(rawLn net.Listener) (net.Addr, error) {
 	wrapped, err := source.WrapListener(rawLn, t.sources)
 	if err != nil {
 		_ = rawLn.Close()

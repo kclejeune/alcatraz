@@ -43,11 +43,12 @@ type Config struct {
 
 // Driver implements driver.Driver using tailscale.com/tsnet in pure userspace.
 type Driver struct {
-	mu      sync.Mutex
-	srv     *tsnet.Server
-	lc      *local.Client
-	tempDir string
-	closed  bool
+	mu           sync.Mutex
+	srv          *tsnet.Server
+	lc           *local.Client
+	tempDir      string
+	allowInbound bool
+	closed       bool
 }
 
 // New constructs a new Tailscale driver instance.
@@ -146,10 +147,11 @@ func (d *Driver) Up(
 		return fmt.Errorf("tailscale local client: %w", err)
 	}
 
-	// Enforce strict no-inbound and no-subnet-route / no-exit-node preferences.
+	// Enforce strict no-inbound (unless explicitly running as an overlay-listener cell)
+	// and no-subnet-route / no-exit-node preferences.
 	_, err = lc.EditPrefs(ctx, &ipn.MaskedPrefs{
 		Prefs: ipn.Prefs{
-			ShieldsUp: true,
+			ShieldsUp: !creds.AllowInbound,
 			RouteAll:  false,
 		},
 		ShieldsUpSet:  true,
@@ -166,6 +168,7 @@ func (d *Driver) Up(
 	d.srv = srv
 	d.lc = lc
 	d.tempDir = tmpDir
+	d.allowInbound = creds.AllowInbound
 	d.closed = false
 	return nil
 }
@@ -178,6 +181,54 @@ func (d *Driver) Dial(ctx context.Context, network, addr string) (net.Conn, erro
 		return nil, errors.New("tailscale driver is not up")
 	}
 	return srv.Dial(ctx, network, addr)
+}
+
+// Listen binds a listener inside the tailnet (only permitted on overlay-listener cells).
+func (d *Driver) Listen(network, addr string) (net.Listener, error) {
+	d.mu.Lock()
+	srv := d.srv
+	allow := d.allowInbound
+	d.mu.Unlock()
+	if srv == nil {
+		return nil, errors.New("tailscale driver is not up")
+	}
+	if !allow {
+		return nil, errors.New(
+			"tailscale overlay Listen is only permitted on overlay-listener cells",
+		)
+	}
+	return srv.Listen(network, addr)
+}
+
+// WhoIs resolves the verified Tailscale peer identity for an accepted overlay connection.
+func (d *Driver) WhoIs(ctx context.Context, remoteAddr string) (*driver.PeerIdentity, error) {
+	d.mu.Lock()
+	lc := d.lc
+	d.mu.Unlock()
+	if lc == nil {
+		return nil, errors.New("tailscale driver is not up")
+	}
+	res, err := lc.WhoIs(ctx, remoteAddr)
+	if err != nil {
+		return nil, fmt.Errorf("tailscale whois %s: %w", remoteAddr, err)
+	}
+	id := &driver.PeerIdentity{}
+	isTagged := res.Node != nil && len(res.Node.Tags) > 0
+	if res.UserProfile != nil && !isTagged {
+		id.User = res.UserProfile.LoginName
+	}
+	if res.Node != nil {
+		id.NodeName = strings.TrimSuffix(res.Node.Name, ".")
+		if len(res.Node.Tags) > 0 {
+			id.Tags = append([]string(nil), res.Node.Tags...)
+		}
+	}
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			id.Addr = addr
+		}
+	}
+	return id, nil
 }
 
 // Resolve looks up host strictly within the tailnet peer map (never via host DNS).

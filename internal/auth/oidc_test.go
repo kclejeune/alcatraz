@@ -1,0 +1,176 @@
+package auth
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/secrets"
+)
+
+func signTestJWT(t *testing.T, priv *rsa.PrivateKey, kid string, claims map[string]any) string {
+	t.Helper()
+	hdrBytes, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid, "typ": "JWT"})
+	payBytes, _ := json.Marshal(claims)
+	signing := base64.RawURLEncoding.EncodeToString(
+		hdrBytes,
+	) + "." + base64.RawURLEncoding.EncodeToString(
+		payBytes,
+	)
+	h := sha256.Sum256([]byte(signing))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, h[:])
+	if err != nil {
+		t.Fatalf("sign jwt: %v", err)
+	}
+	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestOIDCAuthenticator_EndToEnd(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("gen rsa: %v", err)
+	}
+
+	var lastNonce string
+	var idp *httptest.Server
+	idp = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(oidcDiscovery{
+				Issuer:                idp.URL,
+				AuthorizationEndpoint: idp.URL + "/authorize",
+				TokenEndpoint:         idp.URL + "/token",
+				JWKSURI:               idp.URL + "/jwks",
+			})
+		case "/jwks":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]string{{
+					"kty": "RSA",
+					"kid": "k1",
+					"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
+					"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
+				}},
+			})
+		case "/token":
+			tok := signTestJWT(t, priv, "k1", map[string]any{
+				"iss":            idp.URL,
+				"sub":            "user-123",
+				"aud":            "alcatraz-client",
+				"email":          "alice@example.com",
+				"email_verified": true,
+				"nonce":          lastNonce,
+				"exp":            time.Now().Add(time.Hour).Unix(),
+			})
+			_ = json.NewEncoder(w).Encode(map[string]string{"id_token": tok})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer idp.Close()
+
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "oidc-client"), []byte("super-secret"), 0o600)
+	_ = os.WriteFile(
+		filepath.Join(dir, "oidc-cookie"),
+		[]byte("cookie-encryption-secret-material"),
+		0o600,
+	)
+	resolver := secrets.NewFileResolver(dir)
+
+	oidcAuth, err := NewOIDCAuthenticator(&v1alpha1.OIDCAuthConfig{
+		Issuer:          idp.URL,
+		ClientID:        "alcatraz-client",
+		ClientSecretRef: v1alpha1.SecretRef{Name: "oidc-client"},
+		CookieSecretRef: v1alpha1.SecretRef{Name: "oidc-cookie"},
+		RedirectURL:     "https://app.example.com/_alcatraz/oidc/callback",
+		AllowedDomains:  []string{"example.com"},
+	}, resolver, idp.Client())
+	if err != nil {
+		t.Fatalf("NewOIDCAuthenticator: %v", err)
+	}
+
+	var sawCookie string
+	handler := oidcAuth.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawCookie = r.Header.Get("Cookie")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("protected-ok"))
+	}))
+
+	// 1. Unauthenticated request redirects to IdP with PKCE challenge, nonce, and state cookie.
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+	if rec1.Code != http.StatusFound {
+		t.Fatalf("expected 302 redirect, got %d", rec1.Code)
+	}
+	loc, err := url.Parse(rec1.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse redirect: %v", err)
+	}
+	state := loc.Query().Get("state")
+	lastNonce = loc.Query().Get("nonce")
+	if state == "" || lastNonce == "" || loc.Query().Get("code_challenge") == "" {
+		t.Fatalf("missing state, nonce, or PKCE challenge in redirect: %s", loc)
+	}
+
+	// Verify state cookie cannot be substituted for a session cookie (AAD domain separation).
+	subReq := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
+	for _, c := range rec1.Result().Cookies() {
+		if c.Name == oidcStateCookie {
+			subReq.AddCookie(&http.Cookie{Name: oidcSessionCookie, Value: c.Value})
+		}
+	}
+	subRec := httptest.NewRecorder()
+	handler.ServeHTTP(subRec, subReq)
+	if subRec.Code != http.StatusFound {
+		t.Fatalf("expected state-as-session cookie substitution to fail (302), got %d", subRec.Code)
+	}
+
+	// 2. Callback exchanges code, verifies ID token & nonce, and issues encrypted session cookie.
+	cbReq := httptest.NewRequest(
+		http.MethodGet,
+		"/_alcatraz/oidc/callback?code=abc&state="+url.QueryEscape(state),
+		nil,
+	)
+	for _, c := range rec1.Result().Cookies() {
+		cbReq.AddCookie(c)
+	}
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, cbReq)
+	if rec2.Code != http.StatusFound || rec2.Header().Get("Location") != "/dashboard" {
+		t.Fatalf(
+			"expected 302 to /dashboard, got %d loc=%q body=%q",
+			rec2.Code,
+			rec2.Header().Get("Location"),
+			rec2.Body.String(),
+		)
+	}
+
+	// 3. Subsequent request with session cookie succeeds and strips Alcatraz's OIDC cookie.
+	req3 := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
+	for _, c := range rec2.Result().Cookies() {
+		if c.Name == oidcSessionCookie {
+			req3.AddCookie(c)
+		}
+	}
+	req3.AddCookie(&http.Cookie{Name: "app_pref", Value: "dark"})
+	rec3 := httptest.NewRecorder()
+	handler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK || rec3.Body.String() != "protected-ok" {
+		t.Fatalf("expected 200 protected-ok, got %d %q", rec3.Code, rec3.Body.String())
+	}
+	if sawCookie != "app_pref=dark" {
+		t.Fatalf("expected OIDC cookie stripped, upstream saw %q", sawCookie)
+	}
+}

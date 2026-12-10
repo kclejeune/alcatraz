@@ -53,8 +53,10 @@ type L7Route struct {
 	sources        *v1alpha1.SourcePolicy
 	dialer         *driver.Dialer
 	inboundAuth    auth.InboundAuthenticator
+	oidcAuth       *auth.OIDCAuthenticator
 	upstreamPolicy *auth.UpstreamPolicy
 	certReloader   *tlsutil.CertReloader
+	acmeTLS        *tls.Config
 	upstreamCA     *tls.Config
 	auditor        *audit.Logger
 	metrics        *metrics.Collector
@@ -90,9 +92,24 @@ func NewL7Route(
 	}
 	logger = logger.With("route", route.Name, "protocol", string(route.Listen.Protocol))
 
-	inAuth, err := auth.NewInbound(route.Auth.Inbound, resolver)
-	if err != nil {
-		return nil, fmt.Errorf("route %q inbound auth: %w", route.Name, err)
+	var inAuth auth.InboundAuthenticator
+	var oidcAuth *auth.OIDCAuthenticator
+	if route.Auth.Inbound.Mode == v1alpha1.InboundAuthOIDC {
+		var err error
+		oidcAuth, err = auth.NewOIDCAuthenticator(route.Auth.Inbound.OIDC, resolver, nil)
+		if err != nil {
+			return nil, fmt.Errorf("route %q oidc auth: %w", route.Name, err)
+		}
+		inAuth, _ = auth.NewInbound(
+			v1alpha1.InboundAuthSpec{Mode: v1alpha1.InboundAuthNone},
+			resolver,
+		)
+	} else {
+		var err error
+		inAuth, err = auth.NewInbound(route.Auth.Inbound, resolver)
+		if err != nil {
+			return nil, fmt.Errorf("route %q inbound auth: %w", route.Name, err)
+		}
 	}
 	upPolicy, err := auth.NewUpstreamPolicy(route.Auth.Upstream, resolver, logger)
 	if err != nil {
@@ -100,15 +117,23 @@ func NewL7Route(
 	}
 
 	var certReloader *tlsutil.CertReloader
+	var acmeTLS *tls.Config
 	if route.Listen.HasTLS() {
-		certReloader, err = tlsutil.NewCertReloader(
-			resolver,
-			route.Listen.TLS.CertRef,
-			route.Listen.TLS.KeyRef,
-			logger,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("route %q listener TLS: %w", route.Name, err)
+		if route.Listen.TLS.ACME != nil && route.Listen.TLS.ACME.Enabled {
+			acmeTLS, err = NewACMETLSConfig(route.Listen.TLS.ACME, "")
+			if err != nil {
+				return nil, fmt.Errorf("route %q acme TLS: %w", route.Name, err)
+			}
+		} else {
+			certReloader, err = tlsutil.NewCertReloader(
+				resolver,
+				route.Listen.TLS.CertRef,
+				route.Listen.TLS.KeyRef,
+				logger,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("route %q listener TLS: %w", route.Name, err)
+			}
 		}
 	}
 
@@ -149,8 +174,10 @@ func NewL7Route(
 		sources:        sources,
 		dialer:         dialer,
 		inboundAuth:    inAuth,
+		oidcAuth:       oidcAuth,
 		upstreamPolicy: upPolicy,
 		certReloader:   certReloader,
+		acmeTLS:        acmeTLS,
 		upstreamCA:     upTLS,
 		auditor:        auditor,
 		metrics:        m,
@@ -166,6 +193,11 @@ func (r *L7Route) Listen(ctx context.Context) (net.Addr, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen %s for route %q: %w", addr, r.route.Name, err)
 	}
+	return r.ListenWith(ctx, rawLn)
+}
+
+// ListenWith wraps an externally bound listener (such as an overlay listener) for L7 serving.
+func (r *L7Route) ListenWith(ctx context.Context, rawLn net.Listener) (net.Addr, error) {
 	wrapped, err := source.WrapListener(rawLn, r.sources)
 	if err != nil {
 		_ = rawLn.Close()
@@ -175,10 +207,14 @@ func (r *L7Route) Listen(ctx context.Context) (net.Addr, error) {
 	var ln net.Listener = wrapped
 	var tc *tls.Config
 	if r.route.Listen.HasTLS() {
-		tc = &tls.Config{
-			MinVersion:     tls.VersionTLS12,
-			GetCertificate: r.certReloader.GetCertificate,
-			NextProtos:     []string{"h2", "http/1.1"},
+		if r.acmeTLS != nil {
+			tc = r.acmeTLS.Clone()
+		} else {
+			tc = &tls.Config{
+				MinVersion:     tls.VersionTLS12,
+				GetCertificate: r.certReloader.GetCertificate,
+				NextProtos:     []string{"h2", "http/1.1"},
+			}
 		}
 		if mv := r.inboundAuth.MTLSVerifier(); mv != nil {
 			mv.ApplyToTLSConfig(tc)
@@ -193,6 +229,7 @@ func (r *L7Route) Listen(ctx context.Context) (net.Addr, error) {
 			_ = ln.Close()
 			return nil, err
 		}
+		var lc net.ListenConfig
 		// Bind UDP on the exact same address/port as the TCP HTTPS listener.
 		rawPC, err := lc.ListenPacket(ctx, "udp", rawLn.Addr().String())
 		if err != nil {
@@ -426,9 +463,14 @@ func (r *L7Route) Serve(ctx context.Context) error {
 		rp.ServeHTTP(cw, req)
 	})
 
+	var rootHandler http.Handler = handler
+	if r.oidcAuth != nil {
+		rootHandler = r.oidcAuth.Middleware(handler)
+	}
+
 	// Never set http.Server.WriteTimeout so streaming gRPC, SSE, and WebSockets are not killed.
 	srv := &http.Server{
-		Handler:           handler,
+		Handler:           rootHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,

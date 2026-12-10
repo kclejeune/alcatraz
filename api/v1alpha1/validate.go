@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"strings"
 )
 
@@ -19,6 +20,12 @@ func (c *Cell) Validate() error {
 	}
 	if err := validateDNSLabel(c.Metadata.Name); err != nil {
 		errs = append(errs, fmt.Errorf("metadata.name: %w", err))
+	}
+
+	switch c.Spec.EffectiveRole() {
+	case CellRoleDialer, CellRoleOverlayListener:
+	default:
+		errs = append(errs, fmt.Errorf("spec.role %q is invalid", c.Spec.Role))
 	}
 
 	if c.Spec.Listen != nil && c.Spec.Listen.Address != "" {
@@ -64,6 +71,11 @@ func (c *Cell) Validate() error {
 			errs = append(errs, err)
 		}
 	}
+	if c.Spec.UI != nil {
+		if err := validateUI("spec.ui", c.Spec.UI, usedTCPPorts); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if c.Spec.Telemetry != nil {
 		if err := validateTelemetry("spec.telemetry", c.Spec.Telemetry); err != nil {
 			errs = append(errs, err)
@@ -75,6 +87,7 @@ func (c *Cell) Validate() error {
 	}
 
 	seenNames := make(map[string]struct{}, len(c.Spec.Routes))
+	sharedPorts := make(map[int]*sharedPortState)
 	for i := range c.Spec.Routes {
 		r := &c.Spec.Routes[i]
 		prefix := fmt.Sprintf("spec.routes[%d]", i)
@@ -84,10 +97,12 @@ func (c *Cell) Validate() error {
 		if err := validateRoute(
 			prefix,
 			r,
+			c.Spec.EffectiveRole(),
 			c.Spec.Sources,
 			seenNames,
 			usedTCPPorts,
 			usedUDPPorts,
+			sharedPorts,
 		); err != nil {
 			errs = append(errs, err)
 		}
@@ -246,13 +261,86 @@ func validateEndpoint(path string, ep *EndpointConfig, usedPorts map[int]string)
 	return errors.Join(errs...)
 }
 
+type sharedPortState struct {
+	protocol Protocol
+	address  string
+	owner    string
+	keys     map[string]string // lowercased host or SNI -> route path
+}
+
+func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
+	var errs []error
+	switch ui.Mode {
+	case "", UIModeOff:
+		return nil
+	case UIModeToggle, UIModeRoutes, UIModeNetworks, UIModeAdmin:
+	default:
+		errs = append(errs, fmt.Errorf("%s.mode %q is invalid", path, ui.Mode))
+	}
+	if ui.Address != "" {
+		if _, err := netip.ParseAddr(ui.Address); err != nil {
+			errs = append(errs, fmt.Errorf("%s.address %q: %w", path, ui.Address, err))
+		}
+	}
+	if ui.Port < 1 || ui.Port > 65535 {
+		errs = append(
+			errs,
+			fmt.Errorf("%s.port must be between 1 and 65535, got %d", path, ui.Port),
+		)
+	} else if owner, exists := usedPorts[ui.Port]; exists {
+		errs = append(errs, fmt.Errorf("%s.port %d conflicts with %s", path, ui.Port, owner))
+	} else {
+		usedPorts[ui.Port] = path
+	}
+	if ui.Sources == nil || len(ui.Sources.CIDRs) == 0 {
+		errs = append(errs, fmt.Errorf("%s.sources.cidrs must be non-empty", path))
+	} else if err := validateSourcePolicy(path+".sources", ui.Sources); err != nil {
+		errs = append(errs, err)
+	}
+	if ui.TLS != nil {
+		if err := validateListenerTLS(path+".tls", ui.TLS); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if ui.Auth == nil || ui.Auth.Mode == "" {
+		errs = append(errs, fmt.Errorf("%s.auth.mode is required when UI is enabled", path))
+	} else if ui.Auth.Mode == InboundAuthNone && !ui.Auth.AllowUnauthenticated {
+		errs = append(
+			errs,
+			fmt.Errorf(
+				"%s.auth.mode \"none\" requires allowUnauthenticated: true",
+				path,
+			),
+		)
+	} else {
+		proto := ProtocolHTTP
+		if ui.TLS != nil {
+			proto = ProtocolHTTPS
+		}
+		synthetic := &RouteSpec{
+			Listen: RouteListenSpec{
+				Port:     ui.Port,
+				Protocol: proto,
+				TLS:      ui.TLS,
+			},
+			Auth: RouteAuthSpec{Inbound: *ui.Auth},
+		}
+		if err := validateRouteAuth(path+".auth", synthetic, CellRoleDialer); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func validateRoute(
 	path string,
 	r *RouteSpec,
+	cellRole CellRole,
 	cellSources *SourcePolicy,
 	seenNames map[string]struct{},
 	usedTCPPorts map[int]string,
 	usedUDPPorts map[int]string,
+	sharedPorts map[int]*sharedPortState,
 ) error {
 	var errs []error
 
@@ -280,12 +368,80 @@ func validateRoute(
 			(r.Listen.Protocol == ProtocolHTTPS && r.Listen.HTTP3)
 		if usesTCP {
 			if owner, exists := usedTCPPorts[r.Listen.Port]; exists {
-				errs = append(
-					errs,
-					fmt.Errorf("%s.listen.port %d conflicts with %s", path, r.Listen.Port, owner),
-				)
+				sp := sharedPorts[r.Listen.Port]
+				canShare := sp != nil && sp.protocol == r.Listen.Protocol &&
+					sp.address == r.Listen.Address &&
+					(r.Listen.Protocol == ProtocolHTTP ||
+						r.Listen.Protocol == ProtocolHTTPS ||
+						r.Listen.Protocol == ProtocolTLSPassthrough)
+				shareKeys := r.Listen.Hosts
+				if r.Listen.Protocol == ProtocolTLSPassthrough {
+					shareKeys = r.Listen.SNI
+				}
+				if !canShare || len(shareKeys) == 0 || len(sp.keys) == 0 {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.listen.port %d conflicts with %s",
+							path,
+							r.Listen.Port,
+							owner,
+						),
+					)
+				} else {
+					for _, k := range shareKeys {
+						lk := strings.ToLower(strings.TrimSpace(k))
+						if lk == "" {
+							errs = append(
+								errs,
+								fmt.Errorf("%s: empty shared-port host/sni entry", path),
+							)
+							continue
+						}
+						if prev, dup := sp.keys[lk]; dup {
+							errs = append(
+								errs,
+								fmt.Errorf(
+									"%s: host/sni %q on shared port %d conflicts with %s",
+									path,
+									lk,
+									r.Listen.Port,
+									prev,
+								),
+							)
+						} else {
+							sp.keys[lk] = path
+						}
+					}
+				}
 			} else {
 				usedTCPPorts[r.Listen.Port] = path
+				keys := make(map[string]string)
+				shareKeys := r.Listen.Hosts
+				if r.Listen.Protocol == ProtocolTLSPassthrough {
+					shareKeys = r.Listen.SNI
+				}
+				for _, k := range shareKeys {
+					lk := strings.ToLower(strings.TrimSpace(k))
+					if lk == "" {
+						errs = append(
+							errs,
+							fmt.Errorf("%s: empty shared-port host/sni entry", path),
+						)
+						continue
+					}
+					if _, dup := keys[lk]; dup {
+						errs = append(errs, fmt.Errorf("%s: duplicate host/sni %q", path, lk))
+						continue
+					}
+					keys[lk] = path
+				}
+				sharedPorts[r.Listen.Port] = &sharedPortState{
+					protocol: r.Listen.Protocol,
+					address:  r.Listen.Address,
+					owner:    path,
+					keys:     keys,
+				}
 			}
 		}
 		if usesUDP {
@@ -460,7 +616,7 @@ func validateRoute(
 		}
 	}
 
-	if err := validateRouteAuth(path+".auth", r); err != nil {
+	if err := validateRouteAuth(path+".auth", r, cellRole); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -472,6 +628,27 @@ func validateListenerTLS(path string, tls *ListenerTLSConfig) error {
 		return fmt.Errorf("%s is required", path)
 	}
 	var errs []error
+	if tls.ACME != nil && tls.ACME.Enabled {
+		if len(tls.ACME.Hosts) == 0 {
+			errs = append(
+				errs,
+				fmt.Errorf("%s.acme.hosts must be non-empty when acme is enabled", path),
+			)
+		}
+		for _, h := range tls.ACME.Hosts {
+			if strings.TrimSpace(h) == "" {
+				errs = append(errs, fmt.Errorf("%s.acme.hosts contains empty entry", path))
+			}
+		}
+		if tls.ACME.DirectoryURL != "" &&
+			!strings.HasPrefix(
+				strings.ToLower(strings.TrimSpace(tls.ACME.DirectoryURL)),
+				"https://",
+			) {
+			errs = append(errs, fmt.Errorf("%s.acme.directoryURL must use https://", path))
+		}
+		return errors.Join(errs...)
+	}
 	if strings.TrimSpace(tls.CertRef.Name) == "" {
 		errs = append(errs, fmt.Errorf("%s.certRef.name is required", path))
 	}
@@ -502,7 +679,7 @@ func validateMTLSConfig(path string, m *MTLSAuthConfig) error {
 	return errors.Join(errs...)
 }
 
-func validateRouteAuth(path string, r *RouteSpec) error {
+func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 	var errs []error
 	in := &r.Auth.Inbound
 	isL7 := r.Listen.Protocol == ProtocolHTTP ||
@@ -656,6 +833,110 @@ func validateRouteAuth(path string, r *RouteSpec) error {
 		}
 		if err := validateMTLSConfig(path+".inbound.mtls", in.MTLS); err != nil {
 			errs = append(errs, err)
+		}
+	case InboundAuthOIDC:
+		if r.Listen.Protocol != ProtocolHTTP && r.Listen.Protocol != ProtocolHTTPS {
+			errs = append(
+				errs,
+				fmt.Errorf("%s.inbound.mode \"oidc\" is only valid on http or https routes", path),
+			)
+		}
+		if in.OIDC == nil {
+			errs = append(errs, fmt.Errorf("%s.inbound.oidc is required", path))
+		} else {
+			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.OIDC.Issuer)), "https://") {
+				errs = append(errs, fmt.Errorf("%s.inbound.oidc.issuer must use https://", path))
+			}
+			if strings.TrimSpace(in.OIDC.ClientID) == "" {
+				errs = append(errs, fmt.Errorf("%s.inbound.oidc.clientID is required", path))
+			}
+			if strings.TrimSpace(in.OIDC.ClientSecretRef.Name) == "" {
+				errs = append(
+					errs,
+					fmt.Errorf("%s.inbound.oidc.clientSecretRef.name is required", path),
+				)
+			}
+			if strings.TrimSpace(in.OIDC.RedirectURL) == "" {
+				errs = append(errs, fmt.Errorf("%s.inbound.oidc.redirectURL is required", path))
+			} else if u, err := url.Parse(strings.TrimSpace(in.OIDC.RedirectURL)); err != nil ||
+				(u.Scheme != "https" && (r.Listen.Protocol != ProtocolHTTP || u.Scheme != "http")) ||
+				u.Host == "" || u.Path == "" {
+				errs = append(
+					errs,
+					fmt.Errorf("%s.inbound.oidc.redirectURL must be a valid URL with path", path),
+				)
+			}
+			if strings.TrimSpace(in.OIDC.CookieSecretRef.Name) == "" {
+				errs = append(
+					errs,
+					fmt.Errorf("%s.inbound.oidc.cookieSecretRef.name is required", path),
+				)
+			}
+		}
+	case InboundAuthOverlayIdentity:
+		if cellRole != CellRoleOverlayListener {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.inbound.mode \"overlayIdentity\" requires spec.role \"overlay-listener\"",
+					path,
+				),
+			)
+		}
+		if r.Listen.Protocol == ProtocolUDP {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.inbound.mode \"overlayIdentity\" is not supported on udp routes",
+					path,
+				),
+			)
+		}
+		if in.OverlayIdentity == nil ||
+			(len(in.OverlayIdentity.AllowedUsers) == 0 &&
+				len(in.OverlayIdentity.AllowedNodes) == 0 &&
+				len(in.OverlayIdentity.AllowedTags) == 0) {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.inbound.overlayIdentity must specify at least one of allowedUsers, allowedNodes, or allowedTags",
+					path,
+				),
+			)
+		} else {
+			for _, u := range in.OverlayIdentity.AllowedUsers {
+				if strings.TrimSpace(u) == "" {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.overlayIdentity.allowedUsers contains empty entry",
+							path,
+						),
+					)
+				}
+			}
+			for _, n := range in.OverlayIdentity.AllowedNodes {
+				if strings.TrimSpace(n) == "" {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.overlayIdentity.allowedNodes contains empty entry",
+							path,
+						),
+					)
+				}
+			}
+			for _, tag := range in.OverlayIdentity.AllowedTags {
+				if strings.TrimSpace(tag) == "" {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.overlayIdentity.allowedTags contains empty entry",
+							path,
+						),
+					)
+				}
+			}
 		}
 	default:
 		errs = append(errs, fmt.Errorf("%s.inbound.mode %q is invalid", path, in.Mode))

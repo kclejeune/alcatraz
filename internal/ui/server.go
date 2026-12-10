@@ -1,0 +1,406 @@
+package ui
+
+import (
+	"context"
+	"crypto/tls"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/audit"
+	"github.com/kclejeune/alcatraz/internal/auth"
+	"github.com/kclejeune/alcatraz/internal/driver"
+	"github.com/kclejeune/alcatraz/internal/proxy"
+	"github.com/kclejeune/alcatraz/internal/secrets"
+	"github.com/kclejeune/alcatraz/internal/source"
+	"github.com/kclejeune/alcatraz/internal/tlsutil"
+)
+
+//go:embed assets/index.html
+var uiAssets embed.FS
+
+// ModeRank returns the numeric permission level for a declarative UIMode ceiling.
+func ModeRank(mode v1alpha1.UIMode) int {
+	switch mode {
+	case v1alpha1.UIModeToggle:
+		return 1
+	case v1alpha1.UIModeRoutes:
+		return 2
+	case v1alpha1.UIModeNetworks:
+		return 3
+	case v1alpha1.UIModeAdmin:
+		return 4
+	default:
+		return 0
+	}
+}
+
+// Server serves the opt-in embedded Admin UI and ceiling-gated JSON API.
+type Server struct {
+	cfg      *v1alpha1.Cell
+	uiCfg    *v1alpha1.UISpec
+	drv      driver.Driver
+	store    *Store
+	auditor  *audit.Logger
+	onReload func()
+	logger   *slog.Logger
+}
+
+// NewServer constructs an Admin UI server.
+func NewServer(
+	cfg *v1alpha1.Cell,
+	drv driver.Driver,
+	store *Store,
+	auditor *audit.Logger,
+	onReload func(),
+	logger *slog.Logger,
+) *Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Server{
+		cfg:      cfg,
+		uiCfg:    cfg.Spec.UI,
+		drv:      drv,
+		store:    store,
+		auditor:  auditor,
+		onReload: onReload,
+		logger:   logger,
+	}
+}
+
+// Handler returns the HTTP handler for the Admin UI (without listener/TLS wrapping).
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", s.handleIndex)
+	mux.HandleFunc("GET /api/status", s.handleStatus)
+	mux.HandleFunc("GET /api/routes", s.handleListRoutes)
+	mux.HandleFunc("GET /api/audit", s.handleAudit)
+	mux.HandleFunc(
+		"POST /api/routes/{name}/toggle",
+		s.requireCeiling(v1alpha1.UIModeToggle, s.handleToggleRoute),
+	)
+	mux.HandleFunc("POST /api/routes", s.requireCeiling(v1alpha1.UIModeRoutes, s.handleAddRoute))
+	mux.HandleFunc(
+		"DELETE /api/routes/{name}",
+		s.requireCeiling(v1alpha1.UIModeRoutes, s.handleDeleteRoute),
+	)
+	mux.HandleFunc(
+		"POST /api/cell/reload",
+		s.requireCeiling(v1alpha1.UIModeNetworks, s.handleReload),
+	)
+	return mux
+}
+
+// Start binds and serves the opt-in Admin UI on its dedicated listener.
+func (s *Server) Start(
+	ctx context.Context,
+	cellBindAddr string,
+	stateDir string,
+	resolver secrets.Resolver,
+) (serve func() error, stop func(), err error) {
+	addr := net.JoinHostPort(s.uiCfg.EffectiveAddress(cellBindAddr), strconv.Itoa(s.uiCfg.Port))
+	var lc net.ListenConfig
+	rawLn, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen ui %s: %w", addr, err)
+	}
+	ln, err := source.WrapListener(rawLn, s.uiCfg.Sources)
+	if err != nil {
+		_ = rawLn.Close()
+		return nil, nil, fmt.Errorf("wrap ui listener: %w", err)
+	}
+
+	var inAuth auth.InboundAuthenticator
+	handler := s.Handler()
+	if s.uiCfg.Auth != nil && s.uiCfg.Auth.Mode != v1alpha1.InboundAuthNone {
+		if s.uiCfg.Auth.Mode == v1alpha1.InboundAuthOIDC {
+			oidcAuth, err := auth.NewOIDCAuthenticator(s.uiCfg.Auth.OIDC, resolver, nil)
+			if err != nil {
+				_ = ln.Close()
+				return nil, nil, fmt.Errorf("init ui oidc auth: %w", err)
+			}
+			handler = oidcAuth.Middleware(handler)
+		} else {
+			inAuth, err = auth.NewInbound(*s.uiCfg.Auth, resolver)
+			if err != nil {
+				_ = ln.Close()
+				return nil, nil, fmt.Errorf("init ui auth: %w", err)
+			}
+			base := handler
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, _, err := inAuth.Authenticate(r); err != nil {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				base.ServeHTTP(w, r)
+			})
+		}
+	}
+
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	if s.uiCfg.TLS != nil {
+		if s.uiCfg.TLS.ACME != nil && s.uiCfg.TLS.ACME.Enabled {
+			tlsCfg, err := proxy.NewACMETLSConfig(s.uiCfg.TLS.ACME, stateDir)
+			if err != nil {
+				_ = ln.Close()
+				return nil, nil, fmt.Errorf("init ui acme tls: %w", err)
+			}
+			srv.TLSConfig = tlsCfg
+		} else {
+			certLoader, err := tlsutil.NewCertReloader(
+				resolver,
+				s.uiCfg.TLS.CertRef,
+				s.uiCfg.TLS.KeyRef,
+				s.logger,
+			)
+			if err != nil {
+				_ = ln.Close()
+				return nil, nil, fmt.Errorf("init ui tls: %w", err)
+			}
+			srv.TLSConfig = &tls.Config{
+				MinVersion:     tls.VersionTLS12,
+				GetCertificate: certLoader.GetCertificate,
+			}
+		}
+		if inAuth != nil && inAuth.MTLSVerifier() != nil {
+			inAuth.MTLSVerifier().ApplyToTLSConfig(srv.TLSConfig)
+		}
+	}
+
+	s.logger.Info("admin UI listening", "addr", ln.Addr().String(), "mode", s.uiCfg.Mode)
+	serve = func() error {
+		if srv.TLSConfig != nil {
+			return srv.ServeTLS(ln, "", "")
+		}
+		return srv.Serve(ln)
+	}
+	stop = func() {
+		sCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sCtx)
+	}
+	return serve, stop, nil
+}
+
+func (s *Server) requireCeiling(minMode v1alpha1.UIMode, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Alcatraz-UI") != "1" {
+			http.Error(w, "missing X-Alcatraz-UI header", http.StatusForbidden)
+			return
+		}
+		if ModeRank(s.uiCfg.Mode) < ModeRank(minMode) {
+			http.Error(
+				w,
+				fmt.Sprintf("action requires ui.mode >= %s (current: %s)", minMode, s.uiCfg.Mode),
+				http.StatusForbidden,
+			)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
+	raw, err := uiAssets.ReadFile("assets/index.html")
+	if err != nil {
+		http.Error(w, "ui asset unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set(
+		"Content-Security-Policy",
+		"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'",
+	)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
+	var st driver.Status
+	if s.drv != nil {
+		st = s.drv.Status()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cell":     s.cfg.Metadata.Name,
+		"role":     s.cfg.Spec.EffectiveRole(),
+		"driver":   s.cfg.Spec.Overlay.Driver,
+		"uiMode":   s.uiCfg.Mode,
+		"up":       st.Up,
+		"nodeName": st.NodeName,
+		"peers":    st.PeerCount,
+	})
+}
+
+type routeSummary struct {
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
+	Upstream string `json:"upstream"`
+	Enabled  bool   `json:"enabled"`
+	Source   string `json:"source"` // "declarative" | "ui"
+}
+
+func (s *Server) handleListRoutes(w http.ResponseWriter, _ *http.Request) {
+	snap := s.store.Snapshot()
+	out := make([]routeSummary, 0, len(s.cfg.Spec.Routes)+len(snap.DynamicRoutes))
+	for _, r := range s.cfg.Spec.Routes {
+		enabled := r.IsEnabled()
+		if v, ok := snap.RouteToggles[r.Name]; ok {
+			enabled = v
+		}
+		out = append(out, routeSummary{
+			Name:     r.Name,
+			Protocol: string(r.Listen.Protocol),
+			Port:     r.Listen.Port,
+			Upstream: net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port)),
+			Enabled:  enabled,
+			Source:   "declarative",
+		})
+	}
+	for _, r := range snap.DynamicRoutes {
+		enabled := r.IsEnabled()
+		if v, ok := snap.RouteToggles[r.Name]; ok {
+			enabled = v
+		}
+		out = append(out, routeSummary{
+			Name:     r.Name,
+			Protocol: string(r.Listen.Protocol),
+			Port:     r.Listen.Port,
+			Upstream: net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port)),
+			Enabled:  enabled,
+			Source:   "ui",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"routes": out})
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, _ *http.Request) {
+	var events []audit.Event
+	if s.auditor != nil {
+		events = s.auditor.Recent()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+}
+
+func (s *Server) handleToggleRoute(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	defaultEnabled := true
+	found := false
+	for _, route := range s.cfg.Spec.Routes {
+		if route.Name == name {
+			defaultEnabled = route.IsEnabled()
+			found = true
+			break
+		}
+	}
+	if !found {
+		for _, route := range s.store.Snapshot().DynamicRoutes {
+			if route.Name == name {
+				defaultEnabled = route.IsEnabled()
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		http.Error(w, "route not found", http.StatusNotFound)
+		return
+	}
+	next, err := s.store.ToggleRoute(name, defaultEnabled)
+	if err != nil {
+		http.Error(w, "persist toggle failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"route": name, "enabled": next})
+}
+
+func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
+	var route v1alpha1.RouteSpec
+	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&route); err != nil {
+		http.Error(w, "invalid route payload: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(route.Name) == "" {
+		http.Error(w, "route name is required", http.StatusBadRequest)
+		return
+	}
+	for _, decl := range s.cfg.Spec.Routes {
+		if decl.Name == route.Name {
+			http.Error(w, "cannot overwrite declarative route", http.StatusConflict)
+			return
+		}
+	}
+
+	cand := *s.cfg
+	snap := s.store.Snapshot()
+	cand.Spec.Routes = make(
+		[]v1alpha1.RouteSpec,
+		0,
+		len(s.cfg.Spec.Routes)+len(snap.DynamicRoutes)+1,
+	)
+	cand.Spec.Routes = append(cand.Spec.Routes, s.cfg.Spec.Routes...)
+	for _, dyn := range snap.DynamicRoutes {
+		if dyn.Name != route.Name {
+			cand.Spec.Routes = append(cand.Spec.Routes, dyn)
+		}
+	}
+	cand.Spec.Routes = append(cand.Spec.Routes, route)
+	if err := cand.Validate(); err != nil {
+		http.Error(w, "invalid route: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if err := s.store.UpsertDynamicRoute(route); err != nil {
+		http.Error(w, "persist dynamic route failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"route": route.Name})
+}
+
+func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	for _, decl := range s.cfg.Spec.Routes {
+		if decl.Name == name {
+			http.Error(w, "cannot delete declarative route (toggle instead)", http.StatusConflict)
+			return
+		}
+	}
+	deleted, err := s.store.DeleteDynamicRoute(name)
+	if err != nil {
+		http.Error(w, "delete failed", http.StatusInternalServerError)
+		return
+	}
+	if !deleted {
+		http.Error(w, "route not found", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleReload(w http.ResponseWriter, _ *http.Request) {
+	if s.onReload != nil {
+		s.onReload()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reloaded": true})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
