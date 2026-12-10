@@ -23,9 +23,9 @@ spec:
         !has(object.spec.overlay.wireguard.peers) ||
         object.spec.overlay.wireguard.peers.all(p,
           !has(p.allowedIPs) ||
-          p.allowedIPs.all(ip, ip != '0.0.0.0/0' && ip != '::/0')
+          p.allowedIPs.all(ip, !ip.endsWith('/0') && !ip.endsWith('/1'))
         )
-      message: "WireGuard peer allowedIPs must not contain default routes (0.0.0.0/0 or ::/0)"
+      message: "WireGuard peer allowedIPs must not contain default or split-default routes (/0 or /1)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

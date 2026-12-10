@@ -121,4 +121,38 @@ func TestUIModeCeilings(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 when deleting declarative route, got %d", rec.Code)
 	}
+
+	// GET /api/routes must not panic when routes inherit cell-level spec.sources (r.Sources == nil)
+	// and must include security headers and inherited sourceCidrs.
+	recList := httptest.NewRecorder()
+	h2.ServeHTTP(recList, httptest.NewRequest(http.MethodGet, "/api/routes", nil))
+	if recList.Code != http.StatusOK {
+		t.Fatalf("expected 200 for GET /api/routes, got %d", recList.Code)
+	}
+	if recList.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing X-Content-Type-Options header on /api/routes")
+	}
+	var listResp struct {
+		Routes []routeSummary `json:"routes"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode /api/routes: %v", err)
+	}
+	if len(listResp.Routes) != 2 || len(listResp.Routes[0].SourceCIDRs) != 1 ||
+		listResp.Routes[0].SourceCIDRs[0] != "192.168.10.0/24" {
+		t.Fatalf("unexpected routes response: %+v", listResp.Routes)
+	}
+
+	// Route names containing '/' must be rejected.
+	slashRoute := validDynRoute
+	slashRoute.Name = "bad/name"
+	slashRoute.Listen.Port = 8081
+	slashBody, _ := json.Marshal(slashRoute)
+	reqSlash := httptest.NewRequest(http.MethodPost, "/api/routes", bytes.NewReader(slashBody))
+	reqSlash.Header.Set("X-Alcatraz-UI", "1")
+	recSlash := httptest.NewRecorder()
+	h2.ServeHTTP(recSlash, reqSlash)
+	if recSlash.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for route name containing '/', got %d", recSlash.Code)
+	}
 }

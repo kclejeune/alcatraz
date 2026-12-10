@@ -145,11 +145,11 @@ func parseAndValidateConfig(
 				)
 				continue
 			}
-			if p.Bits() == 0 {
+			if p.Bits() <= 1 {
 				errs = append(
 					errs,
 					fmt.Errorf(
-						"wireguard.peers[%d].allowedIPs: default route %q is forbidden",
+						"wireguard.peers[%d].allowedIPs: default or split-default route %q is forbidden",
 						i,
 						cidr,
 					),

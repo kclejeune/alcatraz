@@ -8,14 +8,14 @@ import (
 )
 
 func TestNewACMETLSConfig_ValidationAndHostAllowlist(t *testing.T) {
-	if _, err := NewACMETLSConfig(nil, t.TempDir()); err == nil {
+	if _, _, err := NewACMETLSConfig(nil, t.TempDir()); err == nil {
 		t.Fatal("expected error for nil acme config")
 	}
-	if _, err := NewACMETLSConfig(&v1alpha1.ACMEConfig{Enabled: true}, t.TempDir()); err == nil {
+	if _, _, err := NewACMETLSConfig(&v1alpha1.ACMEConfig{Enabled: true}, t.TempDir()); err == nil {
 		t.Fatal("expected error for empty acme.hosts")
 	}
 
-	tlsCfg, err := NewACMETLSConfig(&v1alpha1.ACMEConfig{
+	tlsCfg, stop, err := NewACMETLSConfig(&v1alpha1.ACMEConfig{
 		Enabled:      true,
 		Email:        "ops@example.com",
 		Hosts:        []string{"app.example.com"},
@@ -24,6 +24,8 @@ func TestNewACMETLSConfig_ValidationAndHostAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewACMETLSConfig: %v", err)
 	}
+	defer stop()
+
 	if tlsCfg.MinVersion != tls.VersionTLS12 {
 		t.Fatalf("expected MinVersion TLS 1.2, got %#x", tlsCfg.MinVersion)
 	}

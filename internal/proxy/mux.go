@@ -26,6 +26,10 @@ func NewHostMux(routes map[string]http.Handler) *HostMux {
 
 func (m *HostMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := normalizeHost(r.Host)
+	if r.TLS != nil && r.TLS.ServerName != "" && normalizeHost(r.TLS.ServerName) != host {
+		http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
+		return
+	}
 	if h, ok := m.handlers[host]; ok {
 		h.ServeHTTP(w, r)
 		return
@@ -85,4 +89,18 @@ type prefixConn struct {
 
 func (c *prefixConn) Read(p []byte) (int, error) {
 	return c.reader.Read(p)
+}
+
+func (c *prefixConn) NetConn() net.Conn {
+	return c.Conn
+}
+
+func (c *prefixConn) CloseWrite() error {
+	type halfCloser interface {
+		CloseWrite() error
+	}
+	if hc, ok := c.Conn.(halfCloser); ok {
+		return hc.CloseWrite()
+	}
+	return nil
 }

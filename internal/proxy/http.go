@@ -57,6 +57,8 @@ type L7Route struct {
 	upstreamPolicy *auth.UpstreamPolicy
 	certReloader   *tlsutil.CertReloader
 	acmeTLS        *tls.Config
+	acmeStop       func()
+	allowedHosts   map[string]struct{}
 	upstreamCA     *tls.Config
 	auditor        *audit.Logger
 	metrics        *metrics.Collector
@@ -76,6 +78,7 @@ func NewL7Route(
 	cellName string,
 	route v1alpha1.RouteSpec,
 	bindAddr string,
+	stateDir string,
 	sources *v1alpha1.SourcePolicy,
 	dialer *driver.Dialer,
 	resolver secrets.Resolver,
@@ -118,9 +121,10 @@ func NewL7Route(
 
 	var certReloader *tlsutil.CertReloader
 	var acmeTLS *tls.Config
+	var acmeStop func()
 	if route.Listen.HasTLS() {
 		if route.Listen.TLS.ACME != nil && route.Listen.TLS.ACME.Enabled {
-			acmeTLS, err = NewACMETLSConfig(route.Listen.TLS.ACME, "")
+			acmeTLS, acmeStop, err = NewACMETLSConfig(route.Listen.TLS.ACME, stateDir)
 			if err != nil {
 				return nil, fmt.Errorf("route %q acme TLS: %w", route.Name, err)
 			}
@@ -133,6 +137,16 @@ func NewL7Route(
 			)
 			if err != nil {
 				return nil, fmt.Errorf("route %q listener TLS: %w", route.Name, err)
+			}
+		}
+	}
+
+	var allowedHosts map[string]struct{}
+	if len(route.Listen.Hosts) > 0 {
+		allowedHosts = make(map[string]struct{}, len(route.Listen.Hosts))
+		for _, h := range route.Listen.Hosts {
+			if nh := normalizeHost(h); nh != "" {
+				allowedHosts[nh] = struct{}{}
 			}
 		}
 	}
@@ -178,6 +192,8 @@ func NewL7Route(
 		upstreamPolicy: upPolicy,
 		certReloader:   certReloader,
 		acmeTLS:        acmeTLS,
+		acmeStop:       acmeStop,
+		allowedHosts:   allowedHosts,
 		upstreamCA:     upTLS,
 		auditor:        auditor,
 		metrics:        m,
@@ -196,6 +212,27 @@ func (r *L7Route) Listen(ctx context.Context) (net.Addr, error) {
 	return r.ListenWith(ctx, rawLn)
 }
 
+// BuildTLSConfig returns the listener TLS configuration for this route (or nil for plain HTTP/h2c).
+func (r *L7Route) BuildTLSConfig() *tls.Config {
+	if !r.route.Listen.HasTLS() {
+		return nil
+	}
+	var tc *tls.Config
+	if r.acmeTLS != nil {
+		tc = r.acmeTLS.Clone()
+	} else {
+		tc = &tls.Config{
+			MinVersion:     tls.VersionTLS12,
+			GetCertificate: r.certReloader.GetCertificate,
+			NextProtos:     []string{"h2", "http/1.1"},
+		}
+	}
+	if mv := r.inboundAuth.MTLSVerifier(); mv != nil {
+		mv.ApplyToTLSConfig(tc)
+	}
+	return tc
+}
+
 // ListenWith wraps an externally bound listener (such as an overlay listener) for L7 serving.
 func (r *L7Route) ListenWith(ctx context.Context, rawLn net.Listener) (net.Addr, error) {
 	wrapped, err := source.WrapListener(rawLn, r.sources)
@@ -205,20 +242,8 @@ func (r *L7Route) ListenWith(ctx context.Context, rawLn net.Listener) (net.Addr,
 	}
 
 	var ln net.Listener = wrapped
-	var tc *tls.Config
-	if r.route.Listen.HasTLS() {
-		if r.acmeTLS != nil {
-			tc = r.acmeTLS.Clone()
-		} else {
-			tc = &tls.Config{
-				MinVersion:     tls.VersionTLS12,
-				GetCertificate: r.certReloader.GetCertificate,
-				NextProtos:     []string{"h2", "http/1.1"},
-			}
-		}
-		if mv := r.inboundAuth.MTLSVerifier(); mv != nil {
-			mv.ApplyToTLSConfig(tc)
-		}
+	tc := r.BuildTLSConfig()
+	if tc != nil {
 		ln = tls.NewListener(wrapped, tc)
 	}
 
@@ -254,24 +279,14 @@ func (r *L7Route) ListenWith(ctx context.Context, rawLn net.Listener) (net.Addr,
 	return rawLn.Addr(), nil
 }
 
-func (r *L7Route) Serve(ctx context.Context) error {
-	r.mu.Lock()
-	ln := r.listener
-	udpPC := r.udpConn
-	baseTLS := r.tlsCfg
-	r.mu.Unlock()
-	if ln == nil {
-		return errors.New("l7 route listener not started")
-	}
-
-	serveCtx, cancelServe := context.WithCancel(ctx)
-	defer cancelServe()
-
+// BuildHandler constructs the full HTTP/gRPC handler (including OIDC, inbound auth, host check,
+// scrubbing, tracing, and audit logging) for standalone or HostMux-shared serving.
+func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handler, func()) {
 	if r.certReloader != nil {
-		go r.certReloader.Watch(serveCtx)
+		go r.certReloader.Watch(ctx)
 	}
 	if rel := r.upstreamPolicy.MTLSReloader(); rel != nil {
-		go rel.Watch(serveCtx)
+		go rel.Watch(ctx)
 	}
 
 	dialTimeout := defaultDialTimeout
@@ -317,7 +332,6 @@ func (r *L7Route) Serve(ctx context.Context) error {
 		ForceAttemptHTTP2: r.route.Listen.Protocol == v1alpha1.ProtocolGRPC ||
 			r.upstreamCA != nil,
 	}
-	defer tr.CloseIdleConnections()
 	if r.route.Listen.Protocol == v1alpha1.ProtocolGRPC && r.upstreamCA == nil {
 		// Unencrypted HTTP/2 (h2c) to upstream gRPC server.
 		var p http.Protocols
@@ -381,6 +395,19 @@ func (r *L7Route) Serve(ctx context.Context) error {
 		defer span.End()
 		req = req.WithContext(spanCtx)
 
+		if len(r.allowedHosts) > 0 {
+			reqHost := normalizeHost(req.Host)
+			if req.TLS != nil && req.TLS.ServerName != "" &&
+				normalizeHost(req.TLS.ServerName) != reqHost {
+				http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
+				return
+			}
+			if _, ok := r.allowedHosts[reqHost]; !ok {
+				http.Error(w, "unknown host", http.StatusNotFound)
+				return
+			}
+		}
+
 		identity, stripHeaders, err := r.inboundAuth.Authenticate(req)
 		if err != nil {
 			span.SetStatus(codes.Error, "unauthorized")
@@ -400,6 +427,9 @@ func (r *L7Route) Serve(ctx context.Context) error {
 			)
 			return
 		}
+		if identity == "" {
+			identity = auth.OIDCIdentityFromContext(req.Context())
+		}
 		if identity != "" {
 			span.SetAttributes(attribute.String("alcatraz.identity", identity))
 		}
@@ -409,10 +439,8 @@ func (r *L7Route) Serve(ctx context.Context) error {
 		req = req.WithContext(context.WithValue(spanCtx, inboundStripCtxKey{}, stripHeaders))
 
 		cw := &countingResponseWriter{ResponseWriter: w, status: http.StatusOK}
-		if udpPC != nil && req.ProtoMajor < 3 {
-			if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
-				cw.Header().Set("Alt-Svc", fmt.Sprintf(`h3=":%d"; ma=2592000`, tcpAddr.Port))
-			}
+		if altSvcPort > 0 && req.ProtoMajor < 3 {
+			cw.Header().Set("Alt-Svc", fmt.Sprintf(`h3=":%d"; ma=2592000`, altSvcPort))
 		}
 		reason := "ok"
 		defer func() {
@@ -467,6 +495,41 @@ func (r *L7Route) Serve(ctx context.Context) error {
 	if r.oidcAuth != nil {
 		rootHandler = r.oidcAuth.Middleware(handler)
 	}
+	return rootHandler, tr.CloseIdleConnections
+}
+
+func (r *L7Route) Serve(ctx context.Context) error {
+	r.mu.Lock()
+	ln := r.listener
+	udpPC := r.udpConn
+	baseTLS := r.tlsCfg
+	r.mu.Unlock()
+	if ln == nil {
+		return errors.New("l7 route listener not started")
+	}
+
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	defer cancelServe()
+
+	idleTimeout := defaultIdleTimeout
+	maxHeaderBytes := defaultMaxHeaderBytes
+	if r.route.Limits != nil {
+		if r.route.Limits.IdleTimeout.Duration > 0 {
+			idleTimeout = r.route.Limits.IdleTimeout.Duration
+		}
+		if r.route.Limits.MaxHeaderBytes > 0 {
+			maxHeaderBytes = r.route.Limits.MaxHeaderBytes
+		}
+	}
+
+	altSvcPort := 0
+	if udpPC != nil {
+		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+			altSvcPort = tcpAddr.Port
+		}
+	}
+	rootHandler, closeIdle := r.BuildHandler(serveCtx, altSvcPort)
+	defer closeIdle()
 
 	// Never set http.Server.WriteTimeout so streaming gRPC, SSE, and WebSockets are not killed.
 	srv := &http.Server{
@@ -493,7 +556,7 @@ func (r *L7Route) Serve(ctx context.Context) error {
 		h3TLS := baseTLS.Clone()
 		h3TLS.NextProtos = []string{http3.NextProtoH3}
 		h3Srv = &http3.Server{
-			Handler:        handler,
+			Handler:        rootHandler,
 			TLSConfig:      h3TLS,
 			MaxHeaderBytes: maxHeaderBytes,
 			QUICConfig:     &quic.Config{MaxIdleTimeout: idleTimeout},
@@ -536,13 +599,25 @@ func (r *L7Route) Serve(ctx context.Context) error {
 	return err
 }
 
+// ReloadTLS triggers an immediate TLS certificate reload if this route uses file-backed TLS.
+func (r *L7Route) ReloadTLS() error {
+	if r.certReloader != nil {
+		return r.certReloader.Reload()
+	}
+	return nil
+}
+
 func (r *L7Route) Close() error {
 	r.mu.Lock()
 	srv := r.server
 	h3Srv := r.h3Server
 	ln := r.listener
 	udpPC := r.udpConn
+	acmeStop := r.acmeStop
 	r.mu.Unlock()
+	if acmeStop != nil {
+		acmeStop()
+	}
 	if h3Srv != nil {
 		_ = h3Srv.Close()
 	}
@@ -666,17 +741,21 @@ func (r *countingReadCloser) Read(p []byte) (int, error) {
 }
 
 func extractProxyIP(c net.Conn) string {
-	if cc, ok := c.(*source.ClientConn); ok {
-		if ip := cc.ProxyIP(); ip.IsValid() {
-			return ip.String()
-		}
+	type netConnUnwrapper interface {
+		NetConn() net.Conn
 	}
-	if tc, ok := c.(*tls.Conn); ok {
-		if cc, ok := tc.NetConn().(*source.ClientConn); ok {
+	for c != nil {
+		if cc, ok := c.(*source.ClientConn); ok {
 			if ip := cc.ProxyIP(); ip.IsValid() {
 				return ip.String()
 			}
+			return ""
 		}
+		if u, ok := c.(netConnUnwrapper); ok {
+			c = u.NetConn()
+			continue
+		}
+		break
 	}
 	return ""
 }

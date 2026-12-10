@@ -15,12 +15,10 @@ import (
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 	"github.com/kclejeune/alcatraz/internal/audit"
-	"github.com/kclejeune/alcatraz/internal/auth"
 	"github.com/kclejeune/alcatraz/internal/driver"
 	"github.com/kclejeune/alcatraz/internal/egress"
 	"github.com/kclejeune/alcatraz/internal/lifecycle"
 	"github.com/kclejeune/alcatraz/internal/metrics"
-	"github.com/kclejeune/alcatraz/internal/proxy"
 	"github.com/kclejeune/alcatraz/internal/secrets"
 	"github.com/kclejeune/alcatraz/internal/source"
 	"github.com/kclejeune/alcatraz/internal/telemetry"
@@ -233,30 +231,6 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		}()
 	}
 
-	// Start optional embedded Admin UI when spec.ui.mode != off.
-	var uiStore *ui.Store
-	if cfg.Spec.UI != nil && cfg.Spec.UI.Mode != "" && cfg.Spec.UI.Mode != v1alpha1.UIModeOff {
-		uiStore, err = ui.NewStore(opts.StateDir)
-		if err != nil {
-			return abortStartup(fmt.Errorf("init ui store: %w", err))
-		}
-		uiSrv := ui.NewServer(cfg, drv, uiStore, auditor, func() {
-			logger.Info("admin UI triggered reload")
-		}, logger)
-		serveUI, stopUI, err := uiSrv.Start(runCtx, cellBindAddr, opts.StateDir, resolver)
-		if err != nil {
-			return abortStartup(err)
-		}
-		listeners = append(listeners, stopUI)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := serveUI(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				logger.Warn("admin UI server error", "error", err)
-			}
-		}()
-	}
-
 	var overlayLn driver.OverlayListener
 	if cfg.Spec.EffectiveRole() == v1alpha1.CellRoleOverlayListener {
 		var ok bool
@@ -272,179 +246,57 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		}
 	}
 
-	effectiveRoutes := append([]v1alpha1.RouteSpec(nil), cfg.Spec.Routes...)
-	var routeToggles map[string]bool
-	if uiStore != nil {
-		snap := uiStore.Snapshot()
-		routeToggles = snap.RouteToggles
-		effectiveRoutes = append(effectiveRoutes, snap.DynamicRoutes...)
-	}
-
-	bindOverlay := func(r v1alpha1.RouteSpec) (net.Listener, error) {
-		rawLn, err := overlayLn.Listen("tcp", ":"+strconv.Itoa(r.Listen.Port))
+	// Initialize optional Admin UI store before building the route manager so UI toggles and
+	// dynamic routes reconcile live against running listeners.
+	var uiStore *ui.Store
+	if cfg.Spec.UI != nil && cfg.Spec.UI.Mode != "" && cfg.Spec.UI.Mode != v1alpha1.UIModeOff {
+		uiStore, err = ui.NewStore(opts.StateDir)
 		if err != nil {
-			return nil, fmt.Errorf(
-				"overlay listen :%d for route %q: %w",
-				r.Listen.Port,
-				r.Name,
-				err,
-			)
-		}
-		if r.Auth.Inbound.Mode == v1alpha1.InboundAuthOverlayIdentity {
-			wrapped, err := auth.WrapOverlayListener(
-				rawLn,
-				overlayLn,
-				r.Auth.Inbound.OverlayIdentity,
-				logger,
-			)
-			if err != nil {
-				_ = rawLn.Close()
-				return nil, fmt.Errorf("route %q overlayIdentity listener: %w", r.Name, err)
-			}
-			return wrapped, nil
-		}
-		return rawLn, nil
-	}
-
-	// Start declared (and UI-managed) routes.
-	for _, r := range effectiveRoutes {
-		enabled := r.IsEnabled()
-		if v, ok := routeToggles[r.Name]; ok {
-			enabled = v
-		}
-		if !enabled {
-			logger.Info("skipping disabled route", "route", r.Name)
-			continue
-		}
-		effSources := r.EffectiveSources(cfg.Spec.Sources)
-		bindAddr := r.EffectiveAddress(cellBindAddr)
-
-		switch r.Listen.Protocol {
-		case v1alpha1.ProtocolTCP:
-			tcpRoute := proxy.NewTCPRoute(
-				cfg.Metadata.Name,
-				r,
-				bindAddr,
-				effSources,
-				dialer,
-				auditor,
-				collector,
-				tp,
-				logger,
-			)
-			if overlayLn != nil {
-				ovLn, err := bindOverlay(r)
-				if err != nil {
-					return abortStartup(err)
-				}
-				if _, err := tcpRoute.ListenWith(ovLn); err != nil {
-					return abortStartup(err)
-				}
-			} else if _, err := tcpRoute.Listen(runCtx); err != nil {
-				return abortStartup(err)
-			}
-			listeners = append(listeners, func() { _ = tcpRoute.Close() })
-			wg.Add(1)
-			go func(name string) {
-				defer wg.Done()
-				if err := tcpRoute.Serve(runCtx); err != nil {
-					logger.Warn("tcp route error", "route", name, "error", err)
-				}
-			}(r.Name)
-
-		case v1alpha1.ProtocolUDP:
-			udpRoute, err := proxy.NewUDPRoute(
-				cfg.Metadata.Name,
-				r,
-				bindAddr,
-				effSources,
-				dialer,
-				auditor,
-				collector,
-				tp,
-				logger,
-			)
-			if err != nil {
-				return abortStartup(err)
-			}
-			if _, err := udpRoute.Listen(runCtx); err != nil {
-				return abortStartup(err)
-			}
-			listeners = append(listeners, func() { _ = udpRoute.Close() })
-			wg.Add(1)
-			go func(name string) {
-				defer wg.Done()
-				if err := udpRoute.Serve(runCtx); err != nil {
-					logger.Warn("udp route error", "route", name, "error", err)
-				}
-			}(r.Name)
-
-		case v1alpha1.ProtocolTLSPassthrough:
-			sniRoute := proxy.NewTLSPassthroughRoute(
-				cfg.Metadata.Name,
-				r,
-				bindAddr,
-				effSources,
-				dialer,
-				auditor,
-				collector,
-				tp,
-				logger,
-			)
-			if _, err := sniRoute.Listen(runCtx); err != nil {
-				return abortStartup(err)
-			}
-			listeners = append(listeners, func() { _ = sniRoute.Close() })
-			wg.Add(1)
-			go func(name string) {
-				defer wg.Done()
-				if err := sniRoute.Serve(runCtx); err != nil {
-					logger.Warn("tls-passthrough route error", "route", name, "error", err)
-				}
-			}(r.Name)
-
-		case v1alpha1.ProtocolHTTP, v1alpha1.ProtocolHTTPS, v1alpha1.ProtocolGRPC:
-			l7Route, err := proxy.NewL7Route(
-				cfg.Metadata.Name,
-				r,
-				bindAddr,
-				effSources,
-				dialer,
-				resolver,
-				auditor,
-				collector,
-				tp,
-				logger,
-			)
-			if err != nil {
-				return abortStartup(err)
-			}
-			if overlayLn != nil {
-				ovLn, err := bindOverlay(r)
-				if err != nil {
-					return abortStartup(err)
-				}
-				if _, err := l7Route.ListenWith(runCtx, ovLn); err != nil {
-					return abortStartup(err)
-				}
-			} else if _, err := l7Route.Listen(runCtx); err != nil {
-				return abortStartup(err)
-			}
-			listeners = append(listeners, func() { _ = l7Route.Close() })
-			wg.Add(1)
-			go func(name string) {
-				defer wg.Done()
-				if err := l7Route.Serve(runCtx); err != nil {
-					logger.Warn("l7 route error", "route", name, "error", err)
-				}
-			}(r.Name)
-
-		default:
-			return abortStartup(
-				fmt.Errorf("route %q: unsupported protocol %q", r.Name, r.Listen.Protocol),
-			)
+			return abortStartup(fmt.Errorf("init ui store: %w", err))
 		}
 	}
+
+	rm := &routeManager{
+		cfg:          cfg,
+		cellBindAddr: cellBindAddr,
+		stateDir:     opts.StateDir,
+		dialer:       dialer,
+		overlayLn:    overlayLn,
+		resolver:     resolver,
+		auditor:      auditor,
+		collector:    collector,
+		tp:           tp,
+		uiStore:      uiStore,
+		logger:       logger,
+	}
+
+	if uiStore != nil {
+		uiStore.SetOnChange(func() {
+			if rErr := rm.Reconcile(runCtx); rErr != nil {
+				logger.Warn("live route reconcile failed", "error", rErr)
+			}
+		})
+		uiSrv := ui.NewServer(cfg, drv, uiStore, auditor, func() {
+			rm.ReloadTLS()
+		}, logger)
+		serveUI, stopUI, err := uiSrv.Start(runCtx, cellBindAddr, opts.StateDir, resolver)
+		if err != nil {
+			return abortStartup(err)
+		}
+		listeners = append(listeners, stopUI)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := serveUI(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Warn("admin UI server error", "error", err)
+			}
+		}()
+	}
+
+	if err := rm.Reconcile(runCtx); err != nil {
+		return abortStartup(err)
+	}
+	listeners = append(listeners, rm.StopAll)
 
 	<-runCtx.Done()
 	for _, stop := range listeners {
