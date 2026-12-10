@@ -99,11 +99,11 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 			continue
 		}
 		eff := r.EffectiveSources(cell.Spec.Sources)
-		addPort := func(proto, suffix string) {
+		addPort := func(proto, _ string) {
 			pk := portKey{port: r.Listen.Port, proto: proto}
 			if _, dup := seenPorts[pk]; !dup {
 				seenPorts[pk] = struct{}{}
-				pName := sanitizePortName(r.Name, suffix)
+				pName := fmt.Sprintf("%s-%d", strings.ToLower(proto), r.Listen.Port)
 				containerPorts = append(containerPorts, map[string]any{
 					"name":          pName,
 					"containerPort": r.Listen.Port,
@@ -605,13 +605,4 @@ func filterIPv6(prefixes []string) []string {
 		}
 	}
 	return out
-}
-
-func sanitizePortName(name, suffix string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
-	maxBase := 15 - len(suffix)
-	if maxBase > 0 && len(name) > maxBase {
-		name = name[:maxBase]
-	}
-	return strings.Trim(name, "-") + suffix
 }

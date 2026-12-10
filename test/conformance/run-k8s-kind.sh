@@ -41,9 +41,9 @@ kubectl -n alcatraz-system patch deployment/alcatraz-warden --type=json -p='[
 kubectl -n alcatraz-system rollout status deployment/alcatraz-warden --timeout=90s
 
 echo "==> Creating restricted cell namespace"
-kubectl create namespace alcatraz-test
-kubectl label namespace alcatraz-test pod-security.kubernetes.io/enforce=restricted
-kubectl -n alcatraz-test create secret generic wg-key --from-literal=privateKey='cGxhY2Vob2xkZXIta2V5'
+kubectl create namespace alcatraz-cells
+kubectl label namespace alcatraz-cells pod-security.kubernetes.io/enforce=restricted
+kubectl -n alcatraz-cells create secret generic wg-key --from-literal=privateKey='cGxhY2Vob2xkZXIta2V5'
 
 echo "==> Verifying ValidatingAdmissionPolicy rejects default-route WireGuard Cell"
 if kubectl apply -f - <<'EOF'
@@ -51,7 +51,7 @@ apiVersion: alcatraz.kclj.io/v1alpha1
 kind: Cell
 metadata:
   name: bad-wg
-  namespace: alcatraz-test
+  namespace: alcatraz-cells
 spec:
   overlay:
     driver: wireguard
@@ -82,7 +82,7 @@ apiVersion: alcatraz.kclj.io/v1alpha1
 kind: Cell
 metadata:
   name: good-wg
-  namespace: alcatraz-test
+  namespace: alcatraz-cells
 spec:
   enabled: true
   health: { port: 8081, sources: { cidrs: ["10.244.0.0/16"] } }
@@ -107,16 +107,16 @@ EOF
 
 echo "==> Waiting for warden reconciliation"
 for _ in $(seq 1 30); do
-  if kubectl -n alcatraz-test get deployment alcatraz-good-wg >/dev/null 2>&1 &&
-     kubectl -n alcatraz-test get service alcatraz-good-wg >/dev/null 2>&1 &&
-     kubectl -n alcatraz-test get networkpolicy alcatraz-good-wg-isolation >/dev/null 2>&1; then
+  if kubectl -n alcatraz-cells get deployment alcatraz-good-wg >/dev/null 2>&1 &&
+     kubectl -n alcatraz-cells get service alcatraz-good-wg >/dev/null 2>&1 &&
+     kubectl -n alcatraz-cells get networkpolicy alcatraz-good-wg-isolation >/dev/null 2>&1; then
     break
   fi
   sleep 2
 done
 
-kubectl -n alcatraz-test get serviceaccount alcatraz-good-wg -o jsonpath='{.automountServiceAccountToken}' | grep -qx 'false'
-kubectl -n alcatraz-test get deployment alcatraz-good-wg -o jsonpath='{.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}' | grep -qx 'true'
-kubectl -n alcatraz-test get networkpolicy alcatraz-good-wg-isolation >/dev/null
+kubectl -n alcatraz-cells get serviceaccount alcatraz-good-wg -o jsonpath='{.automountServiceAccountToken}' | grep -qx 'false'
+kubectl -n alcatraz-cells get deployment alcatraz-good-wg -o jsonpath='{.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}' | grep -qx 'true'
+kubectl -n alcatraz-cells get networkpolicy alcatraz-good-wg-isolation >/dev/null
 
 echo "==> Kubernetes kind conformance passed!"

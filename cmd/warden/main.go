@@ -72,9 +72,11 @@ func main() {
 				plan.NetworkPolicy,
 				plan.ConfigMap,
 				plan.ServiceAccount,
-				plan.Service,
-				plan.Deployment,
 			}
+			if plan.Service != nil {
+				docs = append(docs, plan.Service)
+			}
+			docs = append(docs, plan.Deployment)
 			printed := 0
 			for _, doc := range docs {
 				if doc == nil {
