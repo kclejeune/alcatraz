@@ -4,28 +4,37 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Alcatraz Cell UI</title>
-    <link href="/_app/immutable/entry/start.buxZvQYl.js" rel="modulepreload">
-		<link href="/_app/immutable/chunks/BbeZJy_o.js" rel="modulepreload">
-		<link href="/_app/immutable/chunks/j6R7GDXn.js" rel="modulepreload">
-		<link href="/_app/immutable/entry/app.CudjyJr7.js" rel="modulepreload">
-		<link href="/_app/immutable/chunks/BXM3DVHq.js" rel="modulepreload">
-		<link href="/_app/immutable/nodes/0._Mh9wkul.js" rel="modulepreload">
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('alcatraz-theme') || 'system';
+          var dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', dark);
+        } catch (e) {}
+      })();
+    </script>
+    <link href="/_app/immutable/entry/start.CHbuq_mp.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/DX3V1Goq.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/C-ZV-iK-.js" rel="modulepreload">
+		<link href="/_app/immutable/entry/app.DjDsxijX.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/BLPVewUA.js" rel="modulepreload">
+		<link href="/_app/immutable/nodes/0.Bn0nbly9.js" rel="modulepreload">
 		
-		<link href="/_app/immutable/assets/0.BOmL3CIb.css" rel="stylesheet">
+		<link href="/_app/immutable/assets/0.B98c0rwx.css" rel="stylesheet">
   </head>
-  <body class="min-h-screen bg-zinc-50 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100">
+  <body class="min-h-screen bg-slate-50 text-slate-900 antialiased transition-colors dark:bg-zinc-950 dark:text-zinc-100">
     <div style="display: contents">
 			<script>
 				{
-					__sveltekit_12pfere = {
+					__sveltekit_2qcxf = {
 						base: ""
 					};
 
 					const element = document.currentScript.parentElement;
 
 					Promise.all([
-						import("/_app/immutable/entry/start.buxZvQYl.js"),
-						import("/_app/immutable/entry/app.CudjyJr7.js")
+						import("/_app/immutable/entry/start.CHbuq_mp.js"),
+						import("/_app/immutable/entry/app.DjDsxijX.js")
 					]).then(([kit, app]) => {
 						kit.start(app, element);
 					});

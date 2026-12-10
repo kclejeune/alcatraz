@@ -1,6 +1,23 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, hasCeiling, type AuditEvent, type CellStatusResponse, type RouteSummary } from '$lib/api';
+  import {
+    api,
+    hasCeiling,
+    type AuditEvent,
+    type CellStatusResponse,
+    type NewRouteInput,
+    type RouteSummary,
+  } from '$lib/api';
+  import AddRouteModal from '$lib/components/AddRouteModal.svelte';
+  import RouteDrawer from '$lib/components/RouteDrawer.svelte';
+  import RouteSwitch from '$lib/components/RouteSwitch.svelte';
+  import TopologyGraph from '$lib/components/TopologyGraph.svelte';
+
+  type Tab = 'topology' | 'routes' | 'audit';
+  type ThemePref = 'system' | 'light' | 'dark';
+
+  let activeTab = $state<Tab>('topology');
+  let themePref = $state<ThemePref>('system');
 
   let status = $state<CellStatusResponse | null>(null);
   let routes = $state<RouteSummary[]>([]);
@@ -8,19 +25,30 @@
   let errorMsg = $state<string | null>(null);
   let noticeMsg = $state<string | null>(null);
   let loading = $state(true);
-  let auditFilter = $state('');
 
-  // Dynamic route creation form state (visible when uiMode >= routes).
-  let showAddForm = $state(false);
-  let newName = $state('');
-  let newProtocol = $state('tcp');
-  let newPort = $state(8080);
-  let newUpstreamHost = $state('');
-  let newUpstreamPort = $state(80);
+  let routeFilter = $state('');
+  let auditFilter = $state('');
+  let selectedRouteName = $state<string | null>(null);
+  let showAddModal = $state(false);
 
   let canToggle = $derived(hasCeiling(status?.uiMode, 'toggle'));
   let canManageRoutes = $derived(hasCeiling(status?.uiMode, 'routes'));
   let canReload = $derived(hasCeiling(status?.uiMode, 'networks'));
+
+  let enabledRoutesCount = $derived(routes.filter((r) => r.enabled).length);
+  let selectedRoute = $derived(routes.find((r) => r.name === selectedRouteName) ?? null);
+
+  let filteredRoutes = $derived.by(() => {
+    const q = routeFilter.trim().toLowerCase();
+    if (!q) return routes;
+    return routes.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.protocol.toLowerCase().includes(q) ||
+        r.upstream.toLowerCase().includes(q) ||
+        String(r.port).includes(q),
+    );
+  });
 
   let filteredEvents = $derived.by(() => {
     const q = auditFilter.trim().toLowerCase();
@@ -34,6 +62,24 @@
         ev.closeReason?.toLowerCase().includes(q),
     );
   });
+
+  function applyTheme(pref: ThemePref) {
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const isDark = pref === 'dark' || (pref === 'system' && prefersDark);
+    document.documentElement.classList.toggle('dark', isDark);
+  }
+
+  function cycleTheme() {
+    const order: ThemePref[] = ['system', 'light', 'dark'];
+    const next = order[(order.indexOf(themePref) + 1) % order.length];
+    themePref = next;
+    try {
+      localStorage.setItem('alcatraz-theme', next);
+    } catch {
+      // ignore storage restrictions
+    }
+    applyTheme(next);
+  }
 
   async function refresh() {
     try {
@@ -60,23 +106,15 @@
     }
   }
 
-  async function handleAddRoute(e: SubmitEvent) {
-    e.preventDefault();
+  async function handleAddRoute(input: NewRouteInput) {
     noticeMsg = null;
     try {
-      await api.addRoute({
-        name: newName.trim(),
-        listen: { port: Number(newPort), protocol: newProtocol },
-        upstream: { host: newUpstreamHost.trim(), port: Number(newUpstreamPort) },
-        auth: { inbound: { mode: 'none' } },
-      });
-      noticeMsg = `Added dynamic route "${newName.trim()}".`;
-      newName = '';
-      newUpstreamHost = '';
-      showAddForm = false;
+      await api.addRoute(input);
+      noticeMsg = `Added dynamic route "${input.name}".`;
       await refresh();
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : String(err);
+      throw err;
     }
   }
 
@@ -84,6 +122,7 @@
     noticeMsg = null;
     try {
       await api.deleteRoute(name);
+      if (selectedRouteName === name) selectedRouteName = null;
       noticeMsg = `Deleted dynamic route "${name}".`;
       await refresh();
     } catch (err) {
@@ -102,17 +141,37 @@
   }
 
   onMount(() => {
+    try {
+      const saved = localStorage.getItem('alcatraz-theme');
+      if (saved === 'light' || saved === 'dark' || saved === 'system') {
+        themePref = saved;
+      }
+    } catch {
+      // ignore
+    }
+    applyTheme(themePref);
+
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSchemeChange = () => {
+      if (themePref === 'system') applyTheme('system');
+    };
+    mq.addEventListener('change', onSchemeChange);
+
     refresh();
     const timer = setInterval(refresh, 5000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      mq.removeEventListener('change', onSchemeChange);
+    };
   });
 </script>
 
-<div class="min-h-screen flex flex-col">
-  <header class="sticky top-0 z-20 border-b border-zinc-200 bg-white/85 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/85">
-    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-      <div class="flex items-center gap-2.5">
-        <svg viewBox="0 0 100 100" class="h-5 w-5 text-sky-700 dark:text-sky-400" aria-hidden="true">
+<div class="flex min-h-screen flex-col">
+  <!-- Header -->
+  <header class="sticky top-0 z-20 border-b border-slate-200 bg-white/85 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/85">
+    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
+      <div class="flex min-w-0 items-center gap-2.5">
+        <svg viewBox="0 0 100 100" class="h-5 w-5 shrink-0 text-sky-700 dark:text-sky-400" aria-hidden="true">
           <path fill="currentColor" d="M20 12H56C62.6 12 68 17.4 68 24V34H58V24C58 22.9 57.1 22 56 22H20C18.9 22 18 22.9 18 24V76C18 77.1 18.9 78 20 78H56C57.1 78 58 77.1 58 76V66H68V76C68 82.6 62.6 88 56 88H20C13.4 88 8 82.6 8 76V24C8 17.4 13.4 12 20 12Z" />
           <path fill="currentColor" d="M27 20H35V80H27V20Z" />
           <path fill="currentColor" d="M43 20H51V80H43V20Z" />
@@ -120,31 +179,59 @@
         </svg>
         <span class="font-semibold tracking-tight">Alcatraz</span>
         {#if status}
-          <span class="rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-800">
+          <span class="chip chip-neutral gap-1.5 rounded-full">
+            <span class="h-1.5 w-1.5 rounded-full {status.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
             {status.cell}
           </span>
         {/if}
       </div>
 
-      <div class="flex items-center gap-2.5 text-xs">
+      <div class="flex shrink-0 items-center gap-2 text-xs">
         {#if status}
-          <span class="text-zinc-500 dark:text-zinc-400">
-            Ceiling: <code class="font-mono font-medium text-zinc-900 dark:text-zinc-100">{status.uiMode}</code>
+          <span class="hidden text-slate-500 sm:inline dark:text-zinc-400">
+            Ceiling: <code class="font-mono font-medium text-slate-900 dark:text-zinc-100">{status.uiMode}</code>
           </span>
         {/if}
+
+        <button
+          type="button"
+          onclick={cycleTheme}
+          title="Theme: {themePref} (click to cycle)"
+          aria-label="Theme: {themePref}"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+        >
+          {#if themePref === 'dark'}
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          {:else if themePref === 'light'}
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="5" />
+              <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" stroke-linecap="round" />
+            </svg>
+          {:else}
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="14" rx="2" />
+              <path d="M8 21h8M12 17v4" stroke-linecap="round" />
+            </svg>
+          {/if}
+          <span class="hidden capitalize sm:inline">{themePref}</span>
+        </button>
+
         {#if canReload}
           <button
             type="button"
             onclick={handleReload}
-            class="rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            class="hidden rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 sm:inline-flex dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
           >
             Reload TLS
           </button>
         {/if}
+
         <button
           type="button"
           onclick={refresh}
-          class="rounded-md bg-sky-700 px-2.5 py-1 font-medium text-white hover:bg-sky-800 dark:bg-sky-600 dark:hover:bg-sky-500"
+          class="rounded-lg bg-sky-700 px-3 py-1.5 font-medium text-white hover:bg-sky-800 dark:bg-sky-600 dark:hover:bg-sky-500"
         >
           Refresh
         </button>
@@ -152,193 +239,300 @@
     </div>
   </header>
 
-  <main class="mx-auto w-full max-w-6xl flex-1 space-y-6 px-4 py-6 sm:px-6">
+  <main class="mx-auto w-full max-w-6xl flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-6">
     {#if errorMsg}
-      <div class="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
+      <div class="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
         {errorMsg}
       </div>
     {/if}
     {#if noticeMsg}
-      <div class="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
+      <div class="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
         {noticeMsg}
       </div>
     {/if}
 
-    <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="font-mono text-[11px] uppercase tracking-wider text-zinc-500">Driver</div>
-        <div class="mt-1 text-lg font-semibold">{status?.driver ?? (loading ? '...' : '-')}</div>
+    <!-- KPI Strip -->
+    <section class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div class="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Driver</div>
+        <div class="mt-1 text-base font-semibold sm:text-lg">{status?.driver ?? (loading ? '...' : '-')}</div>
       </div>
-      <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="font-mono text-[11px] uppercase tracking-wider text-zinc-500">Status</div>
-        <div class="mt-1 text-lg font-semibold {status?.up ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}">
-          {status ? (status.up ? 'Up' : 'Down') : '...'}
+      <div class="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Status</div>
+        <div class="mt-1 flex items-center gap-2 text-base font-semibold sm:text-lg {status?.up ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}">
+          <span class="h-2 w-2 rounded-full {status?.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
+          {status ? (status.up ? 'Connected' : 'Down') : '...'}
         </div>
       </div>
-      <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="font-mono text-[11px] uppercase tracking-wider text-zinc-500">Overlay Peers</div>
-        <div class="mt-1 font-mono text-lg font-semibold">{status?.peers ?? '-'}</div>
+      <div class="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Peers</div>
+        <div class="mt-1 font-mono text-base font-semibold sm:text-lg">{status?.peers ?? '-'}</div>
       </div>
-      <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="font-mono text-[11px] uppercase tracking-wider text-zinc-500">Role</div>
-        <div class="mt-1 font-mono text-sm font-semibold">{status?.role ?? '-'}</div>
+      <div class="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Active Routes</div>
+        <div class="mt-1 font-mono text-base font-semibold sm:text-lg">
+          {enabledRoutesCount} <span class="text-xs font-normal text-slate-400">/ {routes.length}</span>
+        </div>
       </div>
     </section>
 
-    <section class="rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-      <div class="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-        <h2 class="font-mono text-xs font-semibold uppercase tracking-wider text-zinc-500">Routes</h2>
-        {#if canManageRoutes}
-          <button
-            type="button"
-            onclick={() => (showAddForm = !showAddForm)}
-            class="rounded-md bg-sky-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-800 dark:bg-sky-600"
-          >
-            {showAddForm ? 'Cancel' : 'Add dynamic route'}
-          </button>
-        {/if}
-      </div>
+    <!-- View Tabs + Primary Action -->
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 dark:border-zinc-800">
+      <nav class="flex gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Dashboard views">
+        <button
+          type="button"
+          onclick={() => (activeTab = 'topology')}
+          class="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors {activeTab === 'topology'
+            ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+            : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
+        >
+          Topology
+        </button>
+        <button
+          type="button"
+          onclick={() => (activeTab = 'routes')}
+          class="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors {activeTab === 'routes'
+            ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+            : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
+        >
+          Routes ({routes.length})
+        </button>
+        <button
+          type="button"
+          onclick={() => (activeTab = 'audit')}
+          class="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors {activeTab === 'audit'
+            ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+            : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
+        >
+          Audit ({events.length})
+        </button>
+      </nav>
 
-      {#if showAddForm && canManageRoutes}
-        <form onsubmit={handleAddRoute} class="grid gap-3 border-b border-zinc-200 bg-zinc-50 p-4 sm:grid-cols-5 dark:border-zinc-800 dark:bg-zinc-950">
-          <input
-            bind:value={newName}
-            required
-            placeholder="route-name"
-            class="rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-900"
-          />
-          <select
-            bind:value={newProtocol}
-            class="rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-900"
-          >
-            <option value="tcp">tcp</option>
-            <option value="udp">udp</option>
-            <option value="http">http</option>
-          </select>
-          <input
-            type="number"
-            bind:value={newPort}
-            min="1"
-            max="65535"
-            required
-            placeholder="listen port"
-            class="rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-900"
-          />
-          <div class="flex gap-1.5">
-            <input
-              bind:value={newUpstreamHost}
-              required
-              placeholder="upstream host"
-              class="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-900"
-            />
-            <input
-              type="number"
-              bind:value={newUpstreamPort}
-              min="1"
-              max="65535"
-              required
-              class="w-20 rounded-md border border-zinc-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-900"
-            />
-          </div>
-          <button type="submit" class="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800">
-            Save route
-          </button>
-        </form>
+      {#if canManageRoutes}
+        <button
+          type="button"
+          onclick={() => (showAddModal = true)}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-800 dark:bg-sky-600 dark:hover:bg-sky-500"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+          </svg>
+          Add Route
+        </button>
       {/if}
+    </div>
 
-      <div class="overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="border-b border-zinc-200 text-xs text-zinc-500 dark:border-zinc-800">
-            <tr>
-              <th class="px-4 py-2.5 font-medium">Name</th>
-              <th class="px-4 py-2.5 font-medium">Listen</th>
-              <th class="px-4 py-2.5 font-medium">Upstream</th>
-              <th class="px-4 py-2.5 font-medium">Origin</th>
-              <th class="px-4 py-2.5 font-medium">State</th>
-              <th class="px-4 py-2.5 font-medium text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-zinc-200 dark:divide-zinc-800">
-            {#each routes as route (route.name)}
-              <tr>
-                <td class="px-4 py-2.5 font-mono text-xs font-medium">{route.name}</td>
-                <td class="px-4 py-2.5 font-mono text-xs">{route.protocol}:{route.port}</td>
-                <td class="px-4 py-2.5 font-mono text-xs">{route.upstream}</td>
-                <td class="px-4 py-2.5 text-xs text-zinc-500">{route.source}</td>
-                <td class="px-4 py-2.5 text-xs">
-                  <span class={route.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-400'}>
-                    {route.enabled ? 'enabled' : 'disabled'}
-                  </span>
-                </td>
-                <td class="px-4 py-2.5 text-right space-x-2">
-                  <button
-                    type="button"
-                    disabled={!canToggle}
-                    onclick={() => handleToggle(route.name)}
-                    class="rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800"
-                  >
-                    {route.enabled ? 'Disable' : 'Enable'}
-                  </button>
-                  {#if route.source === 'ui' && canManageRoutes}
-                    <button
-                      type="button"
-                      onclick={() => handleDeleteRoute(route.name)}
-                      class="rounded-md border border-red-300 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
-                    >
-                      Delete
-                    </button>
-                  {/if}
-                </td>
-              </tr>
-            {:else}
-              <tr>
-                <td colspan="6" class="px-4 py-6 text-center text-xs text-zinc-500">No routes configured.</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-        <h2 class="font-mono text-xs font-semibold uppercase tracking-wider text-zinc-500">Recent Audit Events</h2>
-        <input
-          bind:value={auditFilter}
-          placeholder="Filter by route, source, identity..."
-          class="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+    <!-- TOPOLOGY TAB -->
+    {#if activeTab === 'topology'}
+      <section class="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
+        <TopologyGraph
+          {status}
+          {routes}
+          selectedRoute={selectedRouteName}
+          {canToggle}
+          onselect={(r) => (selectedRouteName = r.name)}
+          ontoggle={handleToggle}
         />
-      </div>
-      <div class="overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="border-b border-zinc-200 text-xs text-zinc-500 dark:border-zinc-800">
-            <tr>
-              <th class="px-4 py-2.5 font-medium">Timestamp</th>
-              <th class="px-4 py-2.5 font-medium">Route</th>
-              <th class="px-4 py-2.5 font-medium">Source</th>
-              <th class="px-4 py-2.5 font-medium">Identity</th>
-              <th class="px-4 py-2.5 font-medium">Bytes (in/out)</th>
-              <th class="px-4 py-2.5 font-medium">Result</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-zinc-200 dark:divide-zinc-800">
-            {#each filteredEvents as ev, idx (`${ev.timestamp}-${idx}`)}
+      </section>
+    {/if}
+
+    <!-- ROUTES TAB -->
+    {#if activeTab === 'routes'}
+      <section class="rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
+          <h2 class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+            Proxy Routes
+          </h2>
+          <input
+            bind:value={routeFilter}
+            placeholder="Filter routes..."
+            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-sky-600 focus:outline-none sm:w-56 dark:border-zinc-700 dark:bg-zinc-950"
+          />
+        </div>
+
+        <!-- Desktop Table -->
+        <div class="hidden overflow-x-auto md:block">
+          <table class="w-full text-left text-sm">
+            <thead class="border-b border-slate-200 text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
               <tr>
-                <td class="px-4 py-2 font-mono text-xs text-zinc-500">{ev.timestamp}</td>
-                <td class="px-4 py-2 font-mono text-xs">{ev.route}</td>
-                <td class="px-4 py-2 font-mono text-xs">{ev.source}</td>
-                <td class="px-4 py-2 text-xs">{ev.identity || '-'}</td>
-                <td class="px-4 py-2 font-mono text-xs">{ev.bytesIn} / {ev.bytesOut}</td>
-                <td class="px-4 py-2 font-mono text-xs">{ev.closeReason || ev.status || '-'}</td>
+                <th class="px-4 py-2.5 font-medium">Route</th>
+                <th class="px-4 py-2.5 font-medium">Listen</th>
+                <th class="px-4 py-2.5 font-medium">Upstream</th>
+                <th class="px-4 py-2.5 font-medium">Auth</th>
+                <th class="px-4 py-2.5 font-medium">Origin</th>
+                <th class="px-4 py-2.5 text-right font-medium">Active</th>
               </tr>
-            {:else}
+            </thead>
+            <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
+              {#each filteredRoutes as route (route.name)}
+                <tr
+                  onclick={() => (selectedRouteName = route.name)}
+                  class="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-zinc-800/50"
+                >
+                  <td class="px-4 py-3 font-mono text-xs font-semibold">{route.name}</td>
+                  <td class="px-4 py-3 font-mono text-xs">{route.protocol}:{route.port}</td>
+                  <td class="px-4 py-3 font-mono text-xs text-slate-600 dark:text-zinc-300">{route.upstream}</td>
+                  <td class="px-4 py-3 font-mono text-xs text-slate-500 dark:text-zinc-400">{route.authMode || 'none'}</td>
+                  <td class="px-4 py-3 text-xs">
+                    <span class="chip chip-neutral rounded-full text-[10px]">
+                      {route.source}
+                    </span>
+                  </td>
+                  <td class="px-4 py-3 text-right">
+                    <div class="inline-flex items-center justify-end gap-2">
+                      <RouteSwitch
+                        checked={route.enabled}
+                        disabled={!canToggle}
+                        label="Toggle route {route.name}"
+                        ontoggle={() => handleToggle(route.name)}
+                      />
+                    </div>
+                  </td>
+                </tr>
+              {:else}
+                <tr>
+                  <td colspan="6" class="px-4 py-8 text-center text-xs text-slate-500 dark:text-zinc-400">
+                    No matching routes.
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Mobile Route Cards -->
+        <div class="divide-y divide-slate-200 md:hidden dark:divide-zinc-800">
+          {#each filteredRoutes as route (route.name)}
+            <div
+              role="button"
+              tabindex="0"
+              onclick={() => (selectedRouteName = route.name)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  selectedRouteName = route.name;
+                }
+              }}
+              class="flex items-center justify-between gap-3 p-4"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span class="truncate font-mono text-xs font-semibold">{route.name}</span>
+                  <span class="chip chip-neutral text-[10px] uppercase">
+                    {route.protocol}
+                  </span>
+                </div>
+                <div class="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                  :{route.port} → {route.upstream}
+                </div>
+              </div>
+              <RouteSwitch
+                checked={route.enabled}
+                disabled={!canToggle}
+                label="Toggle route {route.name}"
+                ontoggle={() => handleToggle(route.name)}
+              />
+            </div>
+          {:else}
+            <div class="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">No matching routes.</div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    <!-- AUDIT LOG TAB -->
+    {#if activeTab === 'audit'}
+      <section class="rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
+          <h2 class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+            Audit Log
+          </h2>
+          <input
+            bind:value={auditFilter}
+            placeholder="Filter by route, source, identity..."
+            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-sky-600 focus:outline-none sm:w-64 dark:border-zinc-700 dark:bg-zinc-950"
+          />
+        </div>
+
+        <!-- Desktop Audit Table -->
+        <div class="hidden overflow-x-auto md:block">
+          <table class="w-full text-left text-sm">
+            <thead class="border-b border-slate-200 text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
               <tr>
-                <td colspan="6" class="px-4 py-6 text-center text-xs text-zinc-500">No audit events recorded yet.</td>
+                <th class="px-4 py-2.5 font-medium">Timestamp</th>
+                <th class="px-4 py-2.5 font-medium">Route</th>
+                <th class="px-4 py-2.5 font-medium">Source</th>
+                <th class="px-4 py-2.5 font-medium">Identity</th>
+                <th class="px-4 py-2.5 font-medium">Bytes (in/out)</th>
+                <th class="px-4 py-2.5 font-medium">Result</th>
               </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    </section>
+            </thead>
+            <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
+              {#each filteredEvents as ev, idx (`${ev.timestamp}-${idx}`)}
+                <tr>
+                  <td class="px-4 py-2.5 font-mono text-xs text-slate-500 dark:text-zinc-400">{ev.timestamp}</td>
+                  <td class="px-4 py-2.5 font-mono text-xs font-medium">{ev.route}</td>
+                  <td class="px-4 py-2.5 font-mono text-xs">{ev.source}</td>
+                  <td class="px-4 py-2.5 text-xs">{ev.identity || '-'}</td>
+                  <td class="px-4 py-2.5 font-mono text-xs">{ev.bytesIn} / {ev.bytesOut}</td>
+                  <td class="px-4 py-2.5 font-mono text-xs">
+                    <span class="chip {ev.closeReason === 'ok' ? 'chip-emerald' : 'chip-red'}">
+                      {ev.status || ev.closeReason || '-'}
+                    </span>
+                  </td>
+                </tr>
+              {:else}
+                <tr>
+                  <td colspan="6" class="px-4 py-8 text-center text-xs text-slate-500 dark:text-zinc-400">
+                    No audit events recorded yet.
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Mobile Audit Cards -->
+        <div class="divide-y divide-slate-200 md:hidden dark:divide-zinc-800">
+          {#each filteredEvents as ev, idx (`${ev.timestamp}-${idx}`)}
+            <div class="space-y-1 p-3.5 text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono font-semibold">{ev.route}</span>
+                <span class="chip text-[10px] {ev.closeReason === 'ok' ? 'chip-emerald' : 'chip-red'}">
+                  {ev.status || ev.closeReason || '-'}
+                </span>
+              </div>
+              <div class="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400">
+                <span class="font-mono">{ev.source}</span>
+                <span class="font-mono">{ev.bytesIn}B / {ev.bytesOut}B</span>
+              </div>
+              <div class="truncate text-[11px] text-slate-500 dark:text-zinc-400">
+                {ev.identity || 'anonymous'} · {ev.timestamp}
+              </div>
+            </div>
+          {:else}
+            <div class="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
+              No audit events recorded yet.
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
   </main>
 </div>
+
+<RouteDrawer
+  route={selectedRoute}
+  {events}
+  {canToggle}
+  {canManageRoutes}
+  onclose={() => (selectedRouteName = null)}
+  ontoggle={handleToggle}
+  ondelete={handleDeleteRoute}
+/>
+
+<AddRouteModal
+  open={showAddModal}
+  onclose={() => (showAddModal = false)}
+  onsubmit={handleAddRoute}
+/>
