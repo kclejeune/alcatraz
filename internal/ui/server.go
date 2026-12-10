@@ -181,6 +181,7 @@ func (s *Server) Start(
 	var acmeStop func()
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	if s.uiCfg.TLS != nil {
+		minVer := tlsutil.ParseMinVersion(s.uiCfg.TLS.MinVersion)
 		if s.uiCfg.TLS.ACME != nil && s.uiCfg.TLS.ACME.Enabled {
 			var tlsCfg *tls.Config
 			tlsCfg, acmeStop, err = proxy.NewACMETLSConfig(s.uiCfg.TLS.ACME, stateDir)
@@ -189,6 +190,7 @@ func (s *Server) Start(
 				_ = ln.Close()
 				return nil, nil, fmt.Errorf("init ui acme tls: %w", err)
 			}
+			tlsCfg.MinVersion = minVer
 			srv.TLSConfig = tlsCfg
 		} else {
 			certLoader, err := tlsutil.NewCertReloader(
@@ -205,7 +207,7 @@ func (s *Server) Start(
 			s.certReloader = certLoader
 			go certLoader.Watch(watchCtx)
 			srv.TLSConfig = &tls.Config{
-				MinVersion:     tls.VersionTLS12,
+				MinVersion:     minVer,
 				GetCertificate: certLoader.GetCertificate,
 			}
 		}

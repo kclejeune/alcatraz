@@ -356,9 +356,10 @@ func (l *RouteListenSpec) HasTLS() bool {
 // ListenerTLSConfig specifies single-value certificate and key secret references or ACME
 // automation.
 type ListenerTLSConfig struct {
-	CertRef SecretRef   `json:"certRef,omitempty"`
-	KeyRef  SecretRef   `json:"keyRef,omitempty"`
-	ACME    *ACMEConfig `json:"acme,omitempty"`
+	CertRef    SecretRef   `json:"certRef,omitempty"`
+	KeyRef     SecretRef   `json:"keyRef,omitempty"`
+	ACME       *ACMEConfig `json:"acme,omitempty"`
+	MinVersion string      `json:"minVersion,omitempty"` // "1.2" (default) | "1.3"
 }
 
 // ACMEConfig configures automated TLS certificate provisioning via ACME (e.g. Let's Encrypt).
@@ -383,6 +384,7 @@ type UpstreamTLSConfig struct {
 	Mode       string     `json:"mode,omitempty"` // "none" | "reoriginate"
 	ServerName string     `json:"serverName,omitempty"`
 	CARef      *SecretRef `json:"caRef,omitempty"`
+	MinVersion string     `json:"minVersion,omitempty"` // "1.2" (default) | "1.3"
 }
 
 // RouteAuthSpec configures inbound (consumer-to-cell) and upstream (cell-to-upstream) auth.

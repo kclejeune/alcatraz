@@ -604,6 +604,17 @@ func validateRoute(
 		if r.Upstream.TLS.CARef != nil && strings.TrimSpace(r.Upstream.TLS.CARef.Name) == "" {
 			errs = append(errs, fmt.Errorf("%s.upstream.tls.caRef.name is required", path))
 		}
+		if r.Upstream.TLS.MinVersion != "" && r.Upstream.TLS.MinVersion != "1.2" &&
+			r.Upstream.TLS.MinVersion != "1.3" {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.upstream.tls.minVersion %q must be \"1.2\" or \"1.3\"",
+					path,
+					r.Upstream.TLS.MinVersion,
+				),
+			)
+		}
 	}
 	if r.Upstream.HostHeader != "" {
 		if !isL7 {
@@ -706,6 +717,12 @@ func validateListenerTLS(path string, tls *ListenerTLSConfig) error {
 		return fmt.Errorf("%s is required", path)
 	}
 	var errs []error
+	if tls.MinVersion != "" && tls.MinVersion != "1.2" && tls.MinVersion != "1.3" {
+		errs = append(
+			errs,
+			fmt.Errorf("%s.minVersion %q must be \"1.2\" or \"1.3\"", path, tls.MinVersion),
+		)
+	}
 	if tls.ACME != nil && tls.ACME.Enabled {
 		if len(tls.ACME.Hosts) == 0 {
 			errs = append(

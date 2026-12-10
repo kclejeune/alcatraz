@@ -184,7 +184,7 @@ func NewL7Route(
 			serverName = route.Upstream.Host
 		}
 		upTLS = &tls.Config{
-			MinVersion: tls.VersionTLS12,
+			MinVersion: tlsutil.ParseMinVersion(route.Upstream.TLS.MinVersion),
 			RootCAs:    caPool,
 			ServerName: serverName,
 		}
@@ -241,11 +241,16 @@ func (r *L7Route) BuildTLSConfig() *tls.Config {
 		return nil
 	}
 	var tc *tls.Config
+	var minVer uint16 = tls.VersionTLS12
+	if r.route.Listen.TLS != nil {
+		minVer = tlsutil.ParseMinVersion(r.route.Listen.TLS.MinVersion)
+	}
 	if r.acmeTLS != nil {
 		tc = r.acmeTLS.Clone()
+		tc.MinVersion = minVer
 	} else {
 		tc = &tls.Config{
-			MinVersion:     tls.VersionTLS12,
+			MinVersion:     minVer,
 			GetCertificate: r.certReloader.GetCertificate,
 			NextProtos:     []string{"h2", "http/1.1"},
 		}
