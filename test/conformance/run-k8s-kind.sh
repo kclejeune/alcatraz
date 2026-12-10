@@ -55,6 +55,7 @@ metadata:
 spec:
   overlay:
     driver: wireguard
+    credentialsRef: { name: wg-key, key: privateKey }
     wireguard:
       privateKeyRef: { name: wg-key, key: privateKey }
       address: 10.44.0.2/24
@@ -87,6 +88,7 @@ spec:
   health: { port: 8081, sources: { cidrs: ["10.244.0.0/16"] } }
   overlay:
     driver: wireguard
+    credentialsRef: { name: wg-key, key: privateKey }
     wireguard:
       privateKeyRef: { name: wg-key, key: privateKey }
       address: 10.44.0.2/24
@@ -107,7 +109,7 @@ echo "==> Waiting for warden reconciliation"
 for _ in $(seq 1 30); do
   if kubectl -n alcatraz-test get deployment alcatraz-good-wg >/dev/null 2>&1 &&
      kubectl -n alcatraz-test get service alcatraz-good-wg >/dev/null 2>&1 &&
-     kubectl -n alcatraz-test get networkpolicy alcatraz-good-wg >/dev/null 2>&1; then
+     kubectl -n alcatraz-test get networkpolicy alcatraz-good-wg-isolation >/dev/null 2>&1; then
     break
   fi
   sleep 2
@@ -115,6 +117,6 @@ done
 
 kubectl -n alcatraz-test get serviceaccount alcatraz-good-wg -o jsonpath='{.automountServiceAccountToken}' | grep -qx 'false'
 kubectl -n alcatraz-test get deployment alcatraz-good-wg -o jsonpath='{.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}' | grep -qx 'true'
-kubectl -n alcatraz-test get networkpolicy alcatraz-good-wg >/dev/null
+kubectl -n alcatraz-test get networkpolicy alcatraz-good-wg-isolation >/dev/null
 
 echo "==> Kubernetes kind conformance passed!"

@@ -17,6 +17,15 @@ spec:
       message: "Overlay driver must be one of tailscale, wireguard, or netbird"
     - expression: "size(object.spec.routes) > 0"
       message: "Cell must declare at least one route"
+    - expression: >-
+        object.spec.overlay.driver != 'wireguard' ||
+        !has(object.spec.overlay.wireguard) ||
+        !has(object.spec.overlay.wireguard.peers) ||
+        object.spec.overlay.wireguard.peers.all(p,
+          !has(p.allowedIPs) ||
+          p.allowedIPs.all(ip, ip != '0.0.0.0/0' && ip != '::/0')
+        )
+      message: "WireGuard peer allowedIPs must not contain default routes (0.0.0.0/0 or ::/0)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -24,7 +26,7 @@ import (
 	"github.com/kclejeune/alcatraz/internal/tlsutil"
 )
 
-//go:embed assets/index.html
+//go:embed all:dist
 var uiAssets embed.FS
 
 // ModeRank returns the numeric permission level for a declarative UIMode ceiling.
@@ -80,7 +82,7 @@ func NewServer(
 // Handler returns the HTTP handler for the Admin UI (without listener/TLS wrapping).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", s.handleIndex)
+	mux.Handle("GET /", s.spaHandler())
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/routes", s.handleListRoutes)
 	mux.HandleFunc("GET /api/audit", s.handleAudit)
@@ -212,20 +214,33 @@ func (s *Server) requireCeiling(minMode v1alpha1.UIMode, next http.HandlerFunc) 
 	}
 }
 
-func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
-	raw, err := uiAssets.ReadFile("assets/index.html")
+func (s *Server) spaHandler() http.Handler {
+	sub, err := fs.Sub(uiAssets, "dist")
 	if err != nil {
-		http.Error(w, "ui asset unavailable", http.StatusInternalServerError)
-		return
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "ui assets unavailable", http.StatusInternalServerError)
+		})
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set(
-		"Content-Security-Policy",
-		"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'",
-	)
-	_, _ = w.Write(raw)
+	fileSrv := http.FileServer(http.FS(sub))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set(
+			"Content-Security-Policy",
+			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'",
+		)
+		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if clean == "" || clean == "." {
+			clean = "index.html"
+		}
+		if _, err := fs.Stat(sub, clean); err != nil {
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = "/"
+			fileSrv.ServeHTTP(w, r2)
+			return
+		}
+		fileSrv.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
