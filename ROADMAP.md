@@ -56,8 +56,8 @@ Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 ### M4: NetBird, hardening, and release (in progress)
 
 - [x] **M4.1:** `netbird` driver (`github.com/netbirdio/netbird/client/embed` with `BlockInbound`, `BlockLANAccess`, `DisableClientRoutes`, and persistent `StatePath`/`ConfigPath`) plus conformance test hook.
-- [x] **M4.2:** threat model review ([docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)) and multi-pass security reviews across M1 through M4.
-- [x] **M4.3:** Homelab VLAN ([docs/deploy/homelab-nixos.md](docs/deploy/homelab-nixos.md)), AWS Transit Gateway ([docs/deploy/aws-tgw.md](docs/deploy/aws-tgw.md)), and Cloudflare Nimbus docs site (`website/`).
+- [x] **M4.2:** threat model review ([docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)) and multi-round security hardening across data plane, auth/ACLs, drivers, Warden, and Admin UI.
+- [x] **M4.3:** Homelab VLAN ([docs/deploy/homelab-nixos.md](docs/deploy/homelab-nixos.md)), AWS Transit Gateway ([docs/deploy/aws-tgw.md](docs/deploy/aws-tgw.md)), edge reverse proxies ([docs/deploy/reverse-proxies.md](docs/deploy/reverse-proxies.md)), system & networking architecture docs, and Cloudflare Nimbus docs site (`website/`).
 - [ ] **M4.4:** first real deployment on a homelab NixOS host on an isolated VLAN serving a tailnet.
 - [ ] **M4.5:** lock `vendorHash` in `flake.nix`, choose container/chart registry (GHCR or Docker Hub), and tag `v0.1.0`.
 
@@ -73,35 +73,28 @@ Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 
 ## Post-MVP scope (implemented & deferred)
 
-- [x] **Overlay listener cell:** `spec.role: overlay-listener` with `driver.OverlayListener` (`tailscale` `WhoIs`) and `auth.inbound.mode: overlayIdentity` (`allowedUsers`, `allowedNodes`, `allowedTags`) on L4 and L7 routes.
-- [x] **Opt-in reverse-proxy primitives:** shared-port `listen.hosts`, `listen.paths` (longest-prefix routing), and `listen.sni` (`HostMux` / `SNIMux`), automated ACME TLS (`certmagic`), OIDC PKCE login (`coreos/go-oidc`), lightweight PIN/password gate (`auth.inbound.mode: password`), verified identity header forwarding (`auth.upstream.forwardIdentity`), and bounded per-IP rate limiting (`limits.rateLimit`).
-- [x] **Opt-in Admin UI & ACLs:** embedded SvelteKit dashboard (`spec.ui`) with topology graph, route inspector drawer, declarative mode ceilings (`off`, `toggle`, `routes`, `networks`, `admin`), NetBird-style user/group ACLs (`spec.ui.acls`), live route reconciliation, and separate `ui-state.json` persistence.
-- [ ] **NetBird `overlay-listener` parity:** extend `driver.OverlayListener` and `overlayIdentity` peer/group checks to the `netbird` driver.
+- [x] **Overlay listener cell:** `spec.role: overlay-listener` with `driver.OverlayListener` (`tailscale` and `netbird` `WhoIs`) and `auth.inbound.mode: overlayIdentity` (`allowedUsers`, `allowedNodes`, `allowedTags`) on L4 and L7 routes.
+- [x] **Opt-in edge primitives:** shared-port `listen.hosts`, `listen.paths`, `listen.stripPathPrefix`, and `listen.sni` (`HostPathMux` / `SNIMux` with PQ multi-record ClientHello reassembly and disabled-path deny handlers), `tls.minVersion`, automated ACME TLS (`certmagic`), OIDC PKCE login (`coreos/go-oidc`), PIN/password gate (`auth.inbound.mode: password`), verified identity header forwarding (`auth.upstream.forwardIdentity`), bounded per-IP rate limiting (`limits.rateLimit`), and WireGuard `presharedKeyRef`.
+- [x] **Opt-in Admin UI & ACLs:** embedded SvelteKit dashboard (`spec.ui`) with topology graph, route inspector drawer, declarative mode ceilings (`off`, `toggle`, `routes`, `networks`, `admin`), user/group ACLs (`spec.ui.acls`), incremental per-group live reconciliation, and separate `ui-state.json` persistence.
 - [ ] **Kernel-class drivers:** OpenVPN and strongSwan/IPsec behind `isolation: kata | node-pool`.
 - [ ] **SOCKS / OpenZiti drivers & Envoy sidecar:** `openconnect` with `ocproxy`/`tunsocks`, OpenZiti SDK, and `ext_authz`.
 - [ ] **High availability:** multiple replicas per cell, each holding a distinct overlay identity.
 
-## Optional reverse-proxy expansion (NetBird Proxy benchmark)
+## Boundary with external edge proxies
 
-Alcatraz keeps the default `cell` binary minimal and auditable. Reverse-proxy features are split
-into two tiers so users who only need isolated overlay forwarding pay zero complexity cost:
+Alcatraz keeps the `cell` binary minimal, auditable, and focused on isolated overlay forwarding.
+Opt-in primitives already built into `cell` cover direct LAN/DMZ publishing (shared-port host/path
+routing, `stripPathPrefix`, TLS-ALPN-01 ACME, OIDC, password/PIN, mTLS, JWT, `forwardIdentity`,
+and per-IP rate limiting).
 
-| Capability (NetBird Proxy reference) | Tier | Status / Plan |
-| --- | --- | --- |
-| Automatic TLS (TLS-ALPN-01 / ACME) | Minimal `cell` (opt-in) | Implemented via `certmagic` (`listen.tls.acme`) |
-| L4 TCP/UDP + SNI TLS passthrough | Minimal `cell` | Implemented (`tcp`, `udp`, `tls-passthrough`, `SNIMux`) |
-| Shared-port host & path-prefix routing | Minimal `cell` (opt-in) | Implemented (`listen.hosts`, `listen.paths`, `HostMux`) |
-| SSO / OIDC login + claim allowlists | Minimal `cell` (opt-in) | Implemented via `coreos/go-oidc` (`auth.inbound.mode: oidc`) |
-| Lightweight PIN / password gate | Minimal `cell` (opt-in) | Implemented (`auth.inbound.mode: password`) |
-| Verified identity header forwarding | Minimal `cell` (opt-in) | Implemented (`auth.upstream.forwardIdentity` -> `X-Alcatraz-User` / `X-Alcatraz-Groups`) |
-| Per-IP token-bucket rate limiting | Minimal `cell` (opt-in) | Implemented (`limits.rateLimit`) |
-| User/group ACLs on routes & providers | Minimal `cell` (opt-in) | Implemented (`spec.ui.acls`, intersected with `spec.ui.mode`) |
-| Mesh-only private services (peer identity) | Minimal `cell` (opt-in) | Implemented on `tailscale`; planned for `netbird` driver |
-| Path-prefix stripping (`stripPathPrefix`) | Minimal `cell` (opt-in) | Planned (tiny opt-in boolean alongside `listen.paths`) |
-| DNS-01 ACME provider matrix | Optional heavy tier | Delegate to Caddy/Traefik in front or optional Caddy dialer plugin |
-| Complex path/header/redirect rewrites | Optional heavy tier | Delegate to Caddy/Traefik/Gateway API in front |
-| WAF, caching, compression, multi-backend LB | Optional heavy tier | Delegate to Caddy/Traefik/Envoy in front (via `proxyProtocol` + `trustedHeader` + `mtls`) |
-| Optional Caddy transport plugin (`alcatraz.dialer`) | Optional heavy tier | Planned future module wiring Caddy's `reverse_proxy` onto `driver.Dialer` without bloating `cell` |
+Heavier edge reverse-proxy features are **out of scope** and intentionally delegated to Caddy,
+Traefik, nginx, or Kubernetes Gateway API placed in front of a cell (see
+[docs/deploy/reverse-proxies.md](docs/deploy/reverse-proxies.md)):
+
+- DNS-01 ACME provider SDKs and wildcard certificate automation
+- Complex path, header, and redirect rewrite engines
+- WAF, response caching, compression, and multi-backend load-balancing pools
+- Embedding a full reverse proxy engine inside `cell`
 
 ## Open questions
 
