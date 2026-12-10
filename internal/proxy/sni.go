@@ -372,29 +372,62 @@ func (r *TLSPassthroughRoute) recordAudit(
 	}
 }
 
-// readClientHelloSNI reads a single TLS handshake record and parses the SNI extension (0x0000).
+const maxClientHelloBytes = 64 << 10 // 64 KiB cap for PQ multi-record ClientHellos
+
+// readClientHelloSNI reads one or more TLS handshake records until a complete ClientHello
+// message is reassembled, parses the SNI extension (0x0000), and returns the exact raw bytes
+// read from the wire for transparent replay to the upstream.
 func readClientHelloSNI(r io.Reader) (string, []byte, error) {
-	var recHdr [5]byte
-	if _, err := io.ReadFull(r, recHdr[:]); err != nil {
-		return "", nil, err
-	}
-	if recHdr[0] != 0x16 { // Handshake record
-		return "", nil, errors.New("not a TLS handshake record")
-	}
-	recLen := int(binary.BigEndian.Uint16(recHdr[3:5]))
-	if recLen == 0 || recLen > 16384 {
-		return "", nil, fmt.Errorf("invalid TLS record length %d", recLen)
-	}
-	body := make([]byte, recLen)
-	if _, err := io.ReadFull(r, body); err != nil {
-		return "", nil, err
+	var raw bytes.Buffer
+	var handshake []byte
+	expectedLen := 0
+
+	for {
+		var recHdr [5]byte
+		if _, err := io.ReadFull(r, recHdr[:]); err != nil {
+			return "", nil, err
+		}
+		if recHdr[0] != 0x16 { // Handshake record
+			return "", nil, errors.New("not a TLS handshake record")
+		}
+		recLen := int(binary.BigEndian.Uint16(recHdr[3:5]))
+		if recLen == 0 || recLen > 16384 {
+			return "", nil, fmt.Errorf("invalid TLS record length %d", recLen)
+		}
+		if len(handshake)+recLen > maxClientHelloBytes {
+			return "", nil, fmt.Errorf(
+				"TLS ClientHello exceeds %d bytes",
+				maxClientHelloBytes,
+			)
+		}
+		body := make([]byte, recLen)
+		if _, err := io.ReadFull(r, body); err != nil {
+			return "", nil, err
+		}
+		raw.Write(recHdr[:])
+		raw.Write(body)
+		handshake = append(handshake, body...)
+
+		if expectedLen == 0 && len(handshake) >= 4 {
+			if handshake[0] != 0x01 {
+				return "", nil, errors.New("not a TLS ClientHello")
+			}
+			msgLen := int(handshake[1])<<16 | int(handshake[2])<<8 | int(handshake[3])
+			expectedLen = 4 + msgLen
+			if expectedLen > maxClientHelloBytes {
+				return "", nil, fmt.Errorf(
+					"TLS ClientHello length %d exceeds %d bytes",
+					expectedLen,
+					maxClientHelloBytes,
+				)
+			}
+		}
+		if expectedLen > 0 && len(handshake) >= expectedLen {
+			break
+		}
 	}
 
-	raw := bytes.NewBuffer(make([]byte, 0, 5+recLen))
-	raw.Write(recHdr[:])
-	raw.Write(body)
-
-	sni, err := parseClientHelloSNI(body)
+	sni, err := parseClientHelloSNI(handshake[:expectedLen])
 	if err != nil {
 		return "", nil, err
 	}
