@@ -74,11 +74,34 @@ Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 ## Post-MVP scope (implemented & deferred)
 
 - [x] **Overlay listener cell:** `spec.role: overlay-listener` with `driver.OverlayListener` (`tailscale` `WhoIs`) and `auth.inbound.mode: overlayIdentity` (`allowedUsers`, `allowedNodes`, `allowedTags`) on L4 and L7 routes.
-- [x] **Public exposure / reverse-proxy mode:** shared-port `listen.hosts` / `listen.sni` virtual hosting (`HostMux` / `SNIMux`), automated ACME TLS (`listen.tls.acme`), and OIDC Authorization Code + PKCE browser login (`auth.inbound.mode: oidc`).
-- [x] **Opt-in Admin UI:** embedded single-binary dashboard (`spec.ui`) with declarative mode ceilings (`off`, `toggle`, `routes`, `networks`, `admin`), CSRF guard, and separate `ui-state.json` persistence.
+- [x] **Opt-in reverse-proxy primitives:** shared-port `listen.hosts`, `listen.paths` (longest-prefix routing), and `listen.sni` (`HostMux` / `SNIMux`), automated ACME TLS (`certmagic`), OIDC PKCE login (`coreos/go-oidc`), lightweight PIN/password gate (`auth.inbound.mode: password`), verified identity header forwarding (`auth.upstream.forwardIdentity`), and bounded per-IP rate limiting (`limits.rateLimit`).
+- [x] **Opt-in Admin UI & ACLs:** embedded SvelteKit dashboard (`spec.ui`) with topology graph, route inspector drawer, declarative mode ceilings (`off`, `toggle`, `routes`, `networks`, `admin`), NetBird-style user/group ACLs (`spec.ui.acls`), live route reconciliation, and separate `ui-state.json` persistence.
+- [ ] **NetBird `overlay-listener` parity:** extend `driver.OverlayListener` and `overlayIdentity` peer/group checks to the `netbird` driver.
 - [ ] **Kernel-class drivers:** OpenVPN and strongSwan/IPsec behind `isolation: kata | node-pool`.
 - [ ] **SOCKS / OpenZiti drivers & Envoy sidecar:** `openconnect` with `ocproxy`/`tunsocks`, OpenZiti SDK, and `ext_authz`.
 - [ ] **High availability:** multiple replicas per cell, each holding a distinct overlay identity.
+
+## Optional reverse-proxy expansion (NetBird Proxy benchmark)
+
+Alcatraz keeps the default `cell` binary minimal and auditable. Reverse-proxy features are split
+into two tiers so users who only need isolated overlay forwarding pay zero complexity cost:
+
+| Capability (NetBird Proxy reference) | Tier | Status / Plan |
+| --- | --- | --- |
+| Automatic TLS (TLS-ALPN-01 / ACME) | Minimal `cell` (opt-in) | Implemented via `certmagic` (`listen.tls.acme`) |
+| L4 TCP/UDP + SNI TLS passthrough | Minimal `cell` | Implemented (`tcp`, `udp`, `tls-passthrough`, `SNIMux`) |
+| Shared-port host & path-prefix routing | Minimal `cell` (opt-in) | Implemented (`listen.hosts`, `listen.paths`, `HostMux`) |
+| SSO / OIDC login + claim allowlists | Minimal `cell` (opt-in) | Implemented via `coreos/go-oidc` (`auth.inbound.mode: oidc`) |
+| Lightweight PIN / password gate | Minimal `cell` (opt-in) | Implemented (`auth.inbound.mode: password`) |
+| Verified identity header forwarding | Minimal `cell` (opt-in) | Implemented (`auth.upstream.forwardIdentity` -> `X-Alcatraz-User` / `X-Alcatraz-Groups`) |
+| Per-IP token-bucket rate limiting | Minimal `cell` (opt-in) | Implemented (`limits.rateLimit`) |
+| User/group ACLs on routes & providers | Minimal `cell` (opt-in) | Implemented (`spec.ui.acls`, intersected with `spec.ui.mode`) |
+| Mesh-only private services (peer identity) | Minimal `cell` (opt-in) | Implemented on `tailscale`; planned for `netbird` driver |
+| Path-prefix stripping (`stripPathPrefix`) | Minimal `cell` (opt-in) | Planned (tiny opt-in boolean alongside `listen.paths`) |
+| DNS-01 ACME provider matrix | Optional heavy tier | Delegate to Caddy/Traefik in front or optional Caddy dialer plugin |
+| Complex path/header/redirect rewrites | Optional heavy tier | Delegate to Caddy/Traefik/Gateway API in front |
+| WAF, caching, compression, multi-backend LB | Optional heavy tier | Delegate to Caddy/Traefik/Envoy in front (via `proxyProtocol` + `trustedHeader` + `mtls`) |
+| Optional Caddy transport plugin (`alcatraz.dialer`) | Optional heavy tier | Planned future module wiring Caddy's `reverse_proxy` onto `driver.Dialer` without bloating `cell` |
 
 ## Open questions
 
