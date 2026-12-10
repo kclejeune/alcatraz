@@ -9,7 +9,7 @@ This directory is the single source of truth for both GitHub and the documentati
 
 ## Getting Started
 
-- [Overview](getting-started/overview.md): problem statement, isolation model, and capabilities.
+- [Overview](getting-started/overview.md): isolation model, capabilities, and non-goals.
 - [Quickstart](getting-started/quickstart.md): validate and run a local `cell` process end to end.
 - [CLI Reference](getting-started/cli.md): `cell` and `warden` commands, flags, and signals.
 
@@ -24,6 +24,7 @@ This directory is the single source of truth for both GitHub and the documentati
 
 - [Lifecycle and State](operations/lifecycle.md): ephemeral vs. persistent cells, `Close` vs. `Deregister`, TTLs, and TLS reload.
 - [Observability](operations/observability.md): JSON audit log schema, Prometheus `/metrics`, and OpenTelemetry OTLP tracing.
+- [Admin UI](operations/admin-ui.md): opt-in embedded Admin UI with topology graph, live route toggles, and route inspector.
 
 ## Deployment
 

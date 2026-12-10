@@ -113,6 +113,14 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         description:
           "Structured JSON audit logs, dedicated Prometheus /metrics listener, and OpenTelemetry OTLP tracing.",
       },
+      {
+        id: "operations/admin-ui",
+        label: "Admin UI",
+        source: "operations/admin-ui.md",
+        title: "Admin UI",
+        description:
+          "Opt-in embedded Admin UI with topology graph, ceiling-gated live route toggles, and audit viewer.",
+      },
     ],
   },
   {
