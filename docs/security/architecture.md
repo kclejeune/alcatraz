@@ -35,7 +35,7 @@ flowchart TD
 No path exists for an overlay peer to initiate a connection into the cell, the cell host, or the
 trusted network.
 
-## Four isolation layers
+## Isolation layers
 
 ```mermaid
 flowchart TB
@@ -74,7 +74,7 @@ flowchart TB
 - On Kubernetes, `warden` reconciles resources via the Kubernetes API and carries zero data-plane
   traffic.
 
-### 4. Network layer (off-host, mandatory)
+### 4. Network (off-host)
 
 On-host controls limit the blast radius of an application bug, but they fail if the host kernel is
 compromised. Every deployment must enforce one-way reachability outside the cell host:

@@ -1,4 +1,4 @@
-# Homelab Deployment Runbook (NixOS on Isolated VLAN)
+# NixOS Deployment
 
 Use this procedure to deploy Alcatraz cells on a NixOS host or VM placed on a dedicated DMZ
 VLAN. Do not run cells on a host inside the trusted LAN or management VLAN.
@@ -109,7 +109,7 @@ Expected results:
 - `table inet nixos-fw` contains the scoped input rule for `192.168.50.10` port `2222` from
   `192.168.10.0/24`.
 
-## Day-2 operations and teardown
+## Operations and teardown
 
 - **Renew an ephemeral cell's TTL:**
 

@@ -245,12 +245,11 @@ const targets = [
             <div class="max-w-3xl">
               <p class="az-eyebrow">Architecture</p>
               <h2 id="architecture-heading" class="az-h2 mt-2">
-                Isolate every untrusted overlay in its own cell
+                One cell per network
               </h2>
               <p class="mt-2.5 text-[0.9375rem] leading-relaxed text-muted-foreground">
-                Each overlay runs in a dedicated userspace process inside a DMZ segment. Consumers
-                on your trusted network connect into the cell, and the cell dials out only to
-                explicitly declared upstream targets.
+                Each overlay runs in its own userspace process. Your machines connect to the cell,
+                and the cell dials only the upstreams you declare.
               </p>
             </div>
             <a href={href("/security/architecture/")} class="az-link shrink-0 text-sm">
@@ -317,9 +316,9 @@ const targets = [
               <polygon points="690,177 702,183 690,189" fill="var(--nb-brand)" />
               <text x="658" y="173" text-anchor="middle" fill="var(--nb-muted-foreground)" font-size="10" font-family="var(--nb-font-mono)">dial</text>
 
-              {/* Untrusted Overlays */}
+              {/* Remote Networks */}
               <rect x="706" y="42" width="202" height="176" rx="12" fill="var(--nb-muted)" stroke="var(--nb-border-strong)" stroke-width="1.5" />
-              <text x="807" y="74" text-anchor="middle" fill="var(--nb-foreground)" font-size="14" font-weight="600" font-family="var(--nb-font-sans)">Untrusted Overlays</text>
+              <text x="807" y="74" text-anchor="middle" fill="var(--nb-foreground)" font-size="14" font-weight="600" font-family="var(--nb-font-sans)">Remote Networks</text>
               <rect x="724" y="90" width="166" height="34" rx="7" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
               <text x="807" y="111" text-anchor="middle" fill="var(--nb-foreground)" font-size="12" font-family="var(--nb-font-sans)">Tailscale / Headscale</text>
               <rect x="724" y="132" width="166" height="34" rx="7" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
@@ -340,7 +339,7 @@ const targets = [
               <text x="180" y="36" text-anchor="middle" fill="var(--nb-foreground)" font-size="14" font-weight="600" font-family="var(--nb-font-sans)">Trusted Network</text>
               <text x="180" y="55" text-anchor="middle" fill="var(--nb-muted-foreground)" font-size="11.5" font-family="var(--nb-font-mono)">192.168.10.0/24 · mTLS / JWT / CIDR</text>
               <rect x="34" y="66" width="292" height="26" rx="6" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
-              <text x="180" y="83" text-anchor="middle" fill="var(--nb-foreground)" font-size="11.5" font-family="var(--nb-font-sans)">LAN / Cluster Consumers</text>
+              <text x="180" y="83" text-anchor="middle" fill="var(--nb-foreground)" font-size="11.5" font-family="var(--nb-font-sans)">LAN / Cluster Clients</text>
 
               {/* Firewall boundary */}
               <line x1="16" y1="138" x2="344" y2="138" stroke="var(--nb-brand)" stroke-width="2" stroke-dasharray="6 5" />
@@ -378,9 +377,9 @@ const targets = [
               <polygon points="174,392 180,404 186,392" fill="var(--nb-brand)" />
               <text x="206" y="384" fill="var(--nb-muted-foreground)" font-size="10.5" font-family="var(--nb-font-mono)">dial</text>
 
-              {/* Untrusted Overlays */}
+              {/* Remote Networks */}
               <rect x="16" y="408" width="328" height="128" rx="12" fill="var(--nb-muted)" stroke="var(--nb-border-strong)" stroke-width="1.5" />
-              <text x="180" y="434" text-anchor="middle" fill="var(--nb-foreground)" font-size="14" font-weight="600" font-family="var(--nb-font-sans)">Untrusted Overlays</text>
+              <text x="180" y="434" text-anchor="middle" fill="var(--nb-foreground)" font-size="14" font-weight="600" font-family="var(--nb-font-sans)">Remote Networks</text>
               <rect x="34" y="446" width="292" height="24" rx="6" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
               <text x="180" y="462" text-anchor="middle" fill="var(--nb-foreground)" font-size="11.5" font-family="var(--nb-font-sans)">Tailscale / Headscale</text>
               <rect x="34" y="476" width="292" height="24" rx="6" fill="var(--nb-card)" stroke="var(--nb-border)" stroke-width="1" />
@@ -407,7 +406,7 @@ const targets = [
         <div class="mx-auto max-w-6xl px-4 py-16 sm:px-6">
           <p class="az-eyebrow">Capabilities</p>
           <h2 id="capabilities-heading" class="az-h2 mt-2 max-w-2xl">
-            Userspace networking, protocol enforcement, and observability in one binary
+            Built into one binary
           </h2>
           <div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {capabilities.map((cap) => (
@@ -420,9 +419,6 @@ const targets = [
                 </span>
                 <h3 class="mt-4 text-base font-semibold leading-snug text-foreground">{cap.title}</h3>
                 <p class="mt-2 text-sm leading-relaxed text-muted-foreground">{cap.body}</p>
-                <span class="mt-auto pt-4 text-sm font-medium text-foreground opacity-70 transition-opacity group-hover:opacity-100">
-                  Read the guide →
-                </span>
               </a>
             ))}
           </div>
@@ -435,7 +431,7 @@ const targets = [
           <div>
             <p class="az-eyebrow">Drivers &amp; Protocols</p>
             <h2 id="protocols-heading" class="az-h2 mt-2">
-              Explicit per-route forwarding across L4 and L7
+              L4 and L7 forwarding
             </h2>
             <p class="mt-4 text-[0.9375rem] leading-relaxed text-muted-foreground">
               Every route declares its listen port, protocol, source allowlist, inbound auth mode,
@@ -455,8 +451,8 @@ const targets = [
             </a>
           </div>
           <div>
-            <p class="az-eyebrow">Deployment Targets</p>
-            <h2 class="az-h2 mt-2">Deploy on NixOS, Compose, or Kubernetes</h2>
+            <p class="az-eyebrow">Deploy</p>
+            <h2 class="az-h2 mt-2">NixOS, Compose, or Kubernetes</h2>
             <p class="mt-4 text-[0.9375rem] leading-relaxed text-muted-foreground">
               The same <code class="font-mono text-xs">alcatraz.kclj.io/v1alpha1</code> Cell Custom
               Resource Definition (CRD) drives systemd units on NixOS, hardened containers in Docker
@@ -485,11 +481,10 @@ const targets = [
         <div class="mx-auto max-w-6xl px-4 py-16 sm:px-6">
           <div class="flex flex-col gap-6 rounded-2xl border border-border bg-card p-8 sm:p-10 lg:flex-row lg:items-center lg:justify-between">
             <div class="max-w-2xl">
-              <h2 class="az-h2">Start with one Cell CRD manifest</h2>
+              <h2 class="az-h2">Start with one Cell</h2>
               <p class="mt-3 text-[0.9375rem] leading-relaxed text-muted-foreground">
-                Alcatraz is pre-release (<code class="font-mono text-xs">v0.1.0</code> scope) and
-                licensed under Apache-2.0. Review the threat model and deployment guides before
-                placing cells in your DMZ segment.
+                Pre-release software (<code class="font-mono text-xs">v0.1.0</code> scope). Read the
+                threat model and deployment guide before putting cells in a DMZ.
               </p>
             </div>
             <div class="flex shrink-0 flex-wrap gap-3">

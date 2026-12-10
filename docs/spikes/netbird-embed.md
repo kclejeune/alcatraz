@@ -1,4 +1,4 @@
-# NetBird Embedded Client Evaluation (M1.7)
+# NetBird Embedded Client
 
 **Date:** 2026-12-09  
 **Status:** Decided (go)  

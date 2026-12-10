@@ -1,4 +1,4 @@
-# Cell CRD and Schema Reference
+# Cell CRD Reference
 
 A **Cell** is Alcatraz's declarative configuration unit for one isolated overlay proxy process.
 All deployment targets share the same Kubernetes-style schema, `alcatraz.kclj.io/v1alpha1`

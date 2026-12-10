@@ -63,7 +63,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         id: "reference/schema",
         label: "Cell CRD & Schema",
         source: "reference/schema.md",
-        title: "Cell CRD and Schema Reference",
+        title: "Cell CRD Reference",
         description:
           "Field-by-field reference for the alcatraz.kclj.io/v1alpha1 Cell manifest and Kubernetes Custom Resource Definition (CRD).",
       },
@@ -123,7 +123,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         id: "deploy/homelab-nixos",
         label: "NixOS (Homelab VLAN)",
         source: "deploy/homelab-nixos.md",
-        title: "NixOS Deployment (Isolated VLAN)",
+        title: "NixOS Deployment",
         description:
           "Deploy Alcatraz cells on a NixOS DMZ host using the flake module, DynamicUser, and alcatraz.slice nftables.",
       },
@@ -147,7 +147,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         id: "deploy/aws-tgw",
         label: "AWS Transit Gateway",
         source: "deploy/aws-tgw.md",
-        title: "AWS Transit Gateway Deployment",
+        title: "AWS Transit Gateway",
         description:
           "Deploy Alcatraz in an isolated AWS DMZ VPC behind Transit Gateway and AWS Network Firewall.",
       },
@@ -177,7 +177,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         id: "security/netbird-embed",
         label: "NetBird Client Spike",
         source: "spikes/netbird-embed.md",
-        title: "NetBird Embedded Client Evaluation",
+        title: "NetBird Embedded Client",
         description:
           "Technical evaluation of github.com/netbirdio/netbird/client/embed for userspace netstack and inbound blocking.",
       },
