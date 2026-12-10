@@ -163,6 +163,24 @@ func (rm *routeManager) ReconcileState(parentCtx context.Context, snap ui.State)
 		desiredFP[k] = groupFingerprint(allGroups[k], rm.cfg.Spec.Sources)
 	}
 
+	// Pre-validate shared listener source/PROXY policies for every desired group BEFORE stopping
+	// any live listener so a rejected update never interrupts existing traffic.
+	for _, k := range order {
+		entries, want := desired[k]
+		if !want || len(entries) <= 1 {
+			continue
+		}
+		var enabledRoutes []v1alpha1.RouteSpec
+		for _, e := range entries {
+			if e.Enabled {
+				enabledRoutes = append(enabledRoutes, e.Route)
+			}
+		}
+		if _, err := unionGroupSources(enabledRoutes, rm.cfg.Spec.Sources); err != nil {
+			return err
+		}
+	}
+
 	// Track previous state of modified/removed groups for per-group rollback on failure.
 	removedEntries := make(map[routeGroupKey][]groupEntry)
 	for k, existing := range rm.groups {

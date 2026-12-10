@@ -181,6 +181,16 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 		}
 	}
 
+	saName := "alcatraz-" + cell.Metadata.Name
+	if !cell.Spec.IsEnabled() {
+		scalePatch := []byte(`{"spec":{"replicas":0}}`)
+		if _, err := c.client.Resource(deployGVR).Namespace(ns).Patch(
+			ctx, saName, types.MergePatchType, scalePatch, metav1.PatchOptions{},
+		); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("scale down disabled deployment: %w", err)
+		}
+	}
+
 	// Compute ephemeral expiresAt once and persist to status BEFORE creating/updating the
 	// Deployment so a status-write failure can never repeatedly extend the TTL or churn pods.
 	var expiresAt *time.Time
@@ -197,15 +207,14 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 	}
 
 	expired := expiresAt != nil && !time.Now().UTC().Before(*expiresAt)
-	saName := "alcatraz-" + cell.Metadata.Name
-	if !cell.Spec.IsEnabled() || expired {
-		// Ensure a disable or TTL expiry scales down an existing Deployment even if subsequent
-		// Service or manifest reconciliation encounters an error.
+	if expired {
+		// Ensure a TTL expiry scales down an existing Deployment even if subsequent Service or
+		// manifest reconciliation encounters an error.
 		scalePatch := []byte(`{"spec":{"replicas":0}}`)
 		if _, err := c.client.Resource(deployGVR).Namespace(ns).Patch(
 			ctx, saName, types.MergePatchType, scalePatch, metav1.PatchOptions{},
 		); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("scale down disabled/expired deployment: %w", err)
+			return fmt.Errorf("scale down expired deployment: %w", err)
 		}
 	}
 
@@ -254,10 +263,26 @@ func (c *Controller) handleDelete(
 	// Scale Deployment down to 0 and fail closed on transient errors so pods stop before
 	// deregistration or NetworkPolicy removal.
 	scalePatch := []byte(`{"spec":{"replicas":0}}`)
-	if _, err := c.client.Resource(deployGVR).Namespace(ns).Patch(
+	if dep, err := c.client.Resource(deployGVR).Namespace(ns).Patch(
 		ctx, saName, types.MergePatchType, scalePatch, metav1.PatchOptions{},
-	); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("scale down deployment for delete: %w", err)
+	); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("scale down deployment for delete: %w", err)
+		}
+	} else {
+		gen := dep.GetGeneration()
+		obsGen, _, _ := unstructured.NestedInt64(dep.Object, "status", "observedGeneration")
+		reps, _, _ := unstructured.NestedInt64(dep.Object, "status", "replicas")
+		if obsGen < gen || reps > 0 {
+			c.logger.Info(
+				"waiting for deployment scale-down to settle before teardown",
+				"cell",
+				cell.Metadata.Name,
+				"replicas",
+				reps,
+			)
+			return nil
+		}
 	}
 
 	// Wait until all non-deregister Cell pods have terminated before starting persistent
@@ -342,12 +367,6 @@ func (c *Controller) handleDelete(
 		return nil
 	}
 
-	bg := metav1.DeletePropagationBackground
-	if err := deleteOrIgnoreNotFound(jobGVR, saName+"-deregister", metav1.DeleteOptions{
-		PropagationPolicy: &bg,
-	}); err != nil {
-		return err
-	}
 	if err := deleteOrIgnoreNotFound(deployGVR, saName, metav1.DeleteOptions{}); err != nil {
 		return err
 	}
@@ -376,6 +395,15 @@ func (c *Controller) handleDelete(
 		); err != nil {
 			return err
 		}
+	}
+
+	// Delete the completed deregister Job LAST right before releasing the finalizer so a retry on
+	// any earlier delete step preserves proof that deregistration already succeeded.
+	bg := metav1.DeletePropagationBackground
+	if err := deleteOrIgnoreNotFound(jobGVR, saName+"-deregister", metav1.DeleteOptions{
+		PropagationPolicy: &bg,
+	}); err != nil {
+		return err
 	}
 
 	// Remove finalizer.
