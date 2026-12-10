@@ -108,9 +108,10 @@ func TestOIDCAuthenticator_EndToEnd(t *testing.T) {
 		t.Fatalf("NewOIDCAuthenticator: %v", err)
 	}
 
-	var sawCookie string
+	var sawCookie, sawIdentity string
 	handler := oidcAuth.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawCookie = r.Header.Get("Cookie")
+		sawIdentity = OIDCIdentityFromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("protected-ok"))
 	}))
@@ -168,6 +169,9 @@ func TestOIDCAuthenticator_EndToEnd(t *testing.T) {
 	req3 := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
 	for _, c := range rec2.Result().Cookies() {
 		if c.Name == oidcSessionCookie {
+			if !c.Secure {
+				t.Fatalf("expected Secure flag on session cookie for https redirectURL")
+			}
 			req3.AddCookie(c)
 		}
 	}
@@ -179,5 +183,8 @@ func TestOIDCAuthenticator_EndToEnd(t *testing.T) {
 	}
 	if sawCookie != "app_pref=dark" {
 		t.Fatalf("expected OIDC cookie stripped, upstream saw %q", sawCookie)
+	}
+	if sawIdentity != "alice@example.com" {
+		t.Fatalf("expected OIDC identity alice@example.com in context, got %q", sawIdentity)
 	}
 }

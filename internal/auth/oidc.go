@@ -36,6 +36,16 @@ var (
 	aadOIDCSession = []byte("alcatraz-oidc-session-v1")
 )
 
+type oidcIdentityCtxKey struct{}
+
+// OIDCIdentityFromContext returns the verified OIDC user identity attached by Middleware.
+func OIDCIdentityFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(oidcIdentityCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 type oidcStatePayload struct {
 	State        string    `json:"state"`
 	Nonce        string    `json:"nonce"`
@@ -57,6 +67,7 @@ type oidcSessionPayload struct {
 type OIDCAuthenticator struct {
 	cfg          *v1alpha1.OIDCAuthConfig
 	callbackPath string
+	secureCookie bool
 	clientSecret string
 	aead         cipher.AEAD
 	httpClient   *http.Client
@@ -107,6 +118,7 @@ func NewOIDCAuthenticator(
 	return &OIDCAuthenticator{
 		cfg:          cfg,
 		callbackPath: parsedRedirect.Path,
+		secureCookie: strings.EqualFold(parsedRedirect.Scheme, "https"),
 		clientSecret: strings.TrimSpace(string(clientSecretBytes)),
 		aead:         aead,
 		httpClient:   httpClient,
@@ -128,7 +140,12 @@ func (o *OIDCAuthenticator) Middleware(next http.Handler) http.Handler {
 				return
 			}
 			stripOIDCCookies(r)
-			next.ServeHTTP(w, r)
+			ident := sess.Email
+			if ident == "" {
+				ident = sess.Subject
+			}
+			ctx := context.WithValue(r.Context(), oidcIdentityCtxKey{}, ident)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		o.startLogin(w, r)
@@ -209,7 +226,7 @@ func (o *OIDCAuthenticator) startLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    sealed,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   r.TLS != nil,
+		Secure:   r.TLS != nil || o.secureCookie,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   600,
 	})
@@ -309,7 +326,7 @@ func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   r.TLS != nil,
+		Secure:   r.TLS != nil || o.secureCookie,
 		MaxAge:   -1,
 	})
 	http.SetCookie(w, &http.Cookie{
@@ -317,7 +334,7 @@ func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 		Value:    sealed,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   r.TLS != nil,
+		Secure:   r.TLS != nil || o.secureCookie,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(o.sessionTTL.Seconds()),
 	})

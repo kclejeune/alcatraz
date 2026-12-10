@@ -47,13 +47,14 @@ func ModeRank(mode v1alpha1.UIMode) int {
 
 // Server serves the opt-in embedded Admin UI and ceiling-gated JSON API.
 type Server struct {
-	cfg      *v1alpha1.Cell
-	uiCfg    *v1alpha1.UISpec
-	drv      driver.Driver
-	store    *Store
-	auditor  *audit.Logger
-	onReload func()
-	logger   *slog.Logger
+	cfg          *v1alpha1.Cell
+	uiCfg        *v1alpha1.UISpec
+	drv          driver.Driver
+	store        *Store
+	auditor      *audit.Logger
+	onReload     func()
+	certReloader *tlsutil.CertReloader
+	logger       *slog.Logger
 }
 
 // NewServer constructs an Admin UI server.
@@ -99,7 +100,11 @@ func (s *Server) Handler() http.Handler {
 		"POST /api/cell/reload",
 		s.requireCeiling(v1alpha1.UIModeNetworks, s.handleReload),
 	)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // Start binds and serves the opt-in Admin UI on its dedicated listener.
@@ -152,10 +157,14 @@ func (s *Server) Start(
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	var acmeStop func()
+	watchCtx, cancelWatch := context.WithCancel(ctx)
 	if s.uiCfg.TLS != nil {
 		if s.uiCfg.TLS.ACME != nil && s.uiCfg.TLS.ACME.Enabled {
-			tlsCfg, err := proxy.NewACMETLSConfig(s.uiCfg.TLS.ACME, stateDir)
+			var tlsCfg *tls.Config
+			tlsCfg, acmeStop, err = proxy.NewACMETLSConfig(s.uiCfg.TLS.ACME, stateDir)
 			if err != nil {
+				cancelWatch()
 				_ = ln.Close()
 				return nil, nil, fmt.Errorf("init ui acme tls: %w", err)
 			}
@@ -168,9 +177,12 @@ func (s *Server) Start(
 				s.logger,
 			)
 			if err != nil {
+				cancelWatch()
 				_ = ln.Close()
 				return nil, nil, fmt.Errorf("init ui tls: %w", err)
 			}
+			s.certReloader = certLoader
+			go certLoader.Watch(watchCtx)
 			srv.TLSConfig = &tls.Config{
 				MinVersion:     tls.VersionTLS12,
 				GetCertificate: certLoader.GetCertificate,
@@ -189,6 +201,10 @@ func (s *Server) Start(
 		return srv.Serve(ln)
 	}
 	stop = func() {
+		cancelWatch()
+		if acmeStop != nil {
+			acmeStop()
+		}
 		sCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sCtx)
@@ -274,13 +290,22 @@ type routeSummary struct {
 	ACME        bool     `json:"acme,omitempty"`
 }
 
-func summarizeRoute(r v1alpha1.RouteSpec, enabled bool, origin string) routeSummary {
+func summarizeRoute(
+	r v1alpha1.RouteSpec,
+	cellSources *v1alpha1.SourcePolicy,
+	enabled bool,
+	origin string,
+) routeSummary {
 	authMode := string(r.Auth.Inbound.Mode)
 	if authMode == "" {
 		authMode = string(v1alpha1.InboundAuthNone)
 	}
 	hasTLS := r.Listen.TLS != nil
 	hasACME := r.Listen.TLS != nil && r.Listen.TLS.ACME != nil && r.Listen.TLS.ACME.Enabled
+	var cidrs []string
+	if eff := r.EffectiveSources(cellSources); eff != nil {
+		cidrs = eff.CIDRs
+	}
 	return routeSummary{
 		Name:        r.Name,
 		Protocol:    string(r.Listen.Protocol),
@@ -289,7 +314,7 @@ func summarizeRoute(r v1alpha1.RouteSpec, enabled bool, origin string) routeSumm
 		Enabled:     enabled,
 		Source:      origin,
 		AuthMode:    authMode,
-		SourceCIDRs: r.Sources.CIDRs,
+		SourceCIDRs: cidrs,
 		Hosts:       r.Listen.Hosts,
 		SNI:         r.Listen.SNI,
 		TLS:         hasTLS,
@@ -305,14 +330,14 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, _ *http.Request) {
 		if v, ok := snap.RouteToggles[r.Name]; ok {
 			enabled = v
 		}
-		out = append(out, summarizeRoute(r, enabled, "declarative"))
+		out = append(out, summarizeRoute(r, s.cfg.Spec.Sources, enabled, "declarative"))
 	}
 	for _, r := range snap.DynamicRoutes {
 		enabled := r.IsEnabled()
 		if v, ok := snap.RouteToggles[r.Name]; ok {
 			enabled = v
 		}
-		out = append(out, summarizeRoute(r, enabled, "ui"))
+		out = append(out, summarizeRoute(r, s.cfg.Spec.Sources, enabled, "ui"))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"routes": out})
 }
@@ -376,26 +401,28 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cand := *s.cfg
-	snap := s.store.Snapshot()
-	cand.Spec.Routes = make(
-		[]v1alpha1.RouteSpec,
-		0,
-		len(s.cfg.Spec.Routes)+len(snap.DynamicRoutes)+1,
-	)
-	cand.Spec.Routes = append(cand.Spec.Routes, s.cfg.Spec.Routes...)
-	for _, dyn := range snap.DynamicRoutes {
-		if dyn.Name != route.Name {
-			cand.Spec.Routes = append(cand.Spec.Routes, dyn)
+	var validationErr error
+	err := s.store.UpsertDynamicRouteValidated(route, func(existing []v1alpha1.RouteSpec) error {
+		cand := *s.cfg
+		cand.Spec.Routes = make([]v1alpha1.RouteSpec, 0, len(s.cfg.Spec.Routes)+len(existing)+1)
+		cand.Spec.Routes = append(cand.Spec.Routes, s.cfg.Spec.Routes...)
+		for _, dyn := range existing {
+			if dyn.Name != route.Name {
+				cand.Spec.Routes = append(cand.Spec.Routes, dyn)
+			}
 		}
-	}
-	cand.Spec.Routes = append(cand.Spec.Routes, route)
-	if err := cand.Validate(); err != nil {
-		http.Error(w, "invalid route: "+err.Error(), http.StatusBadRequest)
+		cand.Spec.Routes = append(cand.Spec.Routes, route)
+		if err := cand.Validate(); err != nil {
+			validationErr = err
+			return err
+		}
+		return nil
+	})
+	if validationErr != nil {
+		http.Error(w, "invalid route: "+validationErr.Error(), http.StatusBadRequest)
 		return
 	}
-
-	if err := s.store.UpsertDynamicRoute(route); err != nil {
+	if err != nil {
 		http.Error(w, "persist dynamic route failed", http.StatusInternalServerError)
 		return
 	}
@@ -423,6 +450,9 @@ func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReload(w http.ResponseWriter, _ *http.Request) {
+	if s.certReloader != nil {
+		_ = s.certReloader.Reload()
+	}
 	if s.onReload != nil {
 		s.onReload()
 	}

@@ -110,6 +110,12 @@ func (r *TLSPassthroughRoute) Listen(ctx context.Context) (net.Addr, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen %s for route %q: %w", addr, r.route.Name, err)
 	}
+	return r.ListenWith(rawLn)
+}
+
+// ListenWith wraps an externally-supplied listener (for example, an overlay-listener cell's
+// overlay TCP listener) with source policy enforcement.
+func (r *TLSPassthroughRoute) ListenWith(rawLn net.Listener) (net.Addr, error) {
 	wrapped, err := source.WrapListener(rawLn, r.sources)
 	if err != nil {
 		_ = rawLn.Close()
@@ -120,6 +126,11 @@ func (r *TLSPassthroughRoute) Listen(ctx context.Context) (net.Addr, error) {
 	r.mu.Unlock()
 	r.logger.Info("listening", "addr", rawLn.Addr().String())
 	return rawLn.Addr(), nil
+}
+
+// HandleConn handles a single accepted TLS-passthrough connection (used by SNIMux).
+func (r *TLSPassthroughRoute) HandleConn(ctx context.Context, client net.Conn) {
+	r.handleConn(ctx, client)
 }
 
 func (r *TLSPassthroughRoute) Serve(ctx context.Context) error {

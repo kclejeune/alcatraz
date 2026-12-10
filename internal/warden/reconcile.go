@@ -82,6 +82,11 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 	var containerPorts []map[string]any
 	var servicePorts []map[string]any
 	var ingressRules []map[string]any
+	type portKey struct {
+		port  int
+		proto string
+	}
+	seenPorts := make(map[portKey]struct{})
 
 	for _, r := range cell.Spec.Routes {
 		if !r.IsEnabled() {
@@ -89,18 +94,22 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 		}
 		eff := r.EffectiveSources(cell.Spec.Sources)
 		addPort := func(proto, suffix string) {
-			pName := sanitizePortName(r.Name, suffix)
-			containerPorts = append(containerPorts, map[string]any{
-				"name":          pName,
-				"containerPort": r.Listen.Port,
-				"protocol":      proto,
-			})
-			servicePorts = append(servicePorts, map[string]any{
-				"name":       pName,
-				"port":       r.Listen.Port,
-				"targetPort": r.Listen.Port,
-				"protocol":   proto,
-			})
+			pk := portKey{port: r.Listen.Port, proto: proto}
+			if _, dup := seenPorts[pk]; !dup {
+				seenPorts[pk] = struct{}{}
+				pName := sanitizePortName(r.Name, suffix)
+				containerPorts = append(containerPorts, map[string]any{
+					"name":          pName,
+					"containerPort": r.Listen.Port,
+					"protocol":      proto,
+				})
+				servicePorts = append(servicePorts, map[string]any{
+					"name":       pName,
+					"port":       r.Listen.Port,
+					"targetPort": r.Listen.Port,
+					"protocol":   proto,
+				})
+			}
 			ingressRules = append(
 				ingressRules,
 				buildIngressRuleProto(r.Listen.Port, proto, eff.CIDRs),
@@ -146,6 +155,25 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 			ingressRules,
 			buildIngressRule(cell.Spec.Metrics.Port, cell.Spec.Metrics.Sources.CIDRs),
 		)
+	}
+	if cell.Spec.UI != nil && cell.Spec.UI.Mode != "" && cell.Spec.UI.Mode != v1alpha1.UIModeOff {
+		containerPorts = append(containerPorts, map[string]any{
+			"name":          "admin-ui",
+			"containerPort": cell.Spec.UI.Port,
+			"protocol":      "TCP",
+		})
+		servicePorts = append(servicePorts, map[string]any{
+			"name":       "admin-ui",
+			"port":       cell.Spec.UI.Port,
+			"targetPort": cell.Spec.UI.Port,
+			"protocol":   "TCP",
+		})
+		if cell.Spec.UI.Sources != nil {
+			ingressRules = append(
+				ingressRules,
+				buildIngressRule(cell.Spec.UI.Port, cell.Spec.UI.Sources.CIDRs),
+			)
+		}
 	}
 
 	saName := "alcatraz-" + cell.Metadata.Name
@@ -389,6 +417,35 @@ func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
 			refs = append(refs, *cell.Spec.Telemetry.OTLP.HeadersRef)
 		}
 	}
+	collectInboundAuthSecrets := func(in *v1alpha1.InboundAuthSpec) {
+		if in == nil {
+			return
+		}
+		if in.Token != nil {
+			for _, tok := range in.Token.Tokens {
+				refs = append(refs, tok.SecretRef)
+			}
+		}
+		if in.TrustedHeader != nil && in.TrustedHeader.From != nil &&
+			in.TrustedHeader.From.MTLS != nil {
+			refs = append(refs, in.TrustedHeader.From.MTLS.CARef)
+		}
+		if in.JWT != nil && in.JWT.JWKS.SecretRef != nil {
+			refs = append(refs, *in.JWT.JWKS.SecretRef)
+		}
+		if in.MTLS != nil {
+			refs = append(refs, in.MTLS.CARef)
+		}
+		if in.OIDC != nil {
+			refs = append(refs, in.OIDC.ClientSecretRef, in.OIDC.CookieSecretRef)
+		}
+	}
+	if cell.Spec.UI != nil && cell.Spec.UI.Mode != "" && cell.Spec.UI.Mode != v1alpha1.UIModeOff {
+		if cell.Spec.UI.TLS != nil {
+			refs = append(refs, cell.Spec.UI.TLS.CertRef, cell.Spec.UI.TLS.KeyRef)
+		}
+		collectInboundAuthSecrets(cell.Spec.UI.Auth)
+	}
 	for _, r := range cell.Spec.Routes {
 		if r.Listen.TLS != nil {
 			refs = append(refs, r.Listen.TLS.CertRef, r.Listen.TLS.KeyRef)
@@ -396,22 +453,7 @@ func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
 		if r.Upstream.TLS != nil && r.Upstream.TLS.CARef != nil {
 			refs = append(refs, *r.Upstream.TLS.CARef)
 		}
-		if r.Auth.Inbound.Token != nil {
-			for _, tok := range r.Auth.Inbound.Token.Tokens {
-				refs = append(refs, tok.SecretRef)
-			}
-		}
-		if r.Auth.Inbound.TrustedHeader != nil &&
-			r.Auth.Inbound.TrustedHeader.From != nil &&
-			r.Auth.Inbound.TrustedHeader.From.MTLS != nil {
-			refs = append(refs, r.Auth.Inbound.TrustedHeader.From.MTLS.CARef)
-		}
-		if r.Auth.Inbound.JWT != nil && r.Auth.Inbound.JWT.JWKS.SecretRef != nil {
-			refs = append(refs, *r.Auth.Inbound.JWT.JWKS.SecretRef)
-		}
-		if r.Auth.Inbound.MTLS != nil {
-			refs = append(refs, r.Auth.Inbound.MTLS.CARef)
-		}
+		collectInboundAuthSecrets(&r.Auth.Inbound)
 		if r.Auth.Upstream != nil {
 			if r.Auth.Upstream.InjectHeader != nil {
 				refs = append(refs, r.Auth.Upstream.InjectHeader.SecretRef)

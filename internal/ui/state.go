@@ -19,9 +19,26 @@ type State struct {
 
 // Store manages thread-safe access and atomic persistence of UI State.
 type Store struct {
-	mu    sync.RWMutex
-	path  string
-	state State
+	mu       sync.RWMutex
+	path     string
+	state    State
+	onChange func()
+}
+
+// SetOnChange registers a callback invoked after any persisted mutation succeeds.
+func (s *Store) SetOnChange(fn func()) {
+	s.mu.Lock()
+	s.onChange = fn
+	s.mu.Unlock()
+}
+
+func (s *Store) notifyChange() {
+	s.mu.RLock()
+	fn := s.onChange
+	s.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // NewStore loads existing UI state from stateDir/ui-state.json (or initializes an empty in-memory
@@ -60,7 +77,6 @@ func (s *Store) Snapshot() State {
 // ToggleRoute flips the enabled state of routeName and persists the change atomically.
 func (s *Store) ToggleRoute(routeName string, defaultEnabled bool) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	cur := defaultEnabled
 	if v, ok := s.state.RouteToggles[routeName]; ok {
 		cur = v
@@ -69,17 +85,34 @@ func (s *Store) ToggleRoute(routeName string, defaultEnabled bool) (bool, error)
 	cand := s.cloneLocked()
 	cand.RouteToggles[routeName] = next
 	if err := s.saveCandidateLocked(cand); err != nil {
+		s.mu.Unlock()
 		return cur, err
 	}
 	s.state = cand
+	s.mu.Unlock()
+	s.notifyChange()
 	return next, nil
 }
 
 // UpsertDynamicRoute adds or updates a UI-managed route atomically.
 func (s *Store) UpsertDynamicRoute(r v1alpha1.RouteSpec) error {
+	return s.UpsertDynamicRouteValidated(r, nil)
+}
+
+// UpsertDynamicRouteValidated validates and persists a UI-managed route atomically under the store
+// lock, preventing concurrent TOCTOU races across port/host validation.
+func (s *Store) UpsertDynamicRouteValidated(
+	r v1alpha1.RouteSpec,
+	validate func(existing []v1alpha1.RouteSpec) error,
+) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	cand := s.cloneLocked()
+	if validate != nil {
+		if err := validate(cand.DynamicRoutes); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+	}
 	updated := false
 	for i := range cand.DynamicRoutes {
 		if cand.DynamicRoutes[i].Name == r.Name {
@@ -92,27 +125,33 @@ func (s *Store) UpsertDynamicRoute(r v1alpha1.RouteSpec) error {
 		cand.DynamicRoutes = append(cand.DynamicRoutes, r)
 	}
 	if err := s.saveCandidateLocked(cand); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	s.state = cand
+	s.mu.Unlock()
+	s.notifyChange()
 	return nil
 }
 
 // DeleteDynamicRoute removes a UI-managed route by name atomically. Returns false if not found.
 func (s *Store) DeleteDynamicRoute(name string) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	cand := s.cloneLocked()
 	for i := range cand.DynamicRoutes {
 		if cand.DynamicRoutes[i].Name == name {
 			cand.DynamicRoutes = append(cand.DynamicRoutes[:i], cand.DynamicRoutes[i+1:]...)
 			if err := s.saveCandidateLocked(cand); err != nil {
+				s.mu.Unlock()
 				return false, err
 			}
 			s.state = cand
+			s.mu.Unlock()
+			s.notifyChange()
 			return true, nil
 		}
 	}
+	s.mu.Unlock()
 	return false, nil
 }
 

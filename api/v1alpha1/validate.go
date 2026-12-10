@@ -346,6 +346,15 @@ func validateRoute(
 
 	if strings.TrimSpace(r.Name) == "" {
 		errs = append(errs, fmt.Errorf("%s.name is required", path))
+	} else if !isValidRouteName(r.Name) {
+		errs = append(
+			errs,
+			fmt.Errorf(
+				"%s.name %q must contain only letters, digits, '.', '_', or '-'",
+				path,
+				r.Name,
+			),
+		)
 	} else if _, dup := seenNames[r.Name]; dup {
 		errs = append(errs, fmt.Errorf("%s: duplicate route name %q", path, r.Name))
 	} else {
@@ -471,6 +480,15 @@ func validateRoute(
 			errs = append(errs, fmt.Errorf("%s.listen.tls is not allowed for tcp routes", path))
 		}
 	case ProtocolUDP:
+		if cellRole == CellRoleOverlayListener {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.listen.protocol \"udp\" is not supported on overlay-listener cells",
+					path,
+				),
+			)
+		}
 		if r.Listen.TLS != nil {
 			errs = append(errs, fmt.Errorf("%s.listen.tls is not allowed for udp routes", path))
 		}
@@ -1006,4 +1024,22 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+func isValidRouteName(name string) bool {
+	if len(name) == 0 || len(name) > 63 {
+		return false
+	}
+	for i := range len(name) {
+		ch := name[i]
+		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && ch != '.' && ch != '_' && ch != '-' {
+			return false
+		}
+	}
+	return true
 }

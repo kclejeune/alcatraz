@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/caddyserver/certmagic"
 
@@ -15,10 +16,14 @@ import (
 )
 
 // NewACMETLSConfig creates a TLS config backed by Caddy's certmagic (TLS-ALPN-01) with strict
-// host allowlisting and on-disk certificate caching.
-func NewACMETLSConfig(cfg *v1alpha1.ACMEConfig, defaultCacheDir string) (*tls.Config, error) {
+// host allowlisting and on-disk certificate caching. The returned stop function stops certmagic's
+// background cache maintenance goroutines and is safe to call multiple times.
+func NewACMETLSConfig(
+	cfg *v1alpha1.ACMEConfig,
+	defaultCacheDir string,
+) (*tls.Config, func(), error) {
 	if cfg == nil || !cfg.Enabled {
-		return nil, errors.New("acme config is not enabled")
+		return nil, nil, errors.New("acme config is not enabled")
 	}
 	allowed := make(map[string]struct{}, len(cfg.Hosts))
 	for _, h := range cfg.Hosts {
@@ -28,18 +33,18 @@ func NewACMETLSConfig(cfg *v1alpha1.ACMEConfig, defaultCacheDir string) (*tls.Co
 		}
 	}
 	if len(allowed) == 0 {
-		return nil, errors.New("acme.hosts must be non-empty")
+		return nil, nil, errors.New("acme.hosts must be non-empty")
 	}
 
 	cacheDir := strings.TrimSpace(cfg.CacheDir)
 	if cacheDir == "" {
 		if defaultCacheDir == "" {
-			return nil, errors.New("acme requires cacheDir or --state-dir")
+			return nil, nil, errors.New("acme requires cacheDir or --state-dir")
 		}
 		cacheDir = filepath.Join(defaultCacheDir, "acme")
 	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create acme cache dir: %w", err)
+		return nil, nil, fmt.Errorf("create acme cache dir: %w", err)
 	}
 
 	storage := &certmagic.FileStorage{Path: cacheDir}
@@ -75,7 +80,12 @@ func NewACMETLSConfig(cfg *v1alpha1.ACMEConfig, defaultCacheDir string) (*tls.Co
 	})
 	magic.Issuers = []certmagic.Issuer{issuer}
 
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(cache.Stop)
+	}
+
 	tlsCfg := magic.TLSConfig()
 	tlsCfg.MinVersion = tls.VersionTLS12
-	return tlsCfg, nil
+	return tlsCfg, stop, nil
 }

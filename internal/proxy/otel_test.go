@@ -63,6 +63,7 @@ func TestL7Route_OpenTelemetrySpansAndTraceStripping(t *testing.T) {
 		"otel-cell",
 		route,
 		"127.0.0.1",
+		"",
 		&v1alpha1.SourcePolicy{CIDRs: []string{"127.0.0.1/32"}},
 		driver.NewDialer(drv),
 		secrets.NewFileResolver(t.TempDir()),

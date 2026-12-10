@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -296,18 +297,48 @@ func (c *Controller) handleDelete(
 		}
 	}
 
-	_ = c.client.Resource(deployGVR).Namespace(ns).Delete(ctx, saName, metav1.DeleteOptions{})
-	_ = c.client.Resource(serviceGVR).Namespace(ns).Delete(ctx, saName, metav1.DeleteOptions{})
-	_ = c.client.Resource(netpolGVR).
-		Namespace(ns).
-		Delete(ctx, saName+"-isolation", metav1.DeleteOptions{})
-	_ = c.client.Resource(cmGVR).Namespace(ns).Delete(ctx, saName+"-config", metav1.DeleteOptions{})
-	_ = c.client.Resource(saGVR).Namespace(ns).Delete(ctx, saName, metav1.DeleteOptions{})
+	deleteOrIgnoreNotFound := func(gvr schema.GroupVersionResource, name string, opts metav1.DeleteOptions) error {
+		if err := c.client.Resource(gvr).Namespace(ns).Delete(ctx, name, opts); err != nil &&
+			!apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete %s/%s: %w", gvr.Resource, name, err)
+		}
+		return nil
+	}
+
+	bg := metav1.DeletePropagationBackground
+	if err := deleteOrIgnoreNotFound(jobGVR, saName+"-deregister", metav1.DeleteOptions{
+		PropagationPolicy: &bg,
+	}); err != nil {
+		return err
+	}
+	if err := deleteOrIgnoreNotFound(deployGVR, saName, metav1.DeleteOptions{}); err != nil {
+		return err
+	}
+	if err := deleteOrIgnoreNotFound(serviceGVR, saName, metav1.DeleteOptions{}); err != nil {
+		return err
+	}
+	if err := deleteOrIgnoreNotFound(
+		netpolGVR,
+		saName+"-isolation",
+		metav1.DeleteOptions{},
+	); err != nil {
+		return err
+	}
+	if err := deleteOrIgnoreNotFound(cmGVR, saName+"-config", metav1.DeleteOptions{}); err != nil {
+		return err
+	}
+	if err := deleteOrIgnoreNotFound(saGVR, saName, metav1.DeleteOptions{}); err != nil {
+		return err
+	}
 
 	if cell.Spec.Lifecycle.DeleteCredentials && cell.Spec.Overlay.CredentialsRef != nil {
-		_ = c.client.Resource(secretGVR).Namespace(ns).Delete(
-			ctx, cell.Spec.Overlay.CredentialsRef.Name, metav1.DeleteOptions{},
-		)
+		if err := deleteOrIgnoreNotFound(
+			secretGVR,
+			cell.Spec.Overlay.CredentialsRef.Name,
+			metav1.DeleteOptions{},
+		); err != nil {
+			return err
+		}
 	}
 
 	// Remove finalizer.
