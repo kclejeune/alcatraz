@@ -77,9 +77,29 @@ jobs:
       - name: Install kind
         uses: helm/kind-action@v1
         with:
-          create_cluster: false
+          install_only: true
       - name: Kubernetes CRD, admission policy, and warden conformance
         run: ./test/conformance/run-k8s-kind.sh
+
+  ui:
+    name: ui
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+      - run: pnpm run build
 
   website:
     name: website
@@ -119,6 +139,7 @@ jobs:
       - headscale-conformance
       - netbird-conformance
       - k8s-conformance
+      - ui
       - website
       - docker
     if: startsWith(github.ref, 'refs/tags/v')

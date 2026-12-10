@@ -1,8 +1,9 @@
 .git
 .github
 website
-build
-dist
+ui
+/build
+/dist
 docs
 *.md
 nix
