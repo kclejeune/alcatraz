@@ -59,7 +59,7 @@ function rewriteLinks(md: string, sourceFile: string): string {
     if (!rawPath) return full;
     if (rawPath.startsWith("../images/") || rawPath.startsWith("./images/") || rawPath.startsWith("images/")) {
       const normalized = rawPath.replace(/^(?:\.\.\/|\.\/)+/, "/");
-      return `[${text}](${normalized})`;
+      return `[${text}](${normalized}${hash ? `#${hash}` : ""})`;
     }
     if (!rawPath.endsWith(".md")) return full;
     const resolved = path.resolve(dir, rawPath);

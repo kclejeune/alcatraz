@@ -51,7 +51,8 @@ declared overlay upstream. Solid edges indicate active routes, dashed edges indi
 and clicking any route node opens the route inspector. On mobile screens, the graph collapses into
 a vertical card stack with inline toggle switches.
 
-![Alcatraz Admin UI topology view in light mode](../images/ui/topology-light.png)
+![Alcatraz Admin UI topology view](../images/ui/topology-light.png#gh-light-mode-only)
+![Alcatraz Admin UI topology view](../images/ui/topology-dark.png#gh-dark-mode-only)
 
 ### Route inspector drawer
 
@@ -59,7 +60,8 @@ Clicking a route node (or any row in the **Routes** table) opens a slide-over dr
 toggle switch, protocol/auth/TLS summary, allowed source CIDRs, virtual hosts or SNI entries, and
 recent audit events scoped to that route.
 
-![Alcatraz Admin UI topology and route inspector drawer in dark mode](../images/ui/route-drawer-dark.png)
+![Alcatraz Admin UI route inspector drawer](../images/ui/route-drawer-light.png#gh-light-mode-only)
+![Alcatraz Admin UI route inspector drawer](../images/ui/route-drawer-dark.png#gh-dark-mode-only)
 
 ### Routes and live toggles
 
@@ -67,4 +69,5 @@ The **Routes** tab lists declarative (`Cell` YAML) and dynamic (`ui-state.json`)
 instant toggle switches. Toggling a route or adding/deleting a dynamic route reconciles the cell's
 live listeners immediately without restarting the overlay driver.
 
-![Alcatraz Admin UI routes table in dark mode](../images/ui/routes-dark.png)
+![Alcatraz Admin UI routes table](../images/ui/routes-light.png#gh-light-mode-only)
+![Alcatraz Admin UI routes table](../images/ui/routes-dark.png#gh-dark-mode-only)
