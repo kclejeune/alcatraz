@@ -36,6 +36,7 @@ This directory is the single source of truth for both GitHub and the documentati
 
 ## Security and Design Records
 
-- [Architecture and Isolation](security/architecture.md): four-layer isolation model and off-host DMZ contract.
+- [System Architecture](security/architecture.md): `cell` and `warden` internal design and four-layer isolation model.
+- [Networking Architecture](security/networking.md): `dialer` and `overlay-listener` packet flows, shared-port muxing, driver netstacks, and DMZ boundaries.
 - [Threat Model](THREAT-MODEL.md): trust boundaries, attack vectors, implemented controls, and verification status.
 - [NetBird Embedded Client Evaluation](spikes/netbird-embed.md): technical spike for `client/embed` integration.
