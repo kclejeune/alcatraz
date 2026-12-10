@@ -23,6 +23,18 @@ type InboundAuthenticator interface {
 	MTLSVerifier() *tlsutil.MTLSVerifier
 }
 
+// PrincipalAuthenticator is an optional extension of InboundAuthenticator that returns both the
+// verified user identity and any associated groups (supported by basic, trustedHeader, and jwt).
+type PrincipalAuthenticator interface {
+	AuthenticatePrincipal(r *http.Request) (Principal, []string, error)
+}
+
+// BasicRealmProvider is optionally implemented by HTTP Basic authenticators to emit a
+// WWW-Authenticate challenge header on 401 responses.
+type BasicRealmProvider interface {
+	BasicRealm() string
+}
+
 // NewInbound constructs an InboundAuthenticator for the given InboundAuthSpec.
 func NewInbound(
 	spec v1alpha1.InboundAuthSpec,
@@ -43,6 +55,8 @@ func NewInbound(
 			return nil, err
 		}
 		return &mtlsAuth{verifier: v}, nil
+	case v1alpha1.InboundAuthBasic:
+		return newBasicAuth(spec.Basic, resolver)
 	case v1alpha1.InboundAuthOverlayIdentity:
 		// Enforced at the listener layer by WrapOverlayListener on overlay-listener cells.
 		return &noneAuth{}, nil
@@ -102,10 +116,12 @@ func (a *tokenAuth) Authenticate(r *http.Request) (string, []string, error) {
 func (a *tokenAuth) MTLSVerifier() *tlsutil.MTLSVerifier { return nil }
 
 type trustedHeaderAuth struct {
-	userHeader   string
-	groupsHeader string
-	mtlsVerifier *tlsutil.MTLSVerifier
-	fromCIDRs    *source.Allowlist
+	userHeader    string
+	groupsHeader  string
+	mtlsVerifier  *tlsutil.MTLSVerifier
+	fromCIDRs     *source.Allowlist
+	allowedUsers  map[string]struct{}
+	allowedGroups map[string]struct{}
 }
 
 func newTrustedHeaderAuth(
@@ -113,8 +129,10 @@ func newTrustedHeaderAuth(
 	resolver secrets.Resolver,
 ) (*trustedHeaderAuth, error) {
 	a := &trustedHeaderAuth{
-		userHeader:   cfg.UserHeader,
-		groupsHeader: cfg.GroupsHeader,
+		userHeader:    cfg.UserHeader,
+		groupsHeader:  cfg.GroupsHeader,
+		allowedUsers:  toLowerSet(cfg.AllowedUsers),
+		allowedGroups: toExactSet(cfg.AllowedGroups),
 	}
 	if cfg.From.MTLS != nil {
 		v, err := tlsutil.NewMTLSVerifier(resolver, cfg.From.MTLS)
@@ -134,6 +152,14 @@ func newTrustedHeaderAuth(
 }
 
 func (a *trustedHeaderAuth) Authenticate(r *http.Request) (string, []string, error) {
+	p, strip, err := a.AuthenticatePrincipal(r)
+	if err != nil {
+		return "", strip, err
+	}
+	return "user:" + p.User, strip, nil
+}
+
+func (a *trustedHeaderAuth) AuthenticatePrincipal(r *http.Request) (Principal, []string, error) {
 	strip := []string{a.userHeader}
 	if a.groupsHeader != "" {
 		strip = append(strip, a.groupsHeader)
@@ -141,13 +167,17 @@ func (a *trustedHeaderAuth) Authenticate(r *http.Request) (string, []string, err
 
 	if a.mtlsVerifier != nil {
 		if _, err := a.mtlsVerifier.VerifyState(r.TLS); err != nil {
-			return "", strip, fmt.Errorf("%w: proxy mTLS check failed: %v", ErrUnauthorized, err)
+			return Principal{}, strip, fmt.Errorf(
+				"%w: proxy mTLS check failed: %v",
+				ErrUnauthorized,
+				err,
+			)
 		}
 	}
 	if a.fromCIDRs != nil {
 		ip, ok := source.AddrIP(&netAddrStr{s: r.RemoteAddr})
 		if !ok || !a.fromCIDRs.Contains(ip) {
-			return "", strip, fmt.Errorf(
+			return Principal{}, strip, fmt.Errorf(
 				"%w: peer %s not in trustedHeader.from.cidrs",
 				ErrUnauthorized,
 				r.RemoteAddr,
@@ -157,9 +187,65 @@ func (a *trustedHeaderAuth) Authenticate(r *http.Request) (string, []string, err
 
 	user := strings.TrimSpace(r.Header.Get(a.userHeader))
 	if user == "" {
-		return "", strip, fmt.Errorf("%w: missing %s header", ErrUnauthorized, a.userHeader)
+		return Principal{}, strip, fmt.Errorf(
+			"%w: missing %s header",
+			ErrUnauthorized,
+			a.userHeader,
+		)
 	}
-	return "user:" + user, strip, nil
+	var groups []string
+	if a.groupsHeader != "" {
+		groups = ParseGroupsHeader(r.Header.Get(a.groupsHeader))
+	}
+	if !matchesUserOrGroupAllowlist(user, groups, a.allowedUsers, a.allowedGroups) {
+		return Principal{}, strip, fmt.Errorf("%w: user/group not in allowlist", ErrUnauthorized)
+	}
+	return Principal{User: user, Groups: groups}, strip, nil
+}
+
+func toLowerSet(items []string) map[string]struct{} {
+	if len(items) == 0 {
+		return nil
+	}
+	m := make(map[string]struct{}, len(items))
+	for _, s := range items {
+		if v := strings.ToLower(strings.TrimSpace(s)); v != "" {
+			m[v] = struct{}{}
+		}
+	}
+	return m
+}
+
+func toExactSet(items []string) map[string]struct{} {
+	if len(items) == 0 {
+		return nil
+	}
+	m := make(map[string]struct{}, len(items))
+	for _, s := range items {
+		if v := strings.TrimSpace(s); v != "" {
+			m[v] = struct{}{}
+		}
+	}
+	return m
+}
+
+func matchesUserOrGroupAllowlist(
+	user string,
+	groups []string,
+	allowedUsers, allowedGroups map[string]struct{},
+) bool {
+	if len(allowedUsers) == 0 && len(allowedGroups) == 0 {
+		return true
+	}
+	if _, ok := allowedUsers[strings.ToLower(strings.TrimSpace(user))]; ok {
+		return true
+	}
+	for _, g := range groups {
+		if _, ok := allowedGroups[strings.TrimSpace(g)]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *trustedHeaderAuth) MTLSVerifier() *tlsutil.MTLSVerifier { return a.mtlsVerifier }

@@ -203,6 +203,31 @@ func validateSourcePolicy(path string, sp *SourcePolicy) error {
 			}
 		}
 	}
+	if sp.CrowdSec != nil && sp.CrowdSec.Enabled {
+		u, err := url.Parse(strings.TrimSpace(sp.CrowdSec.LAPIURL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.crowdsec.lapiURL %q must be a valid http:// or https:// URL",
+					path,
+					sp.CrowdSec.LAPIURL,
+				),
+			)
+		}
+		if strings.TrimSpace(sp.CrowdSec.APIKeyRef.Name) == "" {
+			errs = append(
+				errs,
+				fmt.Errorf("%s.crowdsec.apiKeyRef.name is required", path),
+			)
+		}
+		if sp.CrowdSec.PollInterval.Duration < 0 {
+			errs = append(
+				errs,
+				fmt.Errorf("%s.crowdsec.pollInterval must be non-negative", path),
+			)
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -1099,6 +1124,37 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 					errs,
 					fmt.Errorf("%s.inbound.password.loginPath must start with '/'", path),
 				)
+			}
+		}
+	case InboundAuthBasic:
+		if !isL7 {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.inbound.mode \"basic\" is only valid on http, https, or grpc routes",
+					path,
+				),
+			)
+		}
+		if in.Basic == nil {
+			errs = append(errs, fmt.Errorf("%s.inbound.basic is required", path))
+		} else if len(in.Basic.Users) == 0 {
+			errs = append(errs, fmt.Errorf("%s.inbound.basic.users must be non-empty", path))
+		} else {
+			seenUsers := make(map[string]struct{}, len(in.Basic.Users))
+			for i, u := range in.Basic.Users {
+				uPath := fmt.Sprintf("%s.inbound.basic.users[%d]", path, i)
+				uname := strings.TrimSpace(u.Username)
+				if uname == "" {
+					errs = append(errs, fmt.Errorf("%s.username is required", uPath))
+				} else if _, dup := seenUsers[uname]; dup {
+					errs = append(errs, fmt.Errorf("%s: duplicate username %q", uPath, uname))
+				} else {
+					seenUsers[uname] = struct{}{}
+				}
+				if strings.TrimSpace(u.PasswordRef.Name) == "" {
+					errs = append(errs, fmt.Errorf("%s.passwordRef.name is required", uPath))
+				}
 			}
 		}
 	default:

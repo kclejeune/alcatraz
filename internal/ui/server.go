@@ -193,23 +193,24 @@ func (s *Server) Start(
 			}
 			base := handler
 			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				ident, _, err := inAuth.Authenticate(r)
-				if err != nil {
+				var principal auth.Principal
+				var authErr error
+				if pa, ok := inAuth.(auth.PrincipalAuthenticator); ok {
+					principal, _, authErr = pa.AuthenticatePrincipal(r)
+				} else {
+					var ident string
+					ident, _, authErr = inAuth.Authenticate(r)
+					principal = auth.Principal{User: ident}
+				}
+				if authErr != nil {
+					if br, ok := inAuth.(auth.BasicRealmProvider); ok {
+						w.Header().
+							Set("WWW-Authenticate", fmt.Sprintf(`Basic realm=%q`, br.BasicRealm()))
+					}
 					http.Error(w, "unauthorized", http.StatusUnauthorized)
 					return
 				}
-				var groups []string
-				if s.uiCfg.Auth.Mode == v1alpha1.InboundAuthTrustedHeader &&
-					s.uiCfg.Auth.TrustedHeader != nil &&
-					s.uiCfg.Auth.TrustedHeader.GroupsHeader != "" {
-					groups = auth.ParseGroupsHeader(
-						r.Header.Get(s.uiCfg.Auth.TrustedHeader.GroupsHeader),
-					)
-				}
-				ctx := auth.WithPrincipal(r.Context(), auth.Principal{
-					User:   ident,
-					Groups: groups,
-				})
+				ctx := auth.WithPrincipal(r.Context(), principal)
 				base.ServeHTTP(w, r.WithContext(ctx))
 			})
 		}

@@ -513,8 +513,21 @@ func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
 		if in.Password != nil {
 			refs = append(refs, in.Password.SecretRef, in.Password.CookieSecretRef)
 		}
+		if in.Basic != nil {
+			for _, u := range in.Basic.Users {
+				refs = append(refs, u.PasswordRef)
+			}
+		}
+	}
+	if cell.Spec.Sources != nil && cell.Spec.Sources.CrowdSec != nil &&
+		cell.Spec.Sources.CrowdSec.Enabled {
+		refs = append(refs, cell.Spec.Sources.CrowdSec.APIKeyRef)
 	}
 	if cell.Spec.UI != nil && cell.Spec.UI.Mode != "" && cell.Spec.UI.Mode != v1alpha1.UIModeOff {
+		if cell.Spec.UI.Sources != nil && cell.Spec.UI.Sources.CrowdSec != nil &&
+			cell.Spec.UI.Sources.CrowdSec.Enabled {
+			refs = append(refs, cell.Spec.UI.Sources.CrowdSec.APIKeyRef)
+		}
 		if cell.Spec.UI.TLS != nil {
 			refs = append(refs, cell.Spec.UI.TLS.CertRef, cell.Spec.UI.TLS.KeyRef)
 		}
@@ -528,6 +541,9 @@ func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
 			refs = append(refs, *r.Upstream.TLS.CARef)
 		}
 		collectInboundAuthSecrets(&r.Auth.Inbound)
+		if r.Sources != nil && r.Sources.CrowdSec != nil && r.Sources.CrowdSec.Enabled {
+			refs = append(refs, r.Sources.CrowdSec.APIKeyRef)
+		}
 		if r.Auth.Upstream != nil {
 			if r.Auth.Upstream.InjectHeader != nil {
 				refs = append(refs, r.Auth.Upstream.InjectHeader.SecretRef)

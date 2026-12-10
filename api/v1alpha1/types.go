@@ -66,6 +66,7 @@ const (
 	InboundAuthOIDC            InboundAuthMode = "oidc"
 	InboundAuthOverlayIdentity InboundAuthMode = "overlayIdentity"
 	InboundAuthPassword        InboundAuthMode = "password"
+	InboundAuthBasic           InboundAuthMode = "basic"
 )
 
 // UpstreamAuthMode defines how cell-to-upstream requests are authenticated.
@@ -272,10 +273,21 @@ func (l *LifecycleSpec) EffectiveTTL() time.Duration {
 	return l.TTL.Duration
 }
 
-// SourcePolicy controls source CIDR allowlists and optional PROXY protocol v2 parsing.
+// SourcePolicy controls source CIDR allowlists, optional PROXY protocol v2 parsing, and optional
+// CrowdSec LAPI ban enforcement.
 type SourcePolicy struct {
 	CIDRs         []string           `json:"cidrs,omitempty"`
 	ProxyProtocol *ProxyProtocolSpec `json:"proxyProtocol,omitempty"`
+	CrowdSec      *CrowdSecConfig    `json:"crowdsec,omitempty"`
+}
+
+// CrowdSecConfig configures an opt-in CrowdSec LAPI bouncer polling /v1/decisions/stream.
+type CrowdSecConfig struct {
+	Enabled      bool      `json:"enabled"`
+	LAPIURL      string    `json:"lapiURL"`
+	APIKeyRef    SecretRef `json:"apiKeyRef"`
+	PollInterval Duration  `json:"pollInterval,omitempty"` // default 15s
+	FailClosed   bool      `json:"failClosed,omitempty"`
 }
 
 // ProxyProtocolSpec configures PROXY protocol v2 parsing from trusted L4 proxies.
@@ -316,12 +328,16 @@ func (r *RouteSpec) EffectiveSources(cellDefault *SourcePolicy) *SourcePolicy {
 	res := &SourcePolicy{
 		CIDRs:         r.Sources.CIDRs,
 		ProxyProtocol: r.Sources.ProxyProtocol,
+		CrowdSec:      r.Sources.CrowdSec,
 	}
 	if len(res.CIDRs) == 0 && cellDefault != nil {
 		res.CIDRs = cellDefault.CIDRs
 	}
 	if res.ProxyProtocol == nil && cellDefault != nil {
 		res.ProxyProtocol = cellDefault.ProxyProtocol
+	}
+	if res.CrowdSec == nil && cellDefault != nil {
+		res.CrowdSec = cellDefault.CrowdSec
 	}
 	return res
 }
@@ -416,6 +432,20 @@ type InboundAuthSpec struct {
 	OIDC                 *OIDCAuthConfig            `json:"oidc,omitempty"`
 	OverlayIdentity      *OverlayIdentityAuthConfig `json:"overlayIdentity,omitempty"`
 	Password             *PasswordAuthConfig        `json:"password,omitempty"`
+	Basic                *BasicAuthConfig           `json:"basic,omitempty"`
+}
+
+// BasicAuthConfig protects an HTTP/HTTPS/gRPC route with HTTP Basic Authentication.
+type BasicAuthConfig struct {
+	Realm string          `json:"realm,omitempty"`
+	Users []BasicAuthUser `json:"users"`
+}
+
+// BasicAuthUser binds a username to a secret password reference and optional ACL groups.
+type BasicAuthUser struct {
+	Username    string    `json:"username"`
+	PasswordRef SecretRef `json:"passwordRef"`
+	Groups      []string  `json:"groups,omitempty"`
 }
 
 // PasswordAuthConfig protects an HTTP/HTTPS route with a lightweight shared PIN or password form
@@ -464,9 +494,11 @@ type NamedToken struct {
 
 // TrustedHeaderAuthConfig trusts identity headers asserted by a verified upstream proxy.
 type TrustedHeaderAuthConfig struct {
-	UserHeader   string            `json:"userHeader"`
-	GroupsHeader string            `json:"groupsHeader,omitempty"`
-	From         *TrustedProxySpec `json:"from"`
+	UserHeader    string            `json:"userHeader"`
+	GroupsHeader  string            `json:"groupsHeader,omitempty"`
+	From          *TrustedProxySpec `json:"from"`
+	AllowedUsers  []string          `json:"allowedUsers,omitempty"`
+	AllowedGroups []string          `json:"allowedGroups,omitempty"`
 }
 
 // TrustedProxySpec identifies the L7 auth proxy allowed to assert trusted identity headers.
@@ -477,10 +509,13 @@ type TrustedProxySpec struct {
 
 // JWTAuthConfig verifies signed JWT assertions (e.g. Cloudflare Access or OIDC).
 type JWTAuthConfig struct {
-	Header    string     `json:"header,omitempty"`
-	Issuer    string     `json:"issuer"`
-	Audiences []string   `json:"audiences"`
-	JWKS      JWKSConfig `json:"jwks"`
+	Header        string     `json:"header,omitempty"`
+	Issuer        string     `json:"issuer"`
+	Audiences     []string   `json:"audiences"`
+	JWKS          JWKSConfig `json:"jwks"`
+	GroupsClaim   string     `json:"groupsClaim,omitempty"` // default "groups"
+	AllowedUsers  []string   `json:"allowedUsers,omitempty"`
+	AllowedGroups []string   `json:"allowedGroups,omitempty"`
 }
 
 // JWKSConfig supplies JWT verification keys from a remote URL or a static secret.

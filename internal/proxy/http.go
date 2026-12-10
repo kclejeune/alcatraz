@@ -63,6 +63,7 @@ type L7Route struct {
 	allowedHosts   map[string]struct{}
 	allowedPaths   []string
 	rateLimiter    *ipRateLimiter
+	crowdsec       *source.CrowdSecBouncer
 	upstreamCA     *tls.Config
 	auditor        *audit.Logger
 	metrics        *metrics.Collector
@@ -201,6 +202,28 @@ func NewL7Route(
 	if route.Limits != nil && route.Limits.RateLimit != nil {
 		rateLim = newIPRateLimiter(route.Limits.RateLimit)
 	}
+	var crowdsec *source.CrowdSecBouncer
+	if sources != nil && sources.CrowdSec != nil && sources.CrowdSec.Enabled {
+		apiKeyBytes, err := resolver.Resolve(sources.CrowdSec.APIKeyRef)
+		if err != nil {
+			if acmeStop != nil {
+				acmeStop()
+			}
+			return nil, fmt.Errorf("route %q crowdsec apiKeyRef: %w", route.Name, err)
+		}
+		crowdsec, err = source.NewCrowdSecBouncer(
+			sources.CrowdSec,
+			string(apiKeyBytes),
+			nil,
+			logger,
+		)
+		if err != nil {
+			if acmeStop != nil {
+				acmeStop()
+			}
+			return nil, fmt.Errorf("route %q crowdsec bouncer: %w", route.Name, err)
+		}
+	}
 
 	return &L7Route{
 		cellName:       cellName,
@@ -218,6 +241,7 @@ func NewL7Route(
 		allowedHosts:   allowedHosts,
 		allowedPaths:   append([]string(nil), route.Listen.Paths...),
 		rateLimiter:    rateLim,
+		crowdsec:       crowdsec,
 		upstreamCA:     upTLS,
 		auditor:        auditor,
 		metrics:        m,
@@ -453,10 +477,28 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			return
 		}
 
-		identity, stripHeaders, err := r.inboundAuth.Authenticate(req)
+		var (
+			identity      string
+			stripHeaders  []string
+			authPrincipal *auth.Principal
+			err           error
+		)
+		if pa, ok := r.inboundAuth.(auth.PrincipalAuthenticator); ok {
+			var p auth.Principal
+			p, stripHeaders, err = pa.AuthenticatePrincipal(req)
+			if err == nil && p.User != "" {
+				identity = p.User
+				authPrincipal = &p
+			}
+		} else {
+			identity, stripHeaders, err = r.inboundAuth.Authenticate(req)
+		}
 		if err != nil {
 			span.SetStatus(codes.Error, "unauthorized")
 			span.SetAttributes(attribute.Int("http.response.status_code", http.StatusUnauthorized))
+			if br, ok := r.inboundAuth.(auth.BasicRealmProvider); ok {
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Basic realm=%q`, br.BasicRealm()))
+			}
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			r.recordAudit(
 				spanCtx,
@@ -479,20 +521,14 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 				identity = auth.OIDCIdentityFromContext(req.Context())
 			}
 		}
-		if identity != "" {
+		if authPrincipal != nil {
+			span.SetAttributes(attribute.String("alcatraz.identity", authPrincipal.User))
+			spanCtx = auth.WithPrincipal(spanCtx, *authPrincipal)
+		} else if identity != "" {
 			span.SetAttributes(attribute.String("alcatraz.identity", identity))
 			if _, hasPrincipal := auth.PrincipalFromContext(spanCtx); !hasPrincipal {
-				var groups []string
-				if r.route.Auth.Inbound.Mode == v1alpha1.InboundAuthTrustedHeader &&
-					r.route.Auth.Inbound.TrustedHeader != nil &&
-					r.route.Auth.Inbound.TrustedHeader.GroupsHeader != "" {
-					groups = auth.ParseGroupsHeader(
-						req.Header.Get(r.route.Auth.Inbound.TrustedHeader.GroupsHeader),
-					)
-				}
 				spanCtx = auth.WithPrincipal(spanCtx, auth.Principal{
-					User:   identity,
-					Groups: groups,
+					User: identity,
 				})
 			}
 		}
@@ -561,11 +597,17 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 	if r.passwordAuth != nil {
 		rootHandler = r.passwordAuth.Middleware(rootHandler)
 	}
-	// Enforce per-IP rate limiting and concurrency caps OUTSIDE password/OIDC middleware so
-	// login/PIN attempts and callback floods cannot bypass configured limits.
+	// Enforce CrowdSec LAPI bans, per-IP rate limiting, and concurrency caps OUTSIDE
+	// password/OIDC middleware so banned IPs and login floods cannot bypass configured limits.
 	sem := make(chan struct{}, maxConns)
 	inner := rootHandler
 	rootHandler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if r.crowdsec != nil {
+			if ip, ok := source.AddrStringIP(req.RemoteAddr); ok && r.crowdsec.IsBanned(ip) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+		}
 		if !r.rateLimiter.Allow(req.RemoteAddr) {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
@@ -699,7 +741,11 @@ func (r *L7Route) Close() error {
 	ln := r.listener
 	udpPC := r.udpConn
 	acmeStop := r.acmeStop
+	crowdsec := r.crowdsec
 	r.mu.Unlock()
+	if crowdsec != nil {
+		crowdsec.Close()
+	}
 	if acmeStop != nil {
 		acmeStop()
 	}
