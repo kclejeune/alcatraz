@@ -147,7 +147,7 @@
               <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950/50">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-mono font-medium">{ev.source}</span>
-                  <span class="chip text-[10px] {ev.closeReason === 'ok' ? 'chip-emerald' : 'chip-red'}">
+                  <span class="chip text-[10px] {ev.closeReason === 'ok' || ev.closeReason === 'closed' ? 'chip-emerald' : 'chip-red'}">
                     {ev.status || ev.closeReason || 'ok'}
                   </span>
                 </div>
