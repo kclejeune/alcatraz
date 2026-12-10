@@ -245,10 +245,10 @@ func (p *PasswordAuthenticator) open(encoded string, dst *pwdSessionPayload) err
 // StripSessionCookies removes all reserved Alcatraz session/state cookies before forwarding
 // upstream so no sibling passthrough route can leak session cookies across ports.
 func StripSessionCookies(r *http.Request) {
-	cookies := r.Cookies()
-	if len(cookies) == 0 {
+	if r.Header.Get("Cookie") == "" {
 		return
 	}
+	cookies := r.Cookies()
 	r.Header.Del("Cookie")
 	for _, c := range cookies {
 		if c.Name == pwdSessionCookie || c.Name == oidcSessionCookie || c.Name == oidcStateCookie {

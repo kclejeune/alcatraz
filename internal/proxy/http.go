@@ -387,6 +387,7 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			if upg := pr.Out.Header.Get("Upgrade"); upg != "" &&
 				!strings.EqualFold(upg, "websocket") {
 				pr.Out.Header.Del("Upgrade")
+				pr.Out.Header.Del("Connection")
 			}
 			stripHeaders, _ := pr.In.Context().Value(inboundStripCtxKey{}).([]string)
 			var principal *auth.Principal

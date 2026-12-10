@@ -213,8 +213,12 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 	if err := c.apply(ctx, saGVR, ns, saName, plan.ServiceAccount); err != nil {
 		return err
 	}
-	if err := c.apply(ctx, serviceGVR, ns, saName, plan.Service); err != nil {
-		return err
+	if plan.Service != nil {
+		if err := c.apply(ctx, serviceGVR, ns, saName, plan.Service); err != nil {
+			return err
+		}
+	} else {
+		_ = c.client.Resource(serviceGVR).Namespace(ns).Delete(ctx, saName, metav1.DeleteOptions{})
 	}
 	if err := c.apply(ctx, deployGVR, ns, saName, plan.Deployment); err != nil {
 		return err

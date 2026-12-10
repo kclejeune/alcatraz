@@ -21,10 +21,31 @@ type State struct {
 var ErrRouteExists = errors.New("dynamic route already exists")
 
 // ValidateDynamicRoutePolicy ensures UI-created or persisted dynamic routes cannot reference
-// cell-mounted secrets (preventing delegated route editors from exfiltrating cell credentials).
+// cell-mounted secrets or assert forwarded identities (preventing delegated route editors from
+// exfiltrating cell credentials or forging upstream identities).
 func ValidateDynamicRoutePolicy(r v1alpha1.RouteSpec) error {
-	if r.Auth.Upstream != nil && r.Auth.Upstream.InjectHeader != nil {
-		return errors.New("dynamic routes cannot use auth.upstream.injectHeader secret bindings")
+	if r.Auth.Upstream != nil {
+		if r.Auth.Upstream.InjectHeader != nil {
+			return errors.New(
+				"dynamic routes cannot use auth.upstream.injectHeader secret bindings",
+			)
+		}
+		if r.Auth.Upstream.MTLS != nil {
+			return errors.New("dynamic routes cannot use auth.upstream.mtls secret bindings")
+		}
+		if r.Auth.Upstream.ForwardIdentity {
+			return errors.New("dynamic routes cannot enable auth.upstream.forwardIdentity")
+		}
+	}
+	if r.Auth.Inbound.Token != nil {
+		return errors.New("dynamic routes cannot configure token secret bindings")
+	}
+	if r.Auth.Inbound.JWT != nil && r.Auth.Inbound.JWT.JWKS.SecretRef != nil {
+		return errors.New("dynamic routes cannot configure static JWT JWKS secret bindings")
+	}
+	if r.Auth.Inbound.TrustedHeader != nil && r.Auth.Inbound.TrustedHeader.From != nil &&
+		r.Auth.Inbound.TrustedHeader.From.MTLS != nil {
+		return errors.New("dynamic routes cannot configure trustedHeader mTLS CA secret bindings")
 	}
 	if r.Auth.Inbound.OIDC != nil {
 		return errors.New("dynamic routes cannot configure OIDC secret bindings")

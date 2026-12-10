@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 )
@@ -67,7 +68,7 @@ func (r *FileResolver) Resolve(ref v1alpha1.SecretRef) ([]byte, error) {
 		realPath, err := filepath.EvalSymlinks(p)
 		if err != nil {
 			lastErr = err
-			if !errors.Is(err, os.ErrNotExist) {
+			if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 				return nil, fmt.Errorf("resolve secret %q at %q: %w", ref.Name, p, err)
 			}
 			continue

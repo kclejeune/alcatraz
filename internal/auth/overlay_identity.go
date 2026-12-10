@@ -248,11 +248,6 @@ func (l *OverlayIdentityListener) verify(conn net.Conn) {
 			_ = conn.Close()
 			return
 		}
-	} else if peer != nil {
-		identity = peer.User
-		if identity == "" {
-			identity = peer.NodeName
-		}
 	}
 	wrapped := &OverlayIdentityConn{
 		Conn:     conn,

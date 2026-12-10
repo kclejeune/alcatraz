@@ -102,6 +102,14 @@ func (rm *routeManager) startStateLocked(parentCtx context.Context, snap ui.Stat
 	routeToggles := snap.RouteToggles
 	effectiveRoutes = append(effectiveRoutes, snap.DynamicRoutes...)
 
+	// Validate the full merged route set (declarative + persisted dynamic routes) against the
+	// current Cell manifest before binding any listeners.
+	mergedCell := *rm.cfg
+	mergedCell.Spec.Routes = effectiveRoutes
+	if err := mergedCell.Validate(); err != nil {
+		return fmt.Errorf("validate merged routes: %w", err)
+	}
+
 	var enabledRoutes []v1alpha1.RouteSpec
 	for _, r := range effectiveRoutes {
 		enabled := r.IsEnabled()
@@ -111,6 +119,12 @@ func (rm *routeManager) startStateLocked(parentCtx context.Context, snap ui.Stat
 		if !enabled {
 			rm.logger.Info("skipping disabled route", "route", r.Name)
 			continue
+		}
+		if rm.overlayLn != nil && (r.Listen.Protocol == v1alpha1.ProtocolUDP || r.Listen.HTTP3) {
+			return fmt.Errorf(
+				"route %q: UDP/HTTP3 cannot bind on overlay-listener cells",
+				r.Name,
+			)
 		}
 		enabledRoutes = append(enabledRoutes, r)
 	}
