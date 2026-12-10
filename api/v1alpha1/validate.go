@@ -513,6 +513,12 @@ func validateRoute(
 			}
 		}
 	}
+	if r.Listen.StripPathPrefix && len(r.Listen.Paths) == 0 {
+		errs = append(
+			errs,
+			fmt.Errorf("%s.listen.stripPathPrefix requires listen.paths to be non-empty", path),
+		)
+	}
 
 	switch r.Listen.Protocol {
 	case ProtocolTCP:

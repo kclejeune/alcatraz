@@ -41,12 +41,19 @@ type Config struct {
 	Hosts     map[string]string `json:"hosts,omitempty"`
 }
 
+// SecretRef identifies an optional per-peer secret (such as a WireGuard presharedKey).
+type SecretRef struct {
+	Name string `json:"name"`
+	Key  string `json:"key,omitempty"`
+}
+
 // PeerConfig describes one WireGuard peer.
 type PeerConfig struct {
-	PublicKey           string   `json:"publicKey"`
-	Endpoint            string   `json:"endpoint,omitempty"`
-	AllowedIPs          []string `json:"allowedIPs"`
-	PersistentKeepalive int      `json:"persistentKeepalive,omitempty"`
+	PublicKey           string     `json:"publicKey"`
+	PresharedKeyRef     *SecretRef `json:"presharedKeyRef,omitempty"`
+	Endpoint            string     `json:"endpoint,omitempty"`
+	AllowedIPs          []string   `json:"allowedIPs"`
+	PersistentKeepalive int        `json:"persistentKeepalive,omitempty"`
 }
 
 // Driver implements driver.Driver using wireguard-go + tun/netstack in pure userspace.
@@ -252,6 +259,27 @@ func (d *Driver) Up(
 			return fmt.Errorf("wireguard peer[%d] public key: %w", i, err)
 		}
 		fmt.Fprintf(&uapi, "public_key=%s\n", pubHex)
+
+		if peer.PresharedKeyRef != nil && strings.TrimSpace(peer.PresharedKeyRef.Name) != "" {
+			if creds.ResolveSecret == nil {
+				dev.Close()
+				return fmt.Errorf(
+					"wireguard peer[%d]: secret resolver required for presharedKeyRef",
+					i,
+				)
+			}
+			pskRaw, err := creds.ResolveSecret(peer.PresharedKeyRef.Name, peer.PresharedKeyRef.Key)
+			if err != nil {
+				dev.Close()
+				return fmt.Errorf("wireguard peer[%d] presharedKeyRef: %w", i, err)
+			}
+			pskHex, err := decodeWGKey(string(pskRaw))
+			if err != nil {
+				dev.Close()
+				return fmt.Errorf("wireguard peer[%d] preshared key: %w", i, err)
+			}
+			fmt.Fprintf(&uapi, "preshared_key=%s\n", pskHex)
+		}
 
 		if peer.Endpoint != "" {
 			resolvedEP, err := resolveEndpointOnce(ctx, peer.Endpoint)

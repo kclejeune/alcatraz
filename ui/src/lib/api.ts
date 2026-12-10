@@ -25,9 +25,14 @@ export interface RouteSummary {
   authMode?: string;
   sourceCidrs?: string[];
   hosts?: string[];
+  paths?: string[];
+  stripPathPrefix?: boolean;
   sni?: string[];
   tls?: boolean;
+  tlsMinVersion?: string;
   acme?: boolean;
+  forwardIdentity?: boolean;
+  rateLimit?: string;
   canToggle?: boolean;
   canDelete?: boolean;
 }
@@ -52,10 +57,11 @@ export interface AuditEvent {
 
 export interface NewRouteInput {
   name: string;
-  listen: { port: number; protocol: string; hosts?: string[] };
+  listen: { port: number; protocol: string; hosts?: string[]; paths?: string[]; stripPathPrefix?: boolean };
   upstream: { host: string; port: number };
   sources?: { cidrs: string[] };
   auth: { inbound: { mode: string } };
+  limits?: { rateLimit?: { requestsPerSecond: number; burst: number } };
 }
 
 const MODE_RANK: Record<UIMode, number> = {

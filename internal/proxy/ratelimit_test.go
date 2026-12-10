@@ -67,3 +67,21 @@ func TestHostPathMux_LongestPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestStripMatchedPathPrefix(t *testing.T) {
+	prefixes := []string{"/", "/api", "/api/v2"}
+	cases := []struct {
+		in, want string
+	}{
+		{"/api/v2/users", "/users"},
+		{"/api/v2", "/"},
+		{"/api/items", "/items"},
+		{"/api", "/"},
+		{"/dashboard", "/dashboard"},
+	}
+	for _, tc := range cases {
+		if got := StripMatchedPathPrefix(tc.in, prefixes); got != tc.want {
+			t.Fatalf("StripMatchedPathPrefix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

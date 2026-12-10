@@ -50,9 +50,10 @@ type Status struct {
 
 // Credentials carries the resolved primary credential and lifecycle hint for an overlay driver.
 type Credentials struct {
-	Raw          []byte
-	Ephemeral    bool
-	AllowInbound bool // only true for spec.role == "overlay-listener" cells
+	Raw           []byte
+	Ephemeral     bool
+	AllowInbound  bool // only true for spec.role == "overlay-listener" cells
+	ResolveSecret func(name, key string) ([]byte, error)
 }
 
 // PeerIdentity holds verified overlay peer metadata returned by OverlayListener.WhoIs.

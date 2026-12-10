@@ -98,10 +98,34 @@
           <div class="rounded-lg border border-slate-200 p-3 dark:border-zinc-800">
             <div class="font-mono text-[10px] uppercase tracking-wider text-slate-400 dark:text-zinc-500">TLS / ACME</div>
             <div class="mt-1 font-mono font-semibold">
-              {route.acme ? 'ACME (certmagic)' : route.tls ? 'TLS Enabled' : 'Plain / Passthrough'}
+              {route.acme ? 'ACME (certmagic)' : route.tls ? `TLS ${route.tlsMinVersion || '1.2'}+` : 'Plain / Passthrough'}
             </div>
           </div>
+          {#if route.rateLimit || route.forwardIdentity}
+            <div class="col-span-2 flex flex-wrap gap-2">
+              {#if route.rateLimit}
+                <span class="chip chip-amber">Rate limit: {route.rateLimit}</span>
+              {/if}
+              {#if route.forwardIdentity}
+                <span class="chip chip-indigo">Forwards X-Alcatraz-User</span>
+              {/if}
+            </div>
+          {/if}
         </div>
+
+        <!-- Path Prefixes -->
+        {#if route.paths && route.paths.length > 0}
+          <div>
+            <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+              Path Prefixes {route.stripPathPrefix ? '(stripped upstream)' : ''}
+            </div>
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              {#each route.paths as p (p)}
+                <span class="chip chip-neutral">{p}</span>
+              {/each}
+            </div>
+          </div>
+        {/if}
 
         <!-- Source CIDRs -->
         <div>

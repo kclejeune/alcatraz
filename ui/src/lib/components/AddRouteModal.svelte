@@ -16,6 +16,10 @@
   let upstreamPort = $state(80);
   let sourceCidr = $state('127.0.0.1/32');
   let hostHeader = $state('');
+  let pathPrefixes = $state('');
+  let stripPathPrefix = $state(false);
+  let rateRps = $state('');
+  let rateBurst = $state('10');
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
 
@@ -38,23 +42,34 @@
         .split(',')
         .map((h) => h.trim())
         .filter(Boolean);
+      const paths = pathPrefixes
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const rps = Number(rateRps);
+      const burst = Number(rateBurst) || 10;
       await onsubmit({
         name: name.trim(),
         listen: {
           port: Number(port),
           protocol,
           ...(hosts.length > 0 ? { hosts } : {}),
+          ...(paths.length > 0 ? { paths, stripPathPrefix } : {}),
         },
         upstream: {
           host: upstreamHost.trim(),
           port: Number(upstreamPort),
         },
         ...(cidrs.length > 0 ? { sources: { cidrs } } : {}),
+        ...(rps > 0 ? { limits: { rateLimit: { requestsPerSecond: rps, burst } } } : {}),
         auth: { inbound: { mode: 'none' } },
       });
       name = '';
       upstreamHost = '';
       hostHeader = '';
+      pathPrefixes = '';
+      stripPathPrefix = false;
+      rateRps = '';
       onclose();
     } catch (err) {
       submitError = err instanceof Error ? err.message : String(err);
@@ -185,6 +200,50 @@
             </label>
           {/if}
         </div>
+
+        {#if protocol === 'http'}
+          <div class="grid gap-3 sm:grid-cols-2">
+            <label class="block">
+              <span class="font-mono text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                Path Prefixes (optional)
+              </span>
+              <input
+                bind:value={pathPrefixes}
+                placeholder="/api, /v2"
+                class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </label>
+            <label class="block">
+              <span class="font-mono text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                Rate Limit (req/s, optional)
+              </span>
+              <div class="mt-1 flex gap-2">
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  bind:value={rateRps}
+                  placeholder="20"
+                  class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  bind:value={rateBurst}
+                  placeholder="burst"
+                  title="Burst size"
+                  class="w-20 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+                />
+              </div>
+            </label>
+          </div>
+          {#if pathPrefixes.trim()}
+            <label class="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-zinc-300">
+              <input type="checkbox" bind:checked={stripPathPrefix} class="rounded border-slate-300 dark:border-zinc-700" />
+              Strip matched path prefix before forwarding upstream
+            </label>
+          {/if}
+        {/if}
 
         <div class="flex items-center justify-end gap-2 pt-2">
           <button

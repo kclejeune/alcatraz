@@ -371,6 +371,10 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 		Transport: tr,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(targetURL)
+			if r.route.Listen.StripPathPrefix && len(r.allowedPaths) > 0 {
+				pr.Out.URL.Path = StripMatchedPathPrefix(pr.Out.URL.Path, r.allowedPaths)
+				pr.Out.URL.RawPath = ""
+			}
 			if r.route.Upstream.HostHeader == "consumer" {
 				pr.Out.Host = pr.In.Host
 			}
