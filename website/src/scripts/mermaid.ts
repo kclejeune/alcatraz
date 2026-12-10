@@ -49,16 +49,22 @@ function getDialog(): HTMLDialogElement {
 
 	function closeWithAnimation() {
 		if (!dialog || !dialog.open) return;
-		dialog.classList.add("closing");
-		dialog.addEventListener(
-			"animationend",
-			() => {
-				dialog!.classList.remove("closing");
-				dialog!.close();
-				document.documentElement.style.overflow = "";
-			},
-			{ once: true },
-		);
+		const d = dialog;
+		let finished = false;
+		const finish = () => {
+			if (finished) return;
+			finished = true;
+			d.classList.remove("closing");
+			if (d.open) d.close();
+			document.documentElement.style.overflow = "";
+		};
+		d.classList.add("closing");
+		if (getComputedStyle(d).animationName === "none") {
+			finish();
+			return;
+		}
+		d.addEventListener("animationend", finish, { once: true });
+		window.setTimeout(finish, 250);
 	}
 
 	dialog.addEventListener("click", (e) => {
@@ -231,7 +237,9 @@ async function render() {
 		// Dynamically import mermaid — the ~2.5 MB bundle is only fetched
 		// on the pages that actually contain diagrams.
 		({ default: mermaid } = await import("mermaid"));
+		if (current !== generation) return;
 	} catch (e) {
+		if (current !== generation) return;
 		diagrams.forEach(showRenderError);
 		console.error("Mermaid load failed:", e);
 		return;
@@ -302,6 +310,7 @@ async function render() {
 		// Initialize once before the loop — config is identical for all diagrams
 		mermaid.initialize({
 			startOnLoad: false,
+			securityLevel: "strict",
 			theme: "base",
 			themeVariables,
 			flowchart: {
@@ -331,6 +340,7 @@ async function render() {
 			if (svgElement) fitSvgToContents(svgElement);
 			diagram.setAttribute("data-processed", "true");
 		} catch (e) {
+			if (current !== generation) return;
 			showRenderError(diagram);
 			console.error("Mermaid render failed:", e);
 		}
@@ -353,6 +363,7 @@ function setup() {
 	);
 	// Body was swapped by the router — any previous dialog is gone.
 	dialog = null;
+	document.documentElement.style.overflow = "";
 	if (diagrams.length > 0) render();
 }
 
