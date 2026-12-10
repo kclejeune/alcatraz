@@ -82,11 +82,14 @@ type jwkEntry struct {
 }
 
 type jwtAuth struct {
-	header    string
-	issuer    string
-	audiences []string
-	jwksURL   string
-	httpCli   *http.Client
+	header        string
+	issuer        string
+	audiences     []string
+	jwksURL       string
+	groupsClaim   string
+	allowedUsers  map[string]struct{}
+	allowedGroups map[string]struct{}
+	httpCli       *http.Client
 
 	refreshMu   sync.Mutex
 	mu          sync.RWMutex
@@ -101,11 +104,18 @@ func newJWTAuth(cfg *v1alpha1.JWTAuthConfig, resolver secrets.Resolver) (*jwtAut
 	if header == "" {
 		header = "Authorization"
 	}
+	groupsClaim := strings.TrimSpace(cfg.GroupsClaim)
+	if groupsClaim == "" {
+		groupsClaim = "groups"
+	}
 	a := &jwtAuth{
-		header:    header,
-		issuer:    cfg.Issuer,
-		audiences: cfg.Audiences,
-		jwksURL:   cfg.JWKS.URL,
+		header:        header,
+		issuer:        cfg.Issuer,
+		audiences:     cfg.Audiences,
+		jwksURL:       cfg.JWKS.URL,
+		groupsClaim:   groupsClaim,
+		allowedUsers:  toLowerSet(cfg.AllowedUsers),
+		allowedGroups: toExactSet(cfg.AllowedGroups),
 		httpCli: &http.Client{
 			Timeout: 5 * time.Second,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -136,71 +146,113 @@ func newJWTAuth(cfg *v1alpha1.JWTAuthConfig, resolver secrets.Resolver) (*jwtAut
 func (a *jwtAuth) MTLSVerifier() *tlsutil.MTLSVerifier { return nil }
 
 func (a *jwtAuth) Authenticate(r *http.Request) (string, []string, error) {
+	p, strip, err := a.AuthenticatePrincipal(r)
+	if err != nil {
+		return "", strip, err
+	}
+	return "jwt:" + p.User, strip, nil
+}
+
+func (a *jwtAuth) AuthenticatePrincipal(r *http.Request) (Principal, []string, error) {
 	strip := []string{a.header}
 	raw := strings.TrimSpace(r.Header.Get(a.header))
 	if raw == "" {
-		return "", strip, ErrUnauthorized
+		return Principal{}, strip, ErrUnauthorized
 	}
 	if strings.EqualFold(a.header, "Authorization") {
 		if strings.HasPrefix(strings.ToLower(raw), "bearer ") {
 			raw = strings.TrimSpace(raw[7:])
 		} else {
-			return "", strip, ErrUnauthorized
+			return Principal{}, strip, ErrUnauthorized
 		}
 	}
 
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
-		return "", strip, ErrUnauthorized
+		return Principal{}, strip, ErrUnauthorized
 	}
 
 	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", strip, ErrUnauthorized
+		return Principal{}, strip, ErrUnauthorized
 	}
 	var hdr jwtHeader
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
-		return "", strip, ErrUnauthorized
+		return Principal{}, strip, ErrUnauthorized
 	}
 
 	claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", strip, ErrUnauthorized
+		return Principal{}, strip, ErrUnauthorized
 	}
 	var claims jwtClaims
 	if err := json.Unmarshal(claimsBytes, &claims); err != nil {
-		return "", strip, ErrUnauthorized
+		return Principal{}, strip, ErrUnauthorized
 	}
 
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return "", strip, ErrUnauthorized
+		return Principal{}, strip, ErrUnauthorized
 	}
 
 	signingInput := []byte(parts[0] + "." + parts[1])
 	if err := a.verifySignature(hdr.Alg, hdr.Kid, signingInput, sig); err != nil {
-		return "", strip, fmt.Errorf("%w: %v", ErrUnauthorized, err)
+		return Principal{}, strip, fmt.Errorf("%w: %v", ErrUnauthorized, err)
 	}
 
 	now := time.Now().Unix()
 	if claims.Iss != a.issuer {
-		return "", strip, fmt.Errorf("%w: issuer mismatch", ErrUnauthorized)
+		return Principal{}, strip, fmt.Errorf("%w: issuer mismatch", ErrUnauthorized)
 	}
 	if !audienceMatches(claims.Aud, a.audiences) {
-		return "", strip, fmt.Errorf("%w: audience mismatch", ErrUnauthorized)
+		return Principal{}, strip, fmt.Errorf("%w: audience mismatch", ErrUnauthorized)
 	}
 	if claims.Exp == 0 || now >= claims.Exp {
-		return "", strip, fmt.Errorf("%w: token expired", ErrUnauthorized)
+		return Principal{}, strip, fmt.Errorf("%w: token expired", ErrUnauthorized)
 	}
 	if claims.Nbf != 0 && now < claims.Nbf {
-		return "", strip, fmt.Errorf("%w: token not yet valid", ErrUnauthorized)
+		return Principal{}, strip, fmt.Errorf("%w: token not yet valid", ErrUnauthorized)
 	}
 
 	sub := strings.TrimSpace(claims.Sub)
 	if sub == "" {
-		return "", strip, fmt.Errorf("%w: empty subject", ErrUnauthorized)
+		return Principal{}, strip, fmt.Errorf("%w: empty subject", ErrUnauthorized)
 	}
-	return "jwt:" + sub, strip, nil
+	groups := extractJWTGroups(claimsBytes, a.groupsClaim)
+	if !matchesUserOrGroupAllowlist(sub, groups, a.allowedUsers, a.allowedGroups) {
+		return Principal{}, strip, fmt.Errorf(
+			"%w: jwt user/group not in allowlist",
+			ErrUnauthorized,
+		)
+	}
+	return Principal{User: sub, Groups: groups}, strip, nil
+}
+
+func extractJWTGroups(claimsBytes []byte, claimName string) []string {
+	var rawMap map[string]any
+	if err := json.Unmarshal(claimsBytes, &rawMap); err != nil {
+		return nil
+	}
+	v, ok := rawMap[claimName]
+	if !ok || v == nil {
+		return nil
+	}
+	switch typed := v.(type) {
+	case string:
+		return ParseGroupsHeader(typed)
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, elem := range typed {
+			if s, ok := elem.(string); ok {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 func (a *jwtAuth) verifySignature(alg, kid string, input, sig []byte) error {

@@ -58,6 +58,12 @@ func ValidateDynamicRoutePolicy(r v1alpha1.RouteSpec) error {
 	if r.Auth.Inbound.Password != nil {
 		return errors.New("dynamic routes cannot configure password secret bindings")
 	}
+	if r.Auth.Inbound.Basic != nil {
+		return errors.New("dynamic routes cannot configure HTTP basic auth secret bindings")
+	}
+	if r.Sources != nil && r.Sources.CrowdSec != nil {
+		return errors.New("dynamic routes cannot configure CrowdSec LAPI bouncers")
+	}
 	if r.Auth.Inbound.MTLS != nil {
 		return errors.New("dynamic routes cannot configure mTLS CA secret bindings")
 	}

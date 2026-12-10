@@ -194,6 +194,7 @@ spec:
                                     "mtls",
                                     "oidc",
                                     "password",
+                                    "basic",
                                     "overlayIdentity",
                                   ]
                           upstream:
