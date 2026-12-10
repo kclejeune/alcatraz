@@ -145,6 +145,9 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		Raw:          credBytes,
 		Ephemeral:    mode == v1alpha1.LifecycleEphemeral,
 		AllowInbound: cfg.Spec.EffectiveRole() == v1alpha1.CellRoleOverlayListener,
+		ResolveSecret: func(name, key string) ([]byte, error) {
+			return resolver.Resolve(v1alpha1.SecretRef{Name: name, Key: key})
+		},
 	}
 
 	logger.Info("bringing up overlay driver", "mode", mode)

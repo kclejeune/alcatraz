@@ -310,20 +310,25 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 type routeSummary struct {
-	Name        string   `json:"name"`
-	Protocol    string   `json:"protocol"`
-	Port        int      `json:"port"`
-	Upstream    string   `json:"upstream"`
-	Enabled     bool     `json:"enabled"`
-	Source      string   `json:"source"` // "declarative" | "ui"
-	AuthMode    string   `json:"authMode,omitempty"`
-	SourceCIDRs []string `json:"sourceCidrs,omitempty"`
-	Hosts       []string `json:"hosts,omitempty"`
-	SNI         []string `json:"sni,omitempty"`
-	TLS         bool     `json:"tls,omitempty"`
-	ACME        bool     `json:"acme,omitempty"`
-	CanToggle   bool     `json:"canToggle"`
-	CanDelete   bool     `json:"canDelete"`
+	Name            string   `json:"name"`
+	Protocol        string   `json:"protocol"`
+	Port            int      `json:"port"`
+	Upstream        string   `json:"upstream"`
+	Enabled         bool     `json:"enabled"`
+	Source          string   `json:"source"` // "declarative" | "ui"
+	AuthMode        string   `json:"authMode,omitempty"`
+	SourceCIDRs     []string `json:"sourceCidrs,omitempty"`
+	Hosts           []string `json:"hosts,omitempty"`
+	Paths           []string `json:"paths,omitempty"`
+	StripPathPrefix bool     `json:"stripPathPrefix,omitempty"`
+	SNI             []string `json:"sni,omitempty"`
+	TLS             bool     `json:"tls,omitempty"`
+	TLSMinVersion   string   `json:"tlsMinVersion,omitempty"`
+	ACME            bool     `json:"acme,omitempty"`
+	ForwardIdentity bool     `json:"forwardIdentity,omitempty"`
+	RateLimit       string   `json:"rateLimit,omitempty"`
+	CanToggle       bool     `json:"canToggle"`
+	CanDelete       bool     `json:"canDelete"`
 }
 
 func summarizeRoute(
@@ -340,25 +345,43 @@ func summarizeRoute(
 	}
 	hasTLS := r.Listen.TLS != nil
 	hasACME := r.Listen.TLS != nil && r.Listen.TLS.ACME != nil && r.Listen.TLS.ACME.Enabled
+	tlsMinVer := ""
+	if r.Listen.TLS != nil {
+		tlsMinVer = r.Listen.TLS.MinVersion
+	}
+	fwdIdent := r.Auth.Upstream != nil && r.Auth.Upstream.ForwardIdentity
+	rateStr := ""
+	if r.Limits != nil && r.Limits.RateLimit != nil {
+		rateStr = fmt.Sprintf(
+			"%.0f req/s (burst %d)",
+			r.Limits.RateLimit.RequestsPerSecond,
+			r.Limits.RateLimit.Burst,
+		)
+	}
 	var cidrs []string
 	if eff := r.EffectiveSources(cellSources); eff != nil {
 		cidrs = eff.CIDRs
 	}
 	return routeSummary{
-		Name:        r.Name,
-		Protocol:    string(r.Listen.Protocol),
-		Port:        r.Listen.Port,
-		Upstream:    net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port)),
-		Enabled:     enabled,
-		Source:      origin,
-		AuthMode:    authMode,
-		SourceCIDRs: cidrs,
-		Hosts:       r.Listen.Hosts,
-		SNI:         r.Listen.SNI,
-		TLS:         hasTLS,
-		ACME:        hasACME,
-		CanToggle:   canToggle,
-		CanDelete:   canDelete,
+		Name:            r.Name,
+		Protocol:        string(r.Listen.Protocol),
+		Port:            r.Listen.Port,
+		Upstream:        net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port)),
+		Enabled:         enabled,
+		Source:          origin,
+		AuthMode:        authMode,
+		SourceCIDRs:     cidrs,
+		Hosts:           r.Listen.Hosts,
+		Paths:           r.Listen.Paths,
+		StripPathPrefix: r.Listen.StripPathPrefix,
+		SNI:             r.Listen.SNI,
+		TLS:             hasTLS,
+		TLSMinVersion:   tlsMinVer,
+		ACME:            hasACME,
+		ForwardIdentity: fwdIdent,
+		RateLimit:       rateStr,
+		CanToggle:       canToggle,
+		CanDelete:       canDelete,
 	}
 }
 

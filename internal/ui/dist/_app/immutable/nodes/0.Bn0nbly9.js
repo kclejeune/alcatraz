@@ -1,1 +1,0 @@
-import"../chunks/BLPVewUA.js";import{I as e,b as t,m as n,q as r,y as i}from"../chunks/C-ZV-iK-.js";var a=r({prerender:()=>!0,ssr:()=>!1});function o(r,a){var o=t(),s=e(o);n(s,()=>a.children),i(r,o)}export{o as component,a as universal};

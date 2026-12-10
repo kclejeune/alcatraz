@@ -335,14 +335,15 @@ func (r *RouteSpec) EffectiveAddress(cellDefault string) string {
 
 // RouteListenSpec configures the consumer-facing listener for a route.
 type RouteListenSpec struct {
-	Address  string             `json:"address,omitempty"`
-	Port     int                `json:"port"`
-	Protocol Protocol           `json:"protocol"`
-	TLS      *ListenerTLSConfig `json:"tls,omitempty"`
-	SNI      []string           `json:"sni,omitempty"`
-	Hosts    []string           `json:"hosts,omitempty"`
-	Paths    []string           `json:"paths,omitempty"`
-	HTTP3    bool               `json:"http3,omitempty"`
+	Address         string             `json:"address,omitempty"`
+	Port            int                `json:"port"`
+	Protocol        Protocol           `json:"protocol"`
+	TLS             *ListenerTLSConfig `json:"tls,omitempty"`
+	SNI             []string           `json:"sni,omitempty"`
+	Hosts           []string           `json:"hosts,omitempty"`
+	Paths           []string           `json:"paths,omitempty"`
+	StripPathPrefix bool               `json:"stripPathPrefix,omitempty"`
+	HTTP3           bool               `json:"http3,omitempty"`
 }
 
 // HasTLS returns true if the listener terminates TLS.

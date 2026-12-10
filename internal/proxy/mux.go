@@ -84,6 +84,29 @@ func MatchPathPrefixes(reqPath string, prefixes []string) bool {
 	return false
 }
 
+// StripMatchedPathPrefix strips the longest matching non-root prefix from reqPath, preserving a
+// leading slash (e.g., "/api/users" with "/api" -> "/users"; "/api" -> "/").
+func StripMatchedPathPrefix(reqPath string, prefixes []string) string {
+	var best string
+	for _, p := range prefixes {
+		np := normalizePathPrefix(p)
+		if np == "/" {
+			continue
+		}
+		if pathMatchesPrefix(reqPath, np) && len(np) > len(best) {
+			best = np
+		}
+	}
+	if best == "" {
+		return reqPath
+	}
+	trimmed := strings.TrimPrefix(reqPath, best)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "/") {
+		return "/" + trimmed
+	}
+	return trimmed
+}
+
 func normalizePathPrefix(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" || p == "/" {

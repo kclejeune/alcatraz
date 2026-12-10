@@ -1,6 +1,7 @@
 package warden
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -408,6 +409,20 @@ func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
 	var refs []v1alpha1.SecretRef
 	if cell.Spec.Overlay.CredentialsRef != nil {
 		refs = append(refs, *cell.Spec.Overlay.CredentialsRef)
+	}
+	if cell.Spec.Overlay.Driver == "wireguard" && len(cell.Spec.Overlay.WireGuard) > 0 {
+		var wgCfg struct {
+			Peers []struct {
+				PresharedKeyRef *v1alpha1.SecretRef `json:"presharedKeyRef"`
+			} `json:"peers"`
+		}
+		if err := json.Unmarshal(cell.Spec.Overlay.WireGuard, &wgCfg); err == nil {
+			for _, p := range wgCfg.Peers {
+				if p.PresharedKeyRef != nil {
+					refs = append(refs, *p.PresharedKeyRef)
+				}
+			}
+		}
 	}
 	if cell.Spec.Telemetry != nil && cell.Spec.Telemetry.OTLP != nil {
 		if cell.Spec.Telemetry.OTLP.CARef != nil {
