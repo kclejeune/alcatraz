@@ -114,21 +114,10 @@ func newJWTAuth(cfg *v1alpha1.JWTAuthConfig, resolver secrets.Resolver) (*jwtAut
 		audiences:     cfg.Audiences,
 		jwksURL:       cfg.JWKS.URL,
 		groupsClaim:   groupsClaim,
-		allowedUsers:  toExactSet(cfg.AllowedUsers),
-		allowedGroups: toExactSet(cfg.AllowedGroups),
-		httpCli: &http.Client{
-			Timeout: 5 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return errors.New("stopped after 5 redirects")
-				}
-				if !strings.EqualFold(req.URL.Scheme, "https") {
-					return errors.New("refusing JWKS redirect to non-https URL")
-				}
-				return nil
-			},
-		},
-		keys: make(map[string]jwkEntry),
+		allowedUsers:  toSet(cfg.AllowedUsers, strings.TrimSpace),
+		allowedGroups: toSet(cfg.AllowedGroups, strings.TrimSpace),
+		httpCli:       newHTTPSOnlyClient(5 * time.Second),
+		keys:          make(map[string]jwkEntry),
 	}
 
 	if cfg.JWKS.SecretRef != nil {
@@ -217,9 +206,10 @@ func (a *jwtAuth) AuthenticatePrincipal(r *http.Request) (Principal, []string, e
 	if strings.TrimSpace(claims.Sub) == "" {
 		return Principal{}, strip, fmt.Errorf("%w: empty subject", ErrUnauthorized)
 	}
+	// Match sub exactly (untrimmed) against the allowlist.
 	sub := claims.Sub
 	groups := extractJWTGroups(claimsBytes, a.groupsClaim)
-	if !matchesExactUserOrGroupAllowlist(sub, groups, a.allowedUsers, a.allowedGroups) {
+	if !matchesAllowlist(sub, groups, a.allowedUsers, a.allowedGroups) {
 		return Principal{}, strip, fmt.Errorf(
 			"%w: jwt user/group not in allowlist",
 			ErrUnauthorized,
@@ -278,32 +268,31 @@ func (a *jwtAuth) verifySignature(alg, kid string, input, sig []byte) error {
 func (a *jwtAuth) lookupKeys(kid string) []jwkEntry {
 	a.mu.RLock()
 	stale := a.jwksURL != "" && time.Since(a.fetchedAt) > jwksCacheTTL
-	var found []jwkEntry
-	if kid != "" {
-		if k, ok := a.keys[kid]; ok {
-			found = []jwkEntry{k}
-		}
-	} else {
-		found = append(found, a.fallback...)
-	}
+	found := a.keysForLocked(kid)
 	a.mu.RUnlock()
+	if !stale {
+		return found
+	}
 
-	if stale {
-		_ = a.refreshRemoteJWKS()
-		a.mu.RLock()
-		defer a.mu.RUnlock()
-		if !a.fetchedAt.IsZero() && time.Since(a.fetchedAt) > time.Hour {
-			return nil
-		}
-		if kid != "" {
-			if k, ok := a.keys[kid]; ok {
-				return []jwkEntry{k}
-			}
-			return nil
-		}
+	_ = a.refreshRemoteJWKS()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if !a.fetchedAt.IsZero() && time.Since(a.fetchedAt) > time.Hour {
+		return nil
+	}
+	return a.keysForLocked(kid)
+}
+
+// keysForLocked returns the key for kid, or a copy of all fallback keys when kid is empty.
+// Callers must hold a.mu.
+func (a *jwtAuth) keysForLocked(kid string) []jwkEntry {
+	if kid == "" {
 		return slices.Clone(a.fallback)
 	}
-	return found
+	if k, ok := a.keys[kid]; ok {
+		return []jwkEntry{k}
+	}
+	return nil
 }
 
 func (a *jwtAuth) refreshRemoteJWKS() error {
@@ -358,15 +347,10 @@ func (a *jwtAuth) loadJWKSBytes(raw []byte) error {
 		}
 		fallback = append(fallback, entry)
 	}
-	if len(set.Keys) == 0 && a.jwksURL != "" {
-		a.mu.Lock()
-		a.keys = make(map[string]jwkEntry)
-		a.fallback = nil
-		a.fetchedAt = time.Now()
-		a.mu.Unlock()
-		return nil
-	}
-	if len(fallback) == 0 {
+	// A remote JWKS may legitimately publish an empty set (e.g. during key rotation); cache it
+	// as such. Otherwise at least one usable key is required.
+	emptyRemote := len(set.Keys) == 0 && a.jwksURL != ""
+	if len(fallback) == 0 && !emptyRemote {
 		return errors.New("JWKS contains no supported public keys")
 	}
 	a.mu.Lock()
@@ -447,9 +431,7 @@ func verifyJWS(alg string, pub crypto.PublicKey, input, sig []byte) error {
 			return errors.New("key type mismatch")
 		}
 		h := hashForAlg(alg)
-		sum := h.New()
-		sum.Write(input)
-		return rsa.VerifyPKCS1v15(rsaPub, h, sum.Sum(nil), sig)
+		return rsa.VerifyPKCS1v15(rsaPub, h, digest(h, input), sig)
 	case "ES256", "ES384", "ES512":
 		ecPub, ok := pub.(*ecdsa.PublicKey)
 		if !ok {
@@ -459,16 +441,13 @@ func verifyJWS(alg string, pub crypto.PublicKey, input, sig []byte) error {
 		if ecPub.Curve != expectedCurve {
 			return errors.New("EC curve does not match JWT alg")
 		}
-		h := hashForAlg(alg)
-		sum := h.New()
-		sum.Write(input)
 		keyBytes := (ecPub.Curve.Params().BitSize + 7) / 8
 		if len(sig) != 2*keyBytes {
 			return errors.New("invalid ECDSA signature length")
 		}
 		r := new(big.Int).SetBytes(sig[:keyBytes])
 		s := new(big.Int).SetBytes(sig[keyBytes:])
-		if !ecdsa.Verify(ecPub, sum.Sum(nil), r, s) {
+		if !ecdsa.Verify(ecPub, digest(hashForAlg(alg), input), r, s) {
 			return errors.New("ECDSA verification failed")
 		}
 		return nil
@@ -484,6 +463,12 @@ func verifyJWS(alg string, pub crypto.PublicKey, input, sig []byte) error {
 	default:
 		return fmt.Errorf("unsupported JWT alg %q", alg)
 	}
+}
+
+func digest(h crypto.Hash, input []byte) []byte {
+	sum := h.New()
+	sum.Write(input)
+	return sum.Sum(nil)
 }
 
 func curveForAlg(alg string) elliptic.Curve {

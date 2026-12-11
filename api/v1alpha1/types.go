@@ -371,6 +371,11 @@ func (l *RouteListenSpec) HasTLS() bool {
 	return l.Protocol == ProtocolGRPC && l.TLS != nil
 }
 
+// IsL7 reports whether the route is proxied at the HTTP layer (http, https, or grpc).
+func (l *RouteListenSpec) IsL7() bool {
+	return l.Protocol == ProtocolHTTP || l.Protocol == ProtocolHTTPS || l.Protocol == ProtocolGRPC
+}
+
 // ListenerTLSConfig specifies single-value certificate and key secret references or ACME
 // automation.
 type ListenerTLSConfig struct {

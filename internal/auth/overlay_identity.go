@@ -39,14 +39,14 @@ func NewOverlayIdentityAuthorizer(
 		tags:  make(map[string]struct{}, len(cfg.AllowedTags)),
 	}
 	for _, u := range cfg.AllowedUsers {
-		u = strings.ToLower(strings.TrimSpace(u))
+		u = normalizeUser(u)
 		if u == "" {
 			return nil, errors.New("overlayIdentity.allowedUsers contains empty entry")
 		}
 		a.users[u] = struct{}{}
 	}
 	for _, n := range cfg.AllowedNodes {
-		n = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(n), "."))
+		n = normalizeOverlayNode(n)
 		if n == "" {
 			return nil, errors.New("overlayIdentity.allowedNodes contains empty entry")
 		}
@@ -70,12 +70,12 @@ func (a *OverlayIdentityAuthorizer) Authorize(peer *driver.PeerIdentity) (string
 	if peer == nil {
 		return "", errors.New("missing overlay peer identity")
 	}
-	if u := strings.ToLower(strings.TrimSpace(peer.User)); u != "" {
+	if u := normalizeUser(peer.User); u != "" {
 		if _, ok := a.users[u]; ok {
 			return "user:" + u, nil
 		}
 	}
-	if n := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(peer.NodeName), ".")); n != "" {
+	if n := normalizeOverlayNode(peer.NodeName); n != "" {
 		if _, ok := a.nodes[n]; ok {
 			return "node:" + n, nil
 		}
@@ -94,6 +94,12 @@ func (a *OverlayIdentityAuthorizer) Authorize(peer *driver.PeerIdentity) (string
 		peer.User,
 		peer.NodeName,
 	)
+}
+
+// normalizeOverlayNode canonicalizes a node name (case-insensitive, trailing dot ignored) so
+// config entries and peer identities compare equal.
+func normalizeOverlayNode(n string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(n), "."))
 }
 
 type overlayPeerCtxKey struct{}
@@ -154,20 +160,7 @@ func WrapOverlayWhoIsOnly(
 	if whois == nil {
 		return nil, errors.New("overlay listener driver is nil")
 	}
-	if logger == nil {
-		logger = slog.Default()
-	}
-	ol := &OverlayIdentityListener{
-		Listener: ln,
-		whois:    whois,
-		authz:    nil,
-		logger:   logger,
-		ready:    make(chan net.Conn, overlayWhoIsWorkers),
-		errCh:    make(chan error, 1),
-		closed:   make(chan struct{}),
-	}
-	go ol.acceptLoop()
-	return ol, nil
+	return newOverlayIdentityListener(ln, whois, nil, logger), nil
 }
 
 // WrapOverlayListener wraps ln with bounded async on-accept overlay peer identity verification.
@@ -181,6 +174,17 @@ func WrapOverlayListener(
 	if err != nil {
 		return nil, err
 	}
+	return newOverlayIdentityListener(ln, whois, authz, logger), nil
+}
+
+// newOverlayIdentityListener builds the listener and starts its accept loop. A nil authz resolves
+// WhoIs without enforcing an allowlist.
+func newOverlayIdentityListener(
+	ln net.Listener,
+	whois driver.OverlayListener,
+	authz *OverlayIdentityAuthorizer,
+	logger *slog.Logger,
+) *OverlayIdentityListener {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -194,7 +198,7 @@ func WrapOverlayListener(
 		closed:   make(chan struct{}),
 	}
 	go l.acceptLoop()
-	return l, nil
+	return l
 }
 
 func (l *OverlayIdentityListener) acceptLoop() {

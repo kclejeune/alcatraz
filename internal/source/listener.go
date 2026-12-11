@@ -131,7 +131,7 @@ func (l *Listener) Accept() (net.Conn, error) {
 			}
 			peerIP, ok := AddrIP(raw.RemoteAddr())
 			if ok && l.allowlist.Contains(peerIP) {
-				return &ClientConn{Conn: raw, clientAddr: raw.RemoteAddr()}, trueErrNil()
+				return &ClientConn{Conn: raw, clientAddr: raw.RemoteAddr()}, nil
 			}
 			_ = raw.Close()
 		}
@@ -153,8 +153,6 @@ func (l *Listener) Accept() (net.Conn, error) {
 		return nil, net.ErrClosed
 	}
 }
-
-func trueErrNil() error { return nil }
 
 func (l *Listener) proxyAcceptLoop() {
 	sem := make(chan struct{}, proxyVerifyWorkers)

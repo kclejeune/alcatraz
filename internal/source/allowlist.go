@@ -18,12 +18,18 @@ func ParseAllowlist(cidrs []string) (*Allowlist, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse source CIDR %q: %w", c, err)
 		}
-		if p.Addr().Is4In6() && p.Bits() >= 96 {
-			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
-		}
-		prefixes = append(prefixes, p)
+		prefixes = append(prefixes, unmapPrefix(p))
 	}
 	return &Allowlist{prefixes: prefixes}, nil
+}
+
+// unmapPrefix converts an IPv4-mapped IPv6 prefix (::ffff:a.b.c.d/96+n) to its IPv4 form so it
+// matches unmapped client addresses.
+func unmapPrefix(p netip.Prefix) netip.Prefix {
+	if p.Addr().Is4In6() && p.Bits() >= 96 {
+		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+	}
+	return p
 }
 
 // Contains reports whether addr (unmapped from IPv4-in-IPv6 if needed) matches any CIDR in the
