@@ -1,19 +1,13 @@
 package auth
 
 import (
-	"bytes"
-	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -74,17 +68,9 @@ func NewPasswordAuthenticator(
 	if err != nil {
 		return nil, fmt.Errorf("resolve password cookieSecretRef: %w", err)
 	}
-	if len(bytes.TrimSpace(cookieBytes)) < 16 {
-		return nil, errors.New("password cookieSecretRef must be at least 16 bytes")
-	}
-	key := sha256.Sum256(cookieBytes)
-	block, err := aes.NewCipher(key[:])
+	aead, err := newCookieAEAD(cookieBytes, "password")
 	if err != nil {
-		return nil, fmt.Errorf("init password cipher: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("init password gcm: %w", err)
+		return nil, err
 	}
 	loginPath := strings.TrimSpace(cfg.LoginPath)
 	if loginPath == "" {
@@ -123,7 +109,7 @@ func (p *PasswordAuthenticator) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		if p.hasValidSession(r) {
-			stripPasswordCookie(r)
+			StripSessionCookies(r)
 			ctx := WithPrincipal(r.Context(), Principal{User: "password"})
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
@@ -160,9 +146,9 @@ func (p *PasswordAuthenticator) handleLogin(w http.ResponseWriter, r *http.Reque
 			p.renderForm(w, returnTo, "Invalid password or PIN.", http.StatusUnauthorized)
 			return
 		}
-		sealed, err := p.seal(pwdSessionPayload{
+		sealed, err := sealJSON(p.aead, pwdSessionPayload{
 			ExpiresAt: time.Now().UTC().Add(p.sessionTTL),
-		})
+		}, p.sessionAAD)
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
@@ -256,57 +242,8 @@ func (p *PasswordAuthenticator) hasValidSession(r *http.Request) bool {
 		return false
 	}
 	var sess pwdSessionPayload
-	if err := p.open(c.Value, &sess); err != nil {
+	if err := openJSON(p.aead, c.Value, p.sessionAAD, &sess); err != nil {
 		return false
 	}
 	return time.Now().UTC().Before(sess.ExpiresAt)
-}
-
-func (p *PasswordAuthenticator) seal(v pwdSessionPayload) (string, error) {
-	plain, err := json.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, p.aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
-	}
-	ct := p.aead.Seal(nonce, nonce, plain, p.sessionAAD)
-	return base64.RawURLEncoding.EncodeToString(ct), nil
-}
-
-func (p *PasswordAuthenticator) open(encoded string, dst *pwdSessionPayload) error {
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return err
-	}
-	if len(raw) < p.aead.NonceSize() {
-		return errors.New("ciphertext too short")
-	}
-	nonce, ct := raw[:p.aead.NonceSize()], raw[p.aead.NonceSize():]
-	plain, err := p.aead.Open(nil, nonce, ct, p.sessionAAD)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(plain, dst)
-}
-
-// StripSessionCookies removes all reserved Alcatraz session/state cookies before forwarding
-// upstream so no sibling passthrough route can leak session cookies across ports.
-func StripSessionCookies(r *http.Request) {
-	if len(r.Header.Values("Cookie")) == 0 {
-		return
-	}
-	cookies := r.Cookies()
-	r.Header.Del("Cookie")
-	for _, c := range cookies {
-		if c.Name == pwdSessionCookie || c.Name == oidcSessionCookie || c.Name == oidcStateCookie {
-			continue
-		}
-		r.AddCookie(c)
-	}
-}
-
-func stripPasswordCookie(r *http.Request) {
-	StripSessionCookies(r)
 }

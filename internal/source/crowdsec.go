@@ -113,10 +113,9 @@ func NewCrowdSecBouncer(
 // IsBanned reports whether addr is currently banned by an active CrowdSec decision (or fails
 // closed if FailClosed is set and the initial LAPI sync has not yet succeeded).
 func (b *CrowdSecBouncer) IsBanned(addr netip.Addr) bool {
-	if b == nil || !addr.IsValid() {
+	if b == nil {
 		return false
 	}
-	addr = addr.Unmap()
 	return b.IsBannedWithPolicy(addr, b.failClosed)
 }
 
@@ -215,38 +214,49 @@ func (b *CrowdSecBouncer) pollOnce(ctx context.Context, startup bool) error {
 		return fmt.Errorf("decode crowdsec stream: %w", err)
 	}
 
+	// Parse outside the lock so request-path IsBanned readers are only blocked for map updates.
+	delIPs, delPfxs := banTargets(stream.Deleted)
+	newIPs, newPfxs := banTargets(stream.New)
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if startup {
-		b.ips = make(map[netip.Addr]struct{})
-		b.prefixes = make(map[netip.Prefix]struct{})
+		b.ips = make(map[netip.Addr]struct{}, len(newIPs))
+		b.prefixes = make(map[netip.Prefix]struct{}, len(newPfxs))
 	}
-	for _, d := range stream.Deleted {
-		if !strings.EqualFold(d.Type, "ban") {
-			continue
-		}
-		if ip, pfx, ok := parseCrowdSecTarget(d.Value); ok {
-			if ip.IsValid() {
-				delete(b.ips, ip)
-			} else if pfx.IsValid() {
-				delete(b.prefixes, pfx)
-			}
-		}
+	for _, ip := range delIPs {
+		delete(b.ips, ip)
 	}
-	for _, d := range stream.New {
-		if !strings.EqualFold(d.Type, "ban") {
-			continue
-		}
-		if ip, pfx, ok := parseCrowdSecTarget(d.Value); ok {
-			if ip.IsValid() {
-				b.ips[ip] = struct{}{}
-			} else if pfx.IsValid() {
-				b.prefixes[pfx] = struct{}{}
-			}
-		}
+	for _, pfx := range delPfxs {
+		delete(b.prefixes, pfx)
+	}
+	for _, ip := range newIPs {
+		b.ips[ip] = struct{}{}
+	}
+	for _, pfx := range newPfxs {
+		b.prefixes[pfx] = struct{}{}
 	}
 	b.synced = true
 	return nil
+}
+
+// banTargets extracts the IPs and masked prefixes from "ban" decisions, skipping other types and
+// unparseable values.
+func banTargets(ds []crowdSecDecision) (ips []netip.Addr, pfxs []netip.Prefix) {
+	for _, d := range ds {
+		if !strings.EqualFold(d.Type, "ban") {
+			continue
+		}
+		ip, pfx, ok := parseCrowdSecTarget(d.Value)
+		switch {
+		case !ok:
+		case ip.IsValid():
+			ips = append(ips, ip)
+		case pfx.IsValid():
+			pfxs = append(pfxs, pfx)
+		}
+	}
+	return ips, pfxs
 }
 
 func parseCrowdSecTarget(val string) (netip.Addr, netip.Prefix, bool) {
@@ -259,10 +269,7 @@ func parseCrowdSecTarget(val string) (netip.Addr, netip.Prefix, bool) {
 		if err != nil {
 			return netip.Addr{}, netip.Prefix{}, false
 		}
-		if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
-			pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
-		}
-		return netip.Addr{}, pfx.Masked(), true
+		return netip.Addr{}, unmapPrefix(pfx).Masked(), true
 	}
 	ip, err := netip.ParseAddr(val)
 	if err != nil {

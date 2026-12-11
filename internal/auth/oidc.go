@@ -1,15 +1,11 @@
 package auth
 
 import (
-	"bytes"
 	"context"
-	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -97,31 +93,12 @@ func NewOIDCAuthenticator(
 	if err != nil {
 		return nil, fmt.Errorf("resolve oidc cookieSecretRef: %w", err)
 	}
-	if len(bytes.TrimSpace(cookieSecretBytes)) < 16 {
-		return nil, errors.New("oidc cookieSecretRef must be at least 16 bytes")
-	}
-	key := sha256.Sum256(cookieSecretBytes)
-	block, err := aes.NewCipher(key[:])
+	aead, err := newCookieAEAD(cookieSecretBytes, "oidc")
 	if err != nil {
-		return nil, fmt.Errorf("init oidc cipher: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("init oidc gcm: %w", err)
+		return nil, err
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{
-			Timeout: 10 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return errors.New("stopped after 5 redirects")
-				}
-				if !strings.EqualFold(req.URL.Scheme, "https") {
-					return errors.New("refusing redirect to non-https URL")
-				}
-				return nil
-			},
-		}
+		httpClient = newHTTPSOnlyClient(10 * time.Second)
 	}
 	ttl := cfg.SessionTTL.Duration
 	if ttl <= 0 {
@@ -154,7 +131,7 @@ func (o *OIDCAuthenticator) Middleware(next http.Handler) http.Handler {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
-			stripOIDCCookies(r)
+			StripSessionCookies(r)
 			ident := sess.Subject
 			if sess.EmailVerified && strings.TrimSpace(sess.Email) != "" {
 				ident = strings.TrimSpace(sess.Email)
@@ -235,7 +212,7 @@ func (o *OIDCAuthenticator) startLogin(w http.ResponseWriter, r *http.Request) {
 	verifier := oauth2.GenerateVerifier()
 
 	returnTo := sanitizeReturnTo(r.URL.RequestURI())
-	sealed, err := o.seal(oidcStatePayload{
+	sealed, err := sealJSON(o.aead, oidcStatePayload{
 		State:        state,
 		Nonce:        nonce,
 		CodeVerifier: verifier,
@@ -277,11 +254,7 @@ func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var st oidcStatePayload
-	if err := o.open(
-		stateCookie.Value,
-		o.stateAAD,
-		&st,
-	); err != nil ||
+	if err := openJSON(o.aead, stateCookie.Value, o.stateAAD, &st); err != nil ||
 		time.Now().UTC().After(st.ExpiresAt) {
 		http.Error(w, "invalid or expired oidc state", http.StatusBadRequest)
 		return
@@ -342,7 +315,7 @@ func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	sealed, err := o.seal(sess, o.sessionAAD)
+	sealed, err := sealJSON(o.aead, sess, o.sessionAAD)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -373,7 +346,7 @@ func (o *OIDCAuthenticator) readSession(r *http.Request) (*oidcSessionPayload, e
 		return nil, err
 	}
 	var sess oidcSessionPayload
-	if err := o.open(c.Value, o.sessionAAD, &sess); err != nil {
+	if err := openJSON(o.aead, c.Value, o.sessionAAD, &sess); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(sess.Subject) == "" {
@@ -413,35 +386,6 @@ func (o *OIDCAuthenticator) checkClaims(sess *oidcSessionPayload) error {
 	return errors.New("oidc identity not in allowed claims")
 }
 
-func (o *OIDCAuthenticator) seal(v any, aad []byte) (string, error) {
-	plain, err := json.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, o.aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
-	}
-	ct := o.aead.Seal(nonce, nonce, plain, aad)
-	return base64.RawURLEncoding.EncodeToString(ct), nil
-}
-
-func (o *OIDCAuthenticator) open(encoded string, aad []byte, dst any) error {
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return err
-	}
-	if len(raw) < o.aead.NonceSize() {
-		return errors.New("ciphertext too short")
-	}
-	nonce, ct := raw[:o.aead.NonceSize()], raw[o.aead.NonceSize():]
-	plain, err := o.aead.Open(nil, nonce, ct, aad)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(plain, dst)
-}
-
 func sanitizeReturnTo(raw string) string {
 	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") ||
 		strings.HasPrefix(raw, "/\\") {
@@ -461,18 +405,4 @@ func randomToken(n int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-func stripOIDCCookies(r *http.Request) {
-	cookies := r.Cookies()
-	if len(cookies) == 0 {
-		return
-	}
-	r.Header.Del("Cookie")
-	for _, c := range cookies {
-		if c.Name == oidcSessionCookie || c.Name == oidcStateCookie {
-			continue
-		}
-		r.AddCookie(c)
-	}
 }

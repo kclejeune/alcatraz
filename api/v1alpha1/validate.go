@@ -150,17 +150,10 @@ func hostsOverlap(a, b []string) bool {
 	if len(a) == 0 || len(b) == 0 {
 		return true
 	}
-	norm := func(h string) string {
-		h = strings.ToLower(strings.TrimSpace(h))
-		if host, _, err := net.SplitHostPort(h); err == nil {
-			h = host
-		}
-		return strings.TrimSuffix(h, ".")
-	}
 	for _, ha := range a {
-		na := norm(ha)
+		na := canonicalShareHost(ha)
 		for _, hb := range b {
-			if na == norm(hb) {
+			if na == canonicalShareHost(hb) {
 				return true
 			}
 		}
@@ -184,6 +177,36 @@ func validateNonBlankList(field string, items []string) error {
 		}
 	}
 	return nil
+}
+
+// blankEntryErrs reports "<field> contains empty entry" once per blank item.
+func blankEntryErrs(field string, items []string) []error {
+	var errs []error
+	for _, item := range items {
+		if strings.TrimSpace(item) == "" {
+			errs = append(errs, fmt.Errorf("%s contains empty entry", field))
+		}
+	}
+	return errs
+}
+
+// cidrErrs reports each entry of cidrs that does not parse as a CIDR prefix.
+func cidrErrs(field string, cidrs []string) []error {
+	var errs []error
+	for _, cidr := range cidrs {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			errs = append(errs, fmt.Errorf("%s: invalid CIDR %q: %w", field, cidr, err))
+		}
+	}
+	return errs
+}
+
+func isHTTPSURL(s string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "https://")
+}
+
+func validTLSMinVersion(v string) bool {
+	return v == "" || v == "1.2" || v == "1.3"
 }
 
 func validateDNSLabel(name string) error {
@@ -241,11 +264,7 @@ func validateLifecycle(l *LifecycleSpec) error {
 
 func validateSourcePolicy(path string, sp *SourcePolicy) error {
 	var errs []error
-	for _, cidr := range sp.CIDRs {
-		if _, err := netip.ParsePrefix(cidr); err != nil {
-			errs = append(errs, fmt.Errorf("%s.cidrs: invalid CIDR %q: %w", path, cidr, err))
-		}
-	}
+	errs = append(errs, cidrErrs(path+".cidrs", sp.CIDRs)...)
 	if sp.ProxyProtocol != nil {
 		if sp.ProxyProtocol.Version != "" && sp.ProxyProtocol.Version != "v2" {
 			errs = append(
@@ -263,19 +282,10 @@ func validateSourcePolicy(path string, sp *SourcePolicy) error {
 				fmt.Errorf("%s.proxyProtocol.trustedProxies must be non-empty", path),
 			)
 		}
-		for _, cidr := range sp.ProxyProtocol.TrustedProxies {
-			if _, err := netip.ParsePrefix(cidr); err != nil {
-				errs = append(
-					errs,
-					fmt.Errorf(
-						"%s.proxyProtocol.trustedProxies: invalid CIDR %q: %w",
-						path,
-						cidr,
-						err,
-					),
-				)
-			}
-		}
+		errs = append(
+			errs,
+			cidrErrs(path+".proxyProtocol.trustedProxies", sp.ProxyProtocol.TrustedProxies)...,
+		)
 	}
 	if sp.CrowdSec != nil && sp.CrowdSec.Enabled {
 		u, err := url.Parse(strings.TrimSpace(sp.CrowdSec.LAPIURL))
@@ -337,28 +347,36 @@ func validateTelemetry(path string, t *TelemetrySpec) error {
 }
 
 func validateEndpoint(path string, ep *EndpointConfig, usedPorts map[int]string) error {
+	return errors.Join(validateBindEndpoint(path, ep.Address, ep.Port, ep.Sources, usedPorts)...)
+}
+
+// validateBindEndpoint checks a standalone listener's address, port (claiming it in usedPorts),
+// and required source policy.
+func validateBindEndpoint(
+	path, address string,
+	port int,
+	sources *SourcePolicy,
+	usedPorts map[int]string,
+) []error {
 	var errs []error
-	if ep.Address != "" {
-		if _, err := netip.ParseAddr(ep.Address); err != nil {
-			errs = append(errs, fmt.Errorf("%s.address %q: %w", path, ep.Address, err))
+	if address != "" {
+		if _, err := netip.ParseAddr(address); err != nil {
+			errs = append(errs, fmt.Errorf("%s.address %q: %w", path, address, err))
 		}
 	}
-	if ep.Port < 1 || ep.Port > 65535 {
-		errs = append(
-			errs,
-			fmt.Errorf("%s.port must be between 1 and 65535, got %d", path, ep.Port),
-		)
-	} else if owner, exists := usedPorts[ep.Port]; exists {
-		errs = append(errs, fmt.Errorf("%s.port %d conflicts with %s", path, ep.Port, owner))
+	if port < 1 || port > 65535 {
+		errs = append(errs, fmt.Errorf("%s.port must be between 1 and 65535, got %d", path, port))
+	} else if owner, exists := usedPorts[port]; exists {
+		errs = append(errs, fmt.Errorf("%s.port %d conflicts with %s", path, port, owner))
 	} else {
-		usedPorts[ep.Port] = path
+		usedPorts[port] = path
 	}
-	if ep.Sources == nil || len(ep.Sources.CIDRs) == 0 {
+	if sources == nil || len(sources.CIDRs) == 0 {
 		errs = append(errs, fmt.Errorf("%s.sources.cidrs must be non-empty", path))
-	} else if err := validateSourcePolicy(path+".sources", ep.Sources); err != nil {
+	} else if err := validateSourcePolicy(path+".sources", sources); err != nil {
 		errs = append(errs, err)
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
 type sharedPortState struct {
@@ -378,26 +396,7 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 	default:
 		errs = append(errs, fmt.Errorf("%s.mode %q is invalid", path, ui.Mode))
 	}
-	if ui.Address != "" {
-		if _, err := netip.ParseAddr(ui.Address); err != nil {
-			errs = append(errs, fmt.Errorf("%s.address %q: %w", path, ui.Address, err))
-		}
-	}
-	if ui.Port < 1 || ui.Port > 65535 {
-		errs = append(
-			errs,
-			fmt.Errorf("%s.port must be between 1 and 65535, got %d", path, ui.Port),
-		)
-	} else if owner, exists := usedPorts[ui.Port]; exists {
-		errs = append(errs, fmt.Errorf("%s.port %d conflicts with %s", path, ui.Port, owner))
-	} else {
-		usedPorts[ui.Port] = path
-	}
-	if ui.Sources == nil || len(ui.Sources.CIDRs) == 0 {
-		errs = append(errs, fmt.Errorf("%s.sources.cidrs must be non-empty", path))
-	} else if err := validateSourcePolicy(path+".sources", ui.Sources); err != nil {
-		errs = append(errs, err)
-	}
+	errs = append(errs, validateBindEndpoint(path, ui.Address, ui.Port, ui.Sources, usedPorts)...)
 	if ui.TLS != nil {
 		if err := validateListenerTLS(path+".tls", ui.TLS); err != nil {
 			errs = append(errs, err)
@@ -430,36 +429,34 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 			errs = append(errs, err)
 		}
 	}
-	if len(ui.ACLs) > 0 {
-		seenACL := make(map[string]struct{}, len(ui.ACLs))
-		for i, rule := range ui.ACLs {
-			rPath := fmt.Sprintf("%s.acls[%d]", path, i)
-			if strings.TrimSpace(rule.Name) == "" {
-				errs = append(errs, fmt.Errorf("%s.name is required", rPath))
-			} else if _, dup := seenACL[rule.Name]; dup {
-				errs = append(errs, fmt.Errorf("%s: duplicate acl name %q", rPath, rule.Name))
-			} else {
-				seenACL[rule.Name] = struct{}{}
-			}
-			if len(rule.Subjects.Users) == 0 && len(rule.Subjects.Groups) == 0 {
-				errs = append(
-					errs,
-					fmt.Errorf("%s.subjects must specify at least one user or group", rPath),
-				)
-			}
-			if len(rule.Routes) == 0 {
-				errs = append(errs, fmt.Errorf("%s.routes must be non-empty", rPath))
-			}
-			if len(rule.Actions) == 0 {
-				errs = append(errs, fmt.Errorf("%s.actions must be non-empty", rPath))
-			}
-			for _, act := range rule.Actions {
-				switch act {
-				case UIActionView, UIActionToggle, UIActionEdit, UIActionDelete, UIActionReload,
-					UIActionAdmin:
-				default:
-					errs = append(errs, fmt.Errorf("%s.actions: invalid action %q", rPath, act))
-				}
+	seenACL := make(map[string]struct{}, len(ui.ACLs))
+	for i, rule := range ui.ACLs {
+		rPath := fmt.Sprintf("%s.acls[%d]", path, i)
+		if strings.TrimSpace(rule.Name) == "" {
+			errs = append(errs, fmt.Errorf("%s.name is required", rPath))
+		} else if _, dup := seenACL[rule.Name]; dup {
+			errs = append(errs, fmt.Errorf("%s: duplicate acl name %q", rPath, rule.Name))
+		} else {
+			seenACL[rule.Name] = struct{}{}
+		}
+		if len(rule.Subjects.Users) == 0 && len(rule.Subjects.Groups) == 0 {
+			errs = append(
+				errs,
+				fmt.Errorf("%s.subjects must specify at least one user or group", rPath),
+			)
+		}
+		if len(rule.Routes) == 0 {
+			errs = append(errs, fmt.Errorf("%s.routes must be non-empty", rPath))
+		}
+		if len(rule.Actions) == 0 {
+			errs = append(errs, fmt.Errorf("%s.actions must be non-empty", rPath))
+		}
+		for _, act := range rule.Actions {
+			switch act {
+			case UIActionView, UIActionToggle, UIActionEdit, UIActionDelete, UIActionReload,
+				UIActionAdmin:
+			default:
+				errs = append(errs, fmt.Errorf("%s.actions: invalid action %q", rPath, act))
 			}
 		}
 	}
@@ -723,9 +720,7 @@ func validateRoute(
 			),
 		)
 	}
-	isL7 := r.Listen.Protocol == ProtocolHTTP ||
-		r.Listen.Protocol == ProtocolHTTPS ||
-		r.Listen.Protocol == ProtocolGRPC
+	isL7 := r.Listen.IsL7()
 
 	if r.Upstream.TLS != nil {
 		if !isL7 {
@@ -745,8 +740,7 @@ func validateRoute(
 		if r.Upstream.TLS.CARef != nil && strings.TrimSpace(r.Upstream.TLS.CARef.Name) == "" {
 			errs = append(errs, fmt.Errorf("%s.upstream.tls.caRef.name is required", path))
 		}
-		if r.Upstream.TLS.MinVersion != "" && r.Upstream.TLS.MinVersion != "1.2" &&
-			r.Upstream.TLS.MinVersion != "1.3" {
+		if !validTLSMinVersion(r.Upstream.TLS.MinVersion) {
 			errs = append(
 				errs,
 				fmt.Errorf(
@@ -846,9 +840,6 @@ func validateRoute(
 		}
 	}
 	if effSources != nil && effSources.CrowdSec != nil && effSources.CrowdSec.Enabled {
-		isL7 := r.Listen.Protocol == ProtocolHTTP ||
-			r.Listen.Protocol == ProtocolHTTPS ||
-			r.Listen.Protocol == ProtocolGRPC
 		if !isL7 {
 			errs = append(
 				errs,
@@ -892,7 +883,7 @@ func validateListenerTLS(path string, tls *ListenerTLSConfig) error {
 		return fmt.Errorf("%s is required", path)
 	}
 	var errs []error
-	if tls.MinVersion != "" && tls.MinVersion != "1.2" && tls.MinVersion != "1.3" {
+	if !validTLSMinVersion(tls.MinVersion) {
 		errs = append(
 			errs,
 			fmt.Errorf("%s.minVersion %q must be \"1.2\" or \"1.3\"", path, tls.MinVersion),
@@ -905,16 +896,8 @@ func validateListenerTLS(path string, tls *ListenerTLSConfig) error {
 				fmt.Errorf("%s.acme.hosts must be non-empty when acme is enabled", path),
 			)
 		}
-		for _, h := range tls.ACME.Hosts {
-			if strings.TrimSpace(h) == "" {
-				errs = append(errs, fmt.Errorf("%s.acme.hosts contains empty entry", path))
-			}
-		}
-		if tls.ACME.DirectoryURL != "" &&
-			!strings.HasPrefix(
-				strings.ToLower(strings.TrimSpace(tls.ACME.DirectoryURL)),
-				"https://",
-			) {
+		errs = append(errs, blankEntryErrs(path+".acme.hosts", tls.ACME.Hosts)...)
+		if tls.ACME.DirectoryURL != "" && !isHTTPSURL(tls.ACME.DirectoryURL) {
 			errs = append(errs, fmt.Errorf("%s.acme.directoryURL must use https://", path))
 		}
 		return errors.Join(errs...)
@@ -952,9 +935,34 @@ func validateMTLSConfig(path string, m *MTLSAuthConfig) error {
 func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 	var errs []error
 	in := &r.Auth.Inbound
-	isL7 := r.Listen.Protocol == ProtocolHTTP ||
-		r.Listen.Protocol == ProtocolHTTPS ||
-		r.Listen.Protocol == ProtocolGRPC
+	isL7 := r.Listen.IsL7()
+	isHTTP := r.Listen.Protocol == ProtocolHTTP || r.Listen.Protocol == ProtocolHTTPS
+
+	// Protocol-scope checks shared by several inbound modes; reported before mode-specific errors.
+	switch in.Mode {
+	case InboundAuthToken, InboundAuthTrustedHeader, InboundAuthJWT, InboundAuthBasic:
+		if !isL7 {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.inbound.mode %q is only valid on http, https, or grpc routes",
+					path,
+					in.Mode,
+				),
+			)
+		}
+	case InboundAuthOIDC, InboundAuthPassword:
+		if !isHTTP {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.inbound.mode %q is only valid on http or https routes",
+					path,
+					in.Mode,
+				),
+			)
+		}
+	}
 
 	switch in.Mode {
 	case "":
@@ -962,15 +970,6 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 	case InboundAuthNone:
 		// Allowed on any route unless upstream injects credentials without AllowUnauthenticated.
 	case InboundAuthToken:
-		if !isL7 {
-			errs = append(
-				errs,
-				fmt.Errorf(
-					"%s.inbound.mode \"token\" is only valid on http, https, or grpc routes",
-					path,
-				),
-			)
-		}
 		if !r.Listen.HasTLS() {
 			errs = append(
 				errs,
@@ -995,15 +994,6 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 			}
 		}
 	case InboundAuthTrustedHeader:
-		if !isL7 {
-			errs = append(
-				errs,
-				fmt.Errorf(
-					"%s.inbound.mode \"trustedHeader\" is only valid on http, https, or grpc routes",
-					path,
-				),
-			)
-		}
 		if in.TrustedHeader == nil {
 			errs = append(errs, fmt.Errorf("%s.inbound.trustedHeader is required", path))
 		} else {
@@ -1037,19 +1027,13 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 						errs = append(errs, err)
 					}
 				}
-				for _, cidr := range in.TrustedHeader.From.CIDRs {
-					if _, err := netip.ParsePrefix(cidr); err != nil {
-						errs = append(
-							errs,
-							fmt.Errorf(
-								"%s.inbound.trustedHeader.from.cidrs: invalid CIDR %q: %w",
-								path,
-								cidr,
-								err,
-							),
-						)
-					}
-				}
+				errs = append(
+					errs,
+					cidrErrs(
+						path+".inbound.trustedHeader.from.cidrs",
+						in.TrustedHeader.From.CIDRs,
+					)...,
+				)
 			}
 			if err := validateNonBlankList(
 				path+".inbound.trustedHeader.allowedUsers",
@@ -1065,15 +1049,6 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 			}
 		}
 	case InboundAuthJWT:
-		if !isL7 {
-			errs = append(
-				errs,
-				fmt.Errorf(
-					"%s.inbound.mode \"jwt\" is only valid on http, https, or grpc routes",
-					path,
-				),
-			)
-		}
 		if in.JWT == nil {
 			errs = append(errs, fmt.Errorf("%s.inbound.jwt is required", path))
 		} else {
@@ -1095,11 +1070,7 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 					),
 				)
 			}
-			if hasURL &&
-				!strings.HasPrefix(
-					strings.ToLower(strings.TrimSpace(in.JWT.JWKS.URL)),
-					"https://",
-				) {
+			if hasURL && !isHTTPSURL(in.JWT.JWKS.URL) {
 				errs = append(
 					errs,
 					fmt.Errorf("%s.inbound.jwt.jwks.url must use https://", path),
@@ -1129,16 +1100,10 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 			errs = append(errs, err)
 		}
 	case InboundAuthOIDC:
-		if r.Listen.Protocol != ProtocolHTTP && r.Listen.Protocol != ProtocolHTTPS {
-			errs = append(
-				errs,
-				fmt.Errorf("%s.inbound.mode \"oidc\" is only valid on http or https routes", path),
-			)
-		}
 		if in.OIDC == nil {
 			errs = append(errs, fmt.Errorf("%s.inbound.oidc is required", path))
 		} else {
-			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.OIDC.Issuer)), "https://") {
+			if !isHTTPSURL(in.OIDC.Issuer) {
 				errs = append(errs, fmt.Errorf("%s.inbound.oidc.issuer must use https://", path))
 			}
 			if strings.TrimSpace(in.OIDC.ClientID) == "" {
@@ -1198,50 +1163,18 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 				),
 			)
 		} else {
-			for _, u := range in.OverlayIdentity.AllowedUsers {
-				if strings.TrimSpace(u) == "" {
-					errs = append(
-						errs,
-						fmt.Errorf(
-							"%s.inbound.overlayIdentity.allowedUsers contains empty entry",
-							path,
-						),
-					)
-				}
-			}
-			for _, n := range in.OverlayIdentity.AllowedNodes {
-				if strings.TrimSpace(n) == "" {
-					errs = append(
-						errs,
-						fmt.Errorf(
-							"%s.inbound.overlayIdentity.allowedNodes contains empty entry",
-							path,
-						),
-					)
-				}
-			}
-			for _, tag := range in.OverlayIdentity.AllowedTags {
-				if strings.TrimSpace(tag) == "" {
-					errs = append(
-						errs,
-						fmt.Errorf(
-							"%s.inbound.overlayIdentity.allowedTags contains empty entry",
-							path,
-						),
-					)
-				}
-			}
-		}
-	case InboundAuthPassword:
-		if r.Listen.Protocol != ProtocolHTTP && r.Listen.Protocol != ProtocolHTTPS {
+			oiPath := path + ".inbound.overlayIdentity"
 			errs = append(
 				errs,
-				fmt.Errorf(
-					"%s.inbound.mode \"password\" is only valid on http or https routes",
-					path,
-				),
-			)
+				blankEntryErrs(oiPath+".allowedUsers", in.OverlayIdentity.AllowedUsers)...)
+			errs = append(
+				errs,
+				blankEntryErrs(oiPath+".allowedNodes", in.OverlayIdentity.AllowedNodes)...)
+			errs = append(
+				errs,
+				blankEntryErrs(oiPath+".allowedTags", in.OverlayIdentity.AllowedTags)...)
 		}
+	case InboundAuthPassword:
 		if in.Password == nil {
 			errs = append(errs, fmt.Errorf("%s.inbound.password is required", path))
 		} else {
@@ -1265,15 +1198,6 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 			}
 		}
 	case InboundAuthBasic:
-		if !isL7 {
-			errs = append(
-				errs,
-				fmt.Errorf(
-					"%s.inbound.mode \"basic\" is only valid on http, https, or grpc routes",
-					path,
-				),
-			)
-		}
 		if !r.Listen.HasTLS() {
 			errs = append(
 				errs,

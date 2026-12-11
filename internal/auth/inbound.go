@@ -131,8 +131,8 @@ func newTrustedHeaderAuth(
 	a := &trustedHeaderAuth{
 		userHeader:    cfg.UserHeader,
 		groupsHeader:  cfg.GroupsHeader,
-		allowedUsers:  toLowerSet(cfg.AllowedUsers),
-		allowedGroups: toExactSet(cfg.AllowedGroups),
+		allowedUsers:  toSet(cfg.AllowedUsers, normalizeUser),
+		allowedGroups: toSet(cfg.AllowedGroups, strings.TrimSpace),
 	}
 	if cfg.From.MTLS != nil {
 		v, err := tlsutil.NewMTLSVerifier(resolver, cfg.From.MTLS)
@@ -175,7 +175,7 @@ func (a *trustedHeaderAuth) AuthenticatePrincipal(r *http.Request) (Principal, [
 		}
 	}
 	if a.fromCIDRs != nil {
-		ip, ok := source.AddrIP(&netAddrStr{s: r.RemoteAddr})
+		ip, ok := source.AddrStringIP(r.RemoteAddr)
 		if !ok || !a.fromCIDRs.Contains(ip) {
 			return Principal{}, strip, fmt.Errorf(
 				"%w: peer %s not in trustedHeader.from.cidrs",
@@ -197,66 +197,41 @@ func (a *trustedHeaderAuth) AuthenticatePrincipal(r *http.Request) (Principal, [
 	if a.groupsHeader != "" {
 		groups = ParseGroupsHeader(r.Header.Get(a.groupsHeader))
 	}
-	if !matchesUserOrGroupAllowlist(user, groups, a.allowedUsers, a.allowedGroups) {
+	if !matchesAllowlist(normalizeUser(user), groups, a.allowedUsers, a.allowedGroups) {
 		return Principal{}, strip, fmt.Errorf("%w: user/group not in allowlist", ErrUnauthorized)
 	}
 	return Principal{User: user, Groups: groups}, strip, nil
 }
 
-func toLowerSet(items []string) map[string]struct{} {
+// normalizeUser canonicalizes a case-insensitive user name for allowlist lookups.
+func normalizeUser(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+// toSet builds a lookup set from items after applying normalize, dropping blank results. It
+// returns nil for an empty input.
+func toSet(items []string, normalize func(string) string) map[string]struct{} {
 	if len(items) == 0 {
 		return nil
 	}
 	m := make(map[string]struct{}, len(items))
 	for _, s := range items {
-		if v := strings.ToLower(strings.TrimSpace(s)); v != "" {
+		if v := normalize(s); v != "" {
 			m[v] = struct{}{}
 		}
 	}
 	return m
 }
 
-func toExactSet(items []string) map[string]struct{} {
-	if len(items) == 0 {
-		return nil
-	}
-	m := make(map[string]struct{}, len(items))
-	for _, s := range items {
-		if v := strings.TrimSpace(s); v != "" {
-			m[v] = struct{}{}
-		}
-	}
-	return m
-}
-
-func matchesExactUserOrGroupAllowlist(
-	user string,
+// matchesAllowlist reports whether userKey (already normalized by the caller) or any trimmed
+// group is allowed. Empty allowlists permit everyone.
+func matchesAllowlist(
+	userKey string,
 	groups []string,
 	allowedUsers, allowedGroups map[string]struct{},
 ) bool {
 	if len(allowedUsers) == 0 && len(allowedGroups) == 0 {
 		return true
 	}
-	if _, ok := allowedUsers[user]; ok {
-		return true
-	}
-	for _, g := range groups {
-		if _, ok := allowedGroups[strings.TrimSpace(g)]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func matchesUserOrGroupAllowlist(
-	user string,
-	groups []string,
-	allowedUsers, allowedGroups map[string]struct{},
-) bool {
-	if len(allowedUsers) == 0 && len(allowedGroups) == 0 {
-		return true
-	}
-	if _, ok := allowedUsers[strings.ToLower(strings.TrimSpace(user))]; ok {
+	if _, ok := allowedUsers[userKey]; ok {
 		return true
 	}
 	for _, g := range groups {
@@ -282,8 +257,3 @@ func (a *mtlsAuth) Authenticate(r *http.Request) (string, []string, error) {
 }
 
 func (a *mtlsAuth) MTLSVerifier() *tlsutil.MTLSVerifier { return a.verifier }
-
-type netAddrStr struct{ s string }
-
-func (n *netAddrStr) Network() string { return "tcp" }
-func (n *netAddrStr) String() string  { return n.s }

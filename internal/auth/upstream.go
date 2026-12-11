@@ -76,25 +76,8 @@ func (p *UpstreamPolicy) ApplyWithIdentity(
 	inboundStrip []string,
 	principal *Principal,
 ) {
-	stripMap := func(hdr http.Header) {
-		if hdr == nil {
-			return
-		}
-		for name := range hdr {
-			if strings.HasPrefix(strings.ToLower(name), "x-alcatraz-") {
-				hdr.Del(name)
-			}
-		}
-		for _, h := range inboundStrip {
-			hdr.Del(h)
-		}
-		for _, h := range p.stripHeaders {
-			hdr.Del(h)
-		}
-	}
-
-	stripMap(req.Header)
-	stripMap(req.Trailer)
+	p.stripHeaderSet(req.Header, inboundStrip)
+	p.stripHeaderSet(req.Trailer, inboundStrip)
 
 	// Inject verified caller identity after stripping all client-supplied X-Alcatraz-* headers.
 	if p.forwardIdentity && principal != nil && strings.TrimSpace(principal.User) != "" {
@@ -107,6 +90,27 @@ func (p *UpstreamPolicy) ApplyWithIdentity(
 	// Inject upstream credential header (overwriting any client-supplied value).
 	if p.injectHeader != "" {
 		req.Header.Set(p.injectHeader, p.injectValue)
+	}
+}
+
+// stripHeaderSet removes every X-Alcatraz-* header plus the inbound and configured strip lists
+// from hdr.
+func (p *UpstreamPolicy) stripHeaderSet(hdr http.Header, inboundStrip []string) {
+	if hdr == nil {
+		return
+	}
+	const reservedPrefix = "x-alcatraz-"
+	for name := range hdr {
+		if len(name) >= len(reservedPrefix) &&
+			strings.EqualFold(name[:len(reservedPrefix)], reservedPrefix) {
+			hdr.Del(name)
+		}
+	}
+	for _, h := range inboundStrip {
+		hdr.Del(h)
+	}
+	for _, h := range p.stripHeaders {
+		hdr.Del(h)
 	}
 }
 
