@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -124,17 +126,37 @@ func (p *PollingSource) pollCell(ctx context.Context, ep CellEndpoint) CellSumma
 	defer cancel()
 
 	var statusResp struct {
-		Cell     string `json:"cell"`
 		Role     string `json:"role"`
 		Driver   string `json:"driver"`
 		Up       bool   `json:"up"`
 		NodeName string `json:"nodeName"`
 		Peers    int    `json:"peers"`
 	}
-	if err := p.fetchJSON(pCtx, base+"/api/status", authHeader, authVal, &statusResp); err != nil {
-		summary.Error = err.Error()
+	var routesResp struct {
+		Routes []struct {
+			RouteBrief
+			SourceCIDRs []string `json:"sourceCidrs"`
+			Stats       *struct {
+				TotalConns int64 `json:"totalConns"`
+				Errors     int64 `json:"errors"`
+			} `json:"stats"`
+		} `json:"routes"`
+	}
+	// Fetch both independent endpoints concurrently so per-cell latency is one round-trip.
+	routesErr := make(chan error, 1)
+	go func() {
+		routesErr <- p.fetchJSON(pCtx, base+"/api/routes", authHeader, authVal, &routesResp)
+	}()
+	statusErr := p.fetchJSON(pCtx, base+"/api/status", authHeader, authVal, &statusResp)
+	if statusErr != nil {
+		cancel()
+	}
+	rErr := <-routesErr
+	if statusErr != nil {
+		summary.Error = statusErr.Error()
 		return summary
 	}
+
 	if statusResp.Driver != "" {
 		summary.Driver = statusResp.Driver
 	}
@@ -146,28 +168,8 @@ func (p *PollingSource) pollCell(ctx context.Context, ep CellEndpoint) CellSumma
 		summary.OverlayNetwork = summary.Driver
 	}
 
-	var routesResp struct {
-		Routes []struct {
-			Name        string   `json:"name"`
-			Protocol    string   `json:"protocol"`
-			Port        int      `json:"port"`
-			Upstream    string   `json:"upstream"`
-			Enabled     bool     `json:"enabled"`
-			AuthMode    string   `json:"authMode"`
-			SourceCIDRs []string `json:"sourceCidrs"`
-			Hosts       []string `json:"hosts"`
-			Paths       []string `json:"paths"`
-			CrowdSec    bool     `json:"crowdsec"`
-			Reachable   *bool    `json:"reachable"`
-			ProbeError  string   `json:"probeError"`
-			Stats       *struct {
-				TotalConns int64 `json:"totalConns"`
-				Errors     int64 `json:"errors"`
-			} `json:"stats"`
-		} `json:"routes"`
-	}
-	if err := p.fetchJSON(pCtx, base+"/api/routes", authHeader, authVal, &routesResp); err != nil {
-		summary.Error = err.Error()
+	if rErr != nil {
+		summary.Error = rErr.Error()
 		return summary
 	}
 
@@ -192,25 +194,18 @@ func (p *PollingSource) pollCell(ctx context.Context, ep CellEndpoint) CellSumma
 		for _, c := range rt.SourceCIDRs {
 			cidrSet[c] = struct{}{}
 		}
-		summary.Routes = append(summary.Routes, RouteBrief{
-			Name:       rt.Name,
-			Protocol:   rt.Protocol,
-			Port:       rt.Port,
-			Upstream:   rt.Upstream,
-			Enabled:    rt.Enabled,
-			AuthMode:   rt.AuthMode,
-			Hosts:      rt.Hosts,
-			Paths:      rt.Paths,
-			CrowdSec:   rt.CrowdSec,
-			Reachable:  rt.Reachable,
-			ProbeError: rt.ProbeError,
-		})
+		summary.Routes = append(summary.Routes, rt.RouteBrief)
 	}
-	for c := range cidrSet {
-		summary.SourceCIDRs = append(summary.SourceCIDRs, c)
-	}
-	sort.Strings(summary.SourceCIDRs)
+	summary.SourceCIDRs = SortedKeys(cidrSet)
 	return summary
+}
+
+// SortedKeys returns the keys of set in ascending order, or nil when set is empty.
+func SortedKeys(set map[string]struct{}) []string {
+	if len(set) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(set))
 }
 
 func (p *PollingSource) fetchJSON(
@@ -231,11 +226,16 @@ func (p *PollingSource) fetchJSON(
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		// Drain a bounded prefix so the keep-alive connection can be reused for the next poll.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCellResponseBytes))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCellResponseBytes+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(raw)) > maxCellResponseBytes {
+		return fmt.Errorf("response from %s exceeded %d bytes", url, maxCellResponseBytes)
 	}
 	return json.Unmarshal(raw, out)
 }

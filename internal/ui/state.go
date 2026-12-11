@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -187,14 +189,7 @@ func NewStore(stateDir string) (*Store, error) {
 func (s *Store) Snapshot() State {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cloneLocked()
-}
-
-// ToggleRoute flips the enabled state of routeName, reconciles it live, and persists atomically.
-func (s *Store) ToggleRoute(routeName string, defaultEnabled bool) (bool, error) {
-	return s.ToggleRouteValidated(routeName, func(State) (bool, error) {
-		return defaultEnabled, nil
-	})
+	return cloneState(s.state)
 }
 
 // ToggleRouteValidated authorizes/resolves defaultEnabled under the mutation lock, flips the
@@ -206,41 +201,24 @@ func (s *Store) ToggleRouteValidated(
 	s.mutateMu.Lock()
 	defer s.mutateMu.Unlock()
 
-	s.mu.RLock()
-	prev := s.cloneLocked()
-	s.mu.RUnlock()
-
-	defaultEnabled, err := prepare(prev)
+	prev := s.Snapshot()
+	cur, err := prepare(prev)
 	if err != nil {
 		return false, err
 	}
-	cur := defaultEnabled
 	if v, ok := prev.RouteToggles[routeName]; ok {
 		cur = v
 	}
-
-	next := !cur
 	cand := cloneState(prev)
-	cand.RouteToggles[routeName] = next
-	if err := s.applyCandidate(cand); err != nil {
+	cand.RouteToggles[routeName] = !cur
+	if err := s.commitLocked(prev, cand); err != nil {
 		return cur, err
 	}
-	if err := s.saveCandidateLocked(cand); err != nil {
-		_ = s.applyCandidate(prev)
-		return cur, err
-	}
-	s.mu.Lock()
-	s.state = cand
-	s.mu.Unlock()
-	return next, nil
+	return !cur, nil
 }
 
-// UpsertDynamicRoute adds a UI-managed route atomically.
-func (s *Store) UpsertDynamicRoute(r v1alpha1.RouteSpec) error {
-	return s.UpsertDynamicRouteValidated(r, nil)
-}
-
-// UpsertDynamicRouteValidated validates, reconciles, and persists a UI-managed route atomically.
+// UpsertDynamicRouteValidated validates (under the mutation lock), reconciles, and persists a new
+// UI-managed route atomically.
 func (s *Store) UpsertDynamicRouteValidated(
 	r v1alpha1.RouteSpec,
 	validate func(existing []v1alpha1.RouteSpec) error,
@@ -251,33 +229,18 @@ func (s *Store) UpsertDynamicRouteValidated(
 	s.mutateMu.Lock()
 	defer s.mutateMu.Unlock()
 
-	s.mu.RLock()
-	prev := s.cloneLocked()
-	s.mu.RUnlock()
-
-	cand := cloneState(prev)
-	for i := range cand.DynamicRoutes {
-		if cand.DynamicRoutes[i].Name == r.Name {
-			return ErrRouteExists
-		}
+	prev := s.Snapshot()
+	if indexRoute(prev.DynamicRoutes, r.Name) >= 0 {
+		return ErrRouteExists
 	}
 	if validate != nil {
-		if err := validate(cand.DynamicRoutes); err != nil {
+		if err := validate(prev.DynamicRoutes); err != nil {
 			return err
 		}
 	}
+	cand := cloneState(prev)
 	cand.DynamicRoutes = append(cand.DynamicRoutes, r)
-	if err := s.applyCandidate(cand); err != nil {
-		return err
-	}
-	if err := s.saveCandidateLocked(cand); err != nil {
-		_ = s.applyCandidate(prev)
-		return err
-	}
-	s.mu.Lock()
-	s.state = cand
-	s.mu.Unlock()
-	return nil
+	return s.commitLocked(prev, cand)
 }
 
 // ReplaceDynamicRouteValidated authorizes under the mutation lock BEFORE checking existence,
@@ -296,48 +259,22 @@ func (s *Store) ReplaceDynamicRouteValidated(
 			return err
 		}
 	}
-
-	s.mu.RLock()
-	prev := s.cloneLocked()
-	s.mu.RUnlock()
-
-	cand := cloneState(prev)
-	idx := -1
-	others := make([]v1alpha1.RouteSpec, 0, len(cand.DynamicRoutes))
-	for i := range cand.DynamicRoutes {
-		if cand.DynamicRoutes[i].Name == name {
-			idx = i
-			continue
-		}
-		others = append(others, cand.DynamicRoutes[i])
-	}
+	prev := s.Snapshot()
+	idx := indexRoute(prev.DynamicRoutes, name)
 	if idx < 0 {
 		return ErrRouteNotFound
 	}
-	updated, err := mutate(cand.DynamicRoutes[idx], others)
+	others := slices.Delete(slices.Clone(prev.DynamicRoutes), idx, idx+1)
+	updated, err := mutate(prev.DynamicRoutes[idx], others)
 	if err != nil {
 		return err
 	}
 	if err := ValidateDynamicRoutePolicy(updated); err != nil {
 		return err
 	}
+	cand := cloneState(prev)
 	cand.DynamicRoutes[idx] = updated
-	if err := s.applyCandidate(cand); err != nil {
-		return err
-	}
-	if err := s.saveCandidateLocked(cand); err != nil {
-		_ = s.applyCandidate(prev)
-		return err
-	}
-	s.mu.Lock()
-	s.state = cand
-	s.mu.Unlock()
-	return nil
-}
-
-// DeleteDynamicRoute removes a UI-managed route by name atomically. Returns false if not found.
-func (s *Store) DeleteDynamicRoute(name string) (bool, error) {
-	return s.DeleteDynamicRouteValidated(name, nil)
+	return s.commitLocked(prev, cand)
 }
 
 // DeleteDynamicRouteValidated checks authorize under the mutation lock, then removes a UI-managed
@@ -354,30 +291,18 @@ func (s *Store) DeleteDynamicRouteValidated(
 			return false, err
 		}
 	}
-
-	s.mu.RLock()
-	prev := s.cloneLocked()
-	s.mu.RUnlock()
-
-	cand := cloneState(prev)
-	for i := range cand.DynamicRoutes {
-		if cand.DynamicRoutes[i].Name == name {
-			cand.DynamicRoutes = append(cand.DynamicRoutes[:i], cand.DynamicRoutes[i+1:]...)
-			delete(cand.RouteToggles, name)
-			if err := s.applyCandidate(cand); err != nil {
-				return false, err
-			}
-			if err := s.saveCandidateLocked(cand); err != nil {
-				_ = s.applyCandidate(prev)
-				return false, err
-			}
-			s.mu.Lock()
-			s.state = cand
-			s.mu.Unlock()
-			return true, nil
-		}
+	prev := s.Snapshot()
+	idx := indexRoute(prev.DynamicRoutes, name)
+	if idx < 0 {
+		return false, nil
 	}
-	return false, nil
+	cand := cloneState(prev)
+	cand.DynamicRoutes = slices.Delete(cand.DynamicRoutes, idx, idx+1)
+	delete(cand.RouteToggles, name)
+	if err := s.commitLocked(prev, cand); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // WithMutationLock serializes external reconcilers (such as SIGHUP hot-reload) with UI route
@@ -385,23 +310,35 @@ func (s *Store) DeleteDynamicRouteValidated(
 func (s *Store) WithMutationLock(fn func(snap State) error) error {
 	s.mutateMu.Lock()
 	defer s.mutateMu.Unlock()
-	s.mu.RLock()
-	snap := s.cloneLocked()
-	s.mu.RUnlock()
-	return fn(snap)
+	return fn(s.Snapshot())
 }
 
-func (s *Store) cloneLocked() State {
-	return cloneState(s.state)
+// commitLocked reconciles cand live, persists it, and publishes it as the current state. If
+// persistence fails, the live reconcile is rolled back to prev. Callers must hold mutateMu.
+func (s *Store) commitLocked(prev, cand State) error {
+	if err := s.applyCandidate(cand); err != nil {
+		return err
+	}
+	if err := s.saveCandidateLocked(cand); err != nil {
+		_ = s.applyCandidate(prev)
+		return err
+	}
+	s.mu.Lock()
+	s.state = cand
+	s.mu.Unlock()
+	return nil
+}
+
+func indexRoute(routes []v1alpha1.RouteSpec, name string) int {
+	return slices.IndexFunc(routes, func(r v1alpha1.RouteSpec) bool { return r.Name == name })
 }
 
 func cloneState(st State) State {
-	toggles := make(map[string]bool, len(st.RouteToggles))
-	for k, v := range st.RouteToggles {
-		toggles[k] = v
+	toggles := maps.Clone(st.RouteToggles)
+	if toggles == nil {
+		toggles = make(map[string]bool)
 	}
-	dyn := append([]v1alpha1.RouteSpec(nil), st.DynamicRoutes...)
-	return State{RouteToggles: toggles, DynamicRoutes: dyn}
+	return State{RouteToggles: toggles, DynamicRoutes: slices.Clone(st.DynamicRoutes)}
 }
 
 func (s *Store) saveCandidateLocked(st State) error {
