@@ -184,9 +184,6 @@ spec:
                                   key: { type: string }
                               pollInterval: { type: string }
                               failClosed: { type: boolean }
-                      limits:
-                        type: object
-                        x-kubernetes-preserve-unknown-fields: true
                       listen:
                         type: object
                         required: [port, protocol]
