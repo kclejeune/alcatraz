@@ -330,7 +330,9 @@ func (s *Server) requireCeiling(minMode v1alpha1.UIMode, next http.HandlerFunc) 
 	}
 }
 
-func (s *Server) spaHandler() http.Handler {
+// SPAHandler returns an http.Handler serving the embedded SvelteKit Admin UI SPA with strict
+// security headers. Reused by both single-cell Admin UI and the multi-cell fleet dashboard.
+func SPAHandler() http.Handler {
 	sub, err := fs.Sub(uiAssets, "dist")
 	if err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -363,6 +365,10 @@ func (s *Server) spaHandler() http.Handler {
 		}
 		fileSrv.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) spaHandler() http.Handler {
+	return SPAHandler()
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

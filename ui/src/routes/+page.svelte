@@ -5,22 +5,48 @@
     hasCeiling,
     type AuditEvent,
     type CellStatusResponse,
+    type FleetCellSummary,
+    type FleetSnapshot,
     type NewRouteInput,
     type PeerInfo,
     type RouteSummary,
   } from '$lib/api';
   import AddRouteModal from '$lib/components/AddRouteModal.svelte';
+  import FleetCellDrawer from '$lib/components/FleetCellDrawer.svelte';
+  import FleetTopologyGraph from '$lib/components/FleetTopologyGraph.svelte';
   import RouteDrawer from '$lib/components/RouteDrawer.svelte';
   import RouteSwitch from '$lib/components/RouteSwitch.svelte';
   import TopologyGraph from '$lib/components/TopologyGraph.svelte';
 
   type Tab = 'topology' | 'routes' | 'audit';
+  type FleetTab = 'topology' | 'cells';
   type ThemePref = 'system' | 'light' | 'dark';
 
   let activeTab = $state<Tab>('topology');
+  let activeFleetTab = $state<FleetTab>('topology');
   let themePref = $state<ThemePref>('system');
 
   let status = $state<CellStatusResponse | null>(null);
+  let isFleet = $derived(status?.mode === 'fleet');
+  let fleet = $state<FleetSnapshot | null>(null);
+  let fleetFilter = $state('');
+  let fleetDriverFilter = $state('');
+  let selectedCellName = $state<string | null>(null);
+  let selectedCell = $derived(fleet?.cells.find((c) => c.name === selectedCellName) ?? null);
+  let filteredFleetCells = $derived.by(() => {
+    const list = fleet?.cells ?? [];
+    const q = fleetFilter.trim().toLowerCase();
+    return list.filter((c) => {
+      if (fleetDriverFilter && c.driver !== fleetDriverFilter) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.driver.toLowerCase().includes(q) ||
+        (c.overlayNetwork ?? '').toLowerCase().includes(q) ||
+        (c.namespace ?? '').toLowerCase().includes(q)
+      );
+    });
+  });
   let routes = $state<RouteSummary[]>([]);
   let peers = $state<PeerInfo[]>([]);
   let events = $state<AuditEvent[]>([]);
@@ -115,9 +141,21 @@
   async function refresh() {
     const seq = ++refreshSeq;
     try {
-      const [st, rt, au] = await Promise.all([api.status(), api.routes(), api.audit()]);
+      const st = await api.status();
       if (seq !== refreshSeq) return;
       status = st;
+      if (st.mode === 'fleet') {
+        const fl = await api.fleet();
+        if (seq !== refreshSeq) return;
+        fleet = fl;
+        routes = [];
+        events = [];
+        errorMsg = null;
+        return;
+      }
+      const [rt, au] = await Promise.all([api.routes(), api.audit()]);
+      if (seq !== refreshSeq) return;
+      fleet = null;
       routes = rt.routes ?? [];
       events = au.events ?? [];
       errorMsg = null;
@@ -127,10 +165,12 @@
       errorMsg = msg;
       if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('unauthorized')) {
         status = null;
+        fleet = null;
         routes = [];
         peers = [];
         events = [];
         selectedRouteName = null;
+        selectedCellName = null;
       }
     } finally {
       if (seq === refreshSeq) loading = false;
@@ -270,8 +310,8 @@
         {/if}
         {#if status}
           <span class="hidden items-center gap-1.5 text-slate-500 lg:inline-flex dark:text-zinc-400" title="UI permission ceiling">
-            Ceiling
-            <span class="chip chip-neutral">{status.uiMode}</span>
+            {isFleet ? 'Mode' : 'Ceiling'}
+            <span class="chip chip-neutral">{isFleet ? 'read-only' : status.uiMode}</span>
           </span>
         {/if}
 
@@ -323,6 +363,175 @@
       </div>
     {/if}
 
+    {#if isFleet}
+      <!-- Fleet status strip -->
+      <section
+        aria-label="Fleet status"
+        class="grid grid-cols-2 overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-4 dark:border-zinc-800 dark:bg-zinc-900"
+      >
+        <div class="flex h-11 items-center justify-between border-b border-r border-slate-200 px-4 lg:border-b-0 dark:border-zinc-800">
+          <span class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Cells Online</span>
+          <span class="font-mono text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+            {fleet?.totals.cellsUp ?? 0} / {fleet?.totals.cells ?? 0}
+          </span>
+        </div>
+        <div class="flex h-11 items-center justify-between border-b border-slate-200 px-4 lg:border-b-0 lg:border-r dark:border-zinc-800">
+          <span class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Active Routes</span>
+          <span class="font-mono text-xs font-semibold tabular-nums">
+            {fleet?.totals.routesActive ?? 0} / {fleet?.totals.routesTotal ?? 0}
+          </span>
+        </div>
+        <div class="flex h-11 items-center justify-between border-r border-slate-200 px-4 dark:border-zinc-800">
+          <span class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Overlay Peers</span>
+          <span class="font-mono text-xs font-semibold tabular-nums">{fleet?.totals.peers ?? 0}</span>
+        </div>
+        <div class="flex h-11 items-center justify-between px-4">
+          <span class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Requests</span>
+          <span class="font-mono text-xs font-semibold tabular-nums">
+            {fleet?.totals.totalConns ?? 0}
+            {#if (fleet?.totals.totalErrors ?? 0) > 0}
+              <span class="ml-1 text-red-600 dark:text-red-400">({fleet?.totals.totalErrors} err)</span>
+            {/if}
+          </span>
+        </div>
+      </section>
+
+      <!-- Fleet Tabs -->
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="inline-flex h-9 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-1 dark:border-zinc-800 dark:bg-zinc-900">
+          <button
+            type="button"
+            onclick={() => (activeFleetTab = 'topology')}
+            aria-pressed={activeFleetTab === 'topology'}
+            class="inline-flex h-7 items-center gap-1 rounded-md px-3 text-xs font-medium transition-colors {activeFleetTab === 'topology'
+              ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+              : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
+          >
+            Fleet Topology
+          </button>
+          <button
+            type="button"
+            onclick={() => (activeFleetTab = 'cells')}
+            aria-pressed={activeFleetTab === 'cells'}
+            class="inline-flex h-7 items-center gap-1 rounded-md px-3 text-xs font-medium transition-colors {activeFleetTab === 'cells'
+              ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+              : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
+          >
+            Cells
+            <span class="tabular-nums text-slate-400 dark:text-zinc-500">({fleet?.cells.length ?? 0})</span>
+          </button>
+        </div>
+      </div>
+
+      {#if activeFleetTab === 'topology'}
+        <section class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <FleetTopologyGraph
+            cells={fleet?.cells ?? []}
+            selectedCell={selectedCellName}
+            onselect={(c) => (selectedCellName = c.name)}
+          />
+        </section>
+      {:else}
+        <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
+            <h2 class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+              Fleet Cells
+            </h2>
+            <div class="flex flex-wrap items-center gap-2">
+              <select
+                bind:value={fleetDriverFilter}
+                aria-label="Filter by driver"
+                class="h-8 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+              >
+                <option value="">All drivers</option>
+                <option value="tailscale">tailscale</option>
+                <option value="wireguard">wireguard</option>
+                <option value="netbird">netbird</option>
+              </select>
+              <input
+                bind:value={fleetFilter}
+                placeholder="Filter cells or networks..."
+                class="h-8 w-56 rounded-lg border border-slate-300 bg-white px-3 text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-sm">
+              <thead class="border-b border-slate-200 bg-slate-50/70 text-xs text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/50 dark:text-zinc-400">
+                <tr>
+                  <th class="px-4 py-2.5 font-medium">Cell</th>
+                  <th class="px-4 py-2.5 font-medium">Driver / Network</th>
+                  <th class="px-4 py-2.5 font-medium">Role</th>
+                  <th class="px-4 py-2.5 font-medium">Routes</th>
+                  <th class="px-4 py-2.5 font-medium">Peers</th>
+                  <th class="px-4 py-2.5 text-right font-medium">UI</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
+                {#each filteredFleetCells as cell (cell.name)}
+                  <tr
+                    tabindex="0"
+                    onclick={() => (selectedCellName = cell.name)}
+                    onkeydown={(e) => {
+                      if ((e.target as HTMLElement)?.closest('a')) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        selectedCellName = cell.name;
+                      }
+                    }}
+                    class="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-zinc-800/50"
+                  >
+                    <td class="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold">
+                      <span class="inline-flex items-center gap-2">
+                        <span class="h-2 w-2 rounded-full {cell.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
+                        {cell.name}
+                      </span>
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3 font-mono text-xs">
+                      <span class="chip chip-neutral">{cell.driver}</span>
+                      {#if cell.overlayNetwork && cell.overlayNetwork !== cell.driver}
+                        <span class="ml-1.5 text-slate-500 dark:text-zinc-400">{cell.overlayNetwork}</span>
+                      {/if}
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500 dark:text-zinc-400">
+                      {cell.role || 'dialer'}
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums">
+                      {cell.routesActive}/{cell.routesTotal}
+                      {#if cell.unreachableRoutes > 0}
+                        <span class="chip chip-red ml-1">{cell.unreachableRoutes} down</span>
+                      {/if}
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums">{cell.peers}</td>
+                    <td class="whitespace-nowrap px-4 py-3 text-right">
+                      {#if cell.uiUrl}
+                        <a
+                          href={cell.uiUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onclick={(e) => e.stopPropagation()}
+                          class="btn btn-secondary h-7 px-2.5 text-[11px]"
+                        >
+                          Open ↗
+                        </a>
+                      {:else}
+                        <span class="text-xs text-slate-400 dark:text-zinc-500">—</span>
+                      {/if}
+                    </td>
+                  </tr>
+                {:else}
+                  <tr>
+                    <td colspan="6" class="px-4 py-8 text-center text-xs text-slate-500 dark:text-zinc-400">
+                      {(fleet?.cells.length ?? 0) === 0 ? 'No cells discovered yet.' : 'No matching cells.'}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      {/if}
+    {:else}
     <!-- Cell status strip -->
     <section
       aria-label="Cell status"
@@ -627,8 +836,14 @@
         </div>
       </section>
     {/if}
+    {/if}
   </main>
 </div>
+
+<FleetCellDrawer
+  cell={selectedCell}
+  onclose={() => (selectedCellName = null)}
+/>
 
 <RouteDrawer
   route={selectedRoute}

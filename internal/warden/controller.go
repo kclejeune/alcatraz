@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
+	"sort"
+	"strconv"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -18,6 +21,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/fleet"
 )
 
 const fieldManager = "alcatraz-warden"
@@ -148,6 +152,120 @@ func (c *Controller) reconcileAll(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Snapshot implements fleet.Source by listing watched Kubernetes Cell resources and summarizing
+// their spec and status into a read-only Fleet Snapshot.
+func (c *Controller) Snapshot(ctx context.Context) (fleet.Snapshot, error) {
+	targets := c.namespaces
+	if len(targets) == 0 {
+		targets = []string{metav1.NamespaceAll}
+	}
+	now := time.Now().UTC()
+	var summaries []fleet.CellSummary
+	for _, ns := range targets {
+		list, err := c.client.Resource(cellGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return fleet.Snapshot{}, fmt.Errorf("list cells in %q: %w", ns, err)
+		}
+		for i := range list.Items {
+			u := &list.Items[i]
+			raw, err := json.Marshal(u.Object)
+			if err != nil {
+				continue
+			}
+			var cellObj v1alpha1.Cell
+			if err := json.Unmarshal(raw, &cellObj); err != nil {
+				continue
+			}
+			ready := isCellReady(u)
+			uiURL := ""
+			if ann := u.GetAnnotations(); ann != nil {
+				uiURL = ann["alcatraz.kclj.io/ui-url"]
+			}
+			cidrSet := make(map[string]struct{})
+			if cellObj.Spec.Sources != nil {
+				for _, cidr := range cellObj.Spec.Sources.CIDRs {
+					cidrSet[cidr] = struct{}{}
+				}
+			}
+			routes := make([]fleet.RouteBrief, 0, len(cellObj.Spec.Routes))
+			activeCount := 0
+			for _, rt := range cellObj.Spec.Routes {
+				enabled := rt.IsEnabled()
+				if enabled {
+					activeCount++
+				}
+				eff := rt.EffectiveSources(cellObj.Spec.Sources)
+				var hasCrowdSec bool
+				if eff != nil {
+					for _, cidr := range eff.CIDRs {
+						cidrSet[cidr] = struct{}{}
+					}
+					hasCrowdSec = eff.CrowdSec != nil && eff.CrowdSec.Enabled
+				}
+				routes = append(routes, fleet.RouteBrief{
+					Name:     rt.Name,
+					Protocol: string(rt.Listen.Protocol),
+					Port:     rt.Listen.Port,
+					Upstream: net.JoinHostPort(rt.Upstream.Host, strconv.Itoa(rt.Upstream.Port)),
+					Enabled:  enabled,
+					AuthMode: string(rt.Auth.Inbound.Mode),
+					Hosts:    rt.Listen.Hosts,
+					Paths:    rt.Listen.Paths,
+					CrowdSec: hasCrowdSec,
+				})
+			}
+			var cidrs []string
+			for cidr := range cidrSet {
+				cidrs = append(cidrs, cidr)
+			}
+			sort.Strings(cidrs)
+			summaries = append(summaries, fleet.CellSummary{
+				Name:           cellObj.Metadata.Name,
+				Namespace:      u.GetNamespace(),
+				Driver:         cellObj.Spec.Overlay.Driver,
+				Role:           string(cellObj.Spec.EffectiveRole()),
+				OverlayNetwork: cellObj.Spec.Overlay.Driver,
+				UIURL:          uiURL,
+				Up:             ready,
+				RoutesTotal:    len(routes),
+				RoutesActive:   activeCount,
+				SourceCIDRs:    cidrs,
+				Routes:         routes,
+				LastChecked:    now,
+			})
+		}
+	}
+	sort.Slice(summaries, func(i, j int) bool {
+		if summaries[i].Namespace != summaries[j].Namespace {
+			return summaries[i].Namespace < summaries[j].Namespace
+		}
+		return summaries[i].Name < summaries[j].Name
+	})
+	return fleet.Snapshot{
+		Mode:        "fleet",
+		Cells:       summaries,
+		Totals:      fleet.ComputeTotals(summaries),
+		GeneratedAt: now,
+	}, nil
+}
+
+func isCellReady(u *unstructured.Unstructured) bool {
+	conds, found, err := unstructured.NestedSlice(u.Object, "status", "conditions")
+	if err != nil || !found {
+		return false
+	}
+	for _, raw := range conds {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if m["type"] == "Ready" && m["status"] == "True" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstructured) error {
