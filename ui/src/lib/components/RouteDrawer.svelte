@@ -9,10 +9,17 @@
     canManageRoutes: boolean;
     onclose: () => void;
     ontoggle: (name: string) => void;
+    onedit: (route: RouteSummary) => void;
     ondelete: (name: string) => void;
   }
 
-  let { route, events, canToggle, canManageRoutes, onclose, ontoggle, ondelete }: Props = $props();
+  let { route, events, canToggle, canManageRoutes, onclose, ontoggle, onedit, ondelete }: Props = $props();
+
+  function formatBytes(n: number): string {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
 
   let routeEvents = $derived.by(() => {
     if (!route) return [];
@@ -101,8 +108,18 @@
               {route.acme ? 'ACME (certmagic)' : route.tls ? `TLS ${route.tlsMinVersion || '1.2'}+` : 'Plain / Passthrough'}
             </div>
           </div>
-          {#if route.rateLimit || route.forwardIdentity}
+          {#if route.rateLimit || route.forwardIdentity || route.crowdsec || route.reachable !== undefined}
             <div class="col-span-2 flex flex-wrap gap-2">
+              {#if route.reachable === true}
+                <span class="chip chip-emerald">Upstream reachable</span>
+              {:else if route.reachable === false}
+                <span class="chip chip-red" title={route.probeError || 'Upstream probe failed'}>
+                  Upstream unreachable
+                </span>
+              {/if}
+              {#if route.crowdsec}
+                <span class="chip chip-sky">CrowdSec LAPI</span>
+              {/if}
               {#if route.rateLimit}
                 <span class="chip chip-amber">Rate limit: {route.rateLimit}</span>
               {/if}
@@ -111,7 +128,61 @@
               {/if}
             </div>
           {/if}
+          {#if route.reachable === false && route.probeError}
+            <div class="col-span-2 rounded-lg border border-red-200 bg-red-50/70 px-3 py-2 font-mono text-[11px] text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300">
+              Probe error: {route.probeError}
+            </div>
+          {/if}
         </div>
+
+        <!-- Live Traffic Counters -->
+        {#if route.stats}
+          <div class="grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-center dark:border-zinc-800 dark:bg-zinc-950/60">
+            <div>
+              <div class="font-mono text-[10px] uppercase text-slate-400 dark:text-zinc-500">Requests</div>
+              <div class="mt-0.5 font-mono text-sm font-semibold">{route.stats.totalConns}</div>
+            </div>
+            <div>
+              <div class="font-mono text-[10px] uppercase text-slate-400 dark:text-zinc-500">In / Out</div>
+              <div class="mt-0.5 font-mono text-xs font-semibold">
+                {formatBytes(route.stats.bytesIn)} / {formatBytes(route.stats.bytesOut)}
+              </div>
+            </div>
+            <div>
+              <div class="font-mono text-[10px] uppercase text-slate-400 dark:text-zinc-500">Errors</div>
+              <div class="mt-0.5 font-mono text-sm font-semibold {route.stats.errors > 0 ? 'text-red-600 dark:text-red-400' : ''}">
+                {route.stats.errors}
+              </div>
+            </div>
+          </div>
+        {/if}
+
+        <!-- TLS Certificate Info -->
+        {#if route.tlsCert}
+          <div class="rounded-xl border border-slate-200 p-3 text-xs dark:border-zinc-800">
+            <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+              TLS Certificate
+            </div>
+            <div class="mt-1.5 space-y-1 font-mono text-[11px]">
+              {#if route.tlsCert.subject}
+                <div><span class="text-slate-400">Subject:</span> {route.tlsCert.subject}</div>
+              {/if}
+              {#if route.tlsCert.issuer}
+                <div><span class="text-slate-400">Issuer:</span> {route.tlsCert.issuer}</div>
+              {/if}
+              <div>
+                <span class="text-slate-400">Expires:</span> {new Date(route.tlsCert.notAfter).toLocaleString()}
+              </div>
+              {#if route.tlsCert.dnsNames && route.tlsCert.dnsNames.length > 0}
+                <div class="flex flex-wrap gap-1 pt-1">
+                  {#each route.tlsCert.dnsNames as san (san)}
+                    <span class="chip chip-neutral text-[10px]">{san}</span>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
 
         <!-- Path Prefixes -->
         {#if route.paths && route.paths.length > 0}
@@ -188,15 +259,26 @@
       </div>
 
       <!-- Footer actions -->
-      {#if route.source === 'ui' && (route.canDelete ?? canManageRoutes)}
-        <div class="border-t border-slate-200 px-5 py-3.5 dark:border-zinc-800">
-          <button
-            type="button"
-            onclick={() => ondelete(route.name)}
-            class="w-full rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/60 dark:text-red-400 dark:hover:bg-red-950"
-          >
-            Delete dynamic route
-          </button>
+      {#if route.source === 'ui' && ((route.canEdit ?? canManageRoutes) || (route.canDelete ?? canManageRoutes))}
+        <div class="flex gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-zinc-800">
+          {#if route.canEdit ?? canManageRoutes}
+            <button
+              type="button"
+              onclick={() => onedit(route)}
+              class="flex-1 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-900 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-950"
+            >
+              Edit route
+            </button>
+          {/if}
+          {#if route.canDelete ?? canManageRoutes}
+            <button
+              type="button"
+              onclick={() => ondelete(route.name)}
+              class="flex-1 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/60 dark:text-red-400 dark:hover:bg-red-950"
+            >
+              Delete route
+            </button>
+          {/if}
         </div>
       {/if}
     </aside>

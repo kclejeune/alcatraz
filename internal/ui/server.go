@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/kclejeune/alcatraz/internal/audit"
 	"github.com/kclejeune/alcatraz/internal/auth"
 	"github.com/kclejeune/alcatraz/internal/driver"
+	"github.com/kclejeune/alcatraz/internal/metrics"
 	"github.com/kclejeune/alcatraz/internal/proxy"
 	"github.com/kclejeune/alcatraz/internal/secrets"
 	"github.com/kclejeune/alcatraz/internal/source"
@@ -58,6 +60,8 @@ type Server struct {
 	acl          *ACLEvaluator
 	onReload     func() error
 	probeStatus  func(routeName string) (reachable bool, ok bool, errMsg string)
+	routeStats   func(routeName string) (metrics.RouteStats, bool)
+	certInfo     func(routeName string) *tlsutil.CertInfo
 	certReloader *tlsutil.CertReloader
 	logger       *slog.Logger
 }
@@ -68,6 +72,20 @@ func (s *Server) SetProbeStatus(
 ) {
 	s.cfgMu.Lock()
 	s.probeStatus = fn
+	s.cfgMu.Unlock()
+}
+
+// SetRouteStats registers an optional callback returning live per-route traffic counters.
+func (s *Server) SetRouteStats(fn func(routeName string) (metrics.RouteStats, bool)) {
+	s.cfgMu.Lock()
+	s.routeStats = fn
+	s.cfgMu.Unlock()
+}
+
+// SetCertInfo registers an optional callback returning leaf TLS certificate metadata for a route.
+func (s *Server) SetCertInfo(fn func(routeName string) *tlsutil.CertInfo) {
+	s.cfgMu.Lock()
+	s.certInfo = fn
 	s.cfgMu.Unlock()
 }
 
@@ -133,12 +151,17 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /", s.spaHandler())
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/routes", s.handleListRoutes)
+	mux.HandleFunc("GET /api/peers", s.handleListPeers)
 	mux.HandleFunc("GET /api/audit", s.handleAudit)
 	mux.HandleFunc(
 		"POST /api/routes/{name}/toggle",
 		s.requireCeiling(v1alpha1.UIModeToggle, s.handleToggleRoute),
 	)
 	mux.HandleFunc("POST /api/routes", s.requireCeiling(v1alpha1.UIModeRoutes, s.handleAddRoute))
+	mux.HandleFunc(
+		"PUT /api/routes/{name}",
+		s.requireCeiling(v1alpha1.UIModeRoutes, s.handleUpdateRoute),
+	)
 	mux.HandleFunc(
 		"DELETE /api/routes/{name}",
 		s.requireCeiling(v1alpha1.UIModeRoutes, s.handleDeleteRoute),
@@ -371,27 +394,31 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 type routeSummary struct {
-	Name            string   `json:"name"`
-	Protocol        string   `json:"protocol"`
-	Port            int      `json:"port"`
-	Upstream        string   `json:"upstream"`
-	Enabled         bool     `json:"enabled"`
-	Source          string   `json:"source"` // "declarative" | "ui"
-	AuthMode        string   `json:"authMode,omitempty"`
-	SourceCIDRs     []string `json:"sourceCidrs,omitempty"`
-	Hosts           []string `json:"hosts,omitempty"`
-	Paths           []string `json:"paths,omitempty"`
-	StripPathPrefix bool     `json:"stripPathPrefix,omitempty"`
-	SNI             []string `json:"sni,omitempty"`
-	TLS             bool     `json:"tls,omitempty"`
-	TLSMinVersion   string   `json:"tlsMinVersion,omitempty"`
-	ACME            bool     `json:"acme,omitempty"`
-	ForwardIdentity bool     `json:"forwardIdentity,omitempty"`
-	RateLimit       string   `json:"rateLimit,omitempty"`
-	Reachable       *bool    `json:"reachable,omitempty"`
-	ProbeError      string   `json:"probeError,omitempty"`
-	CanToggle       bool     `json:"canToggle"`
-	CanDelete       bool     `json:"canDelete"`
+	Name            string              `json:"name"`
+	Protocol        string              `json:"protocol"`
+	Port            int                 `json:"port"`
+	Upstream        string              `json:"upstream"`
+	Enabled         bool                `json:"enabled"`
+	Source          string              `json:"source"` // "declarative" | "ui"
+	AuthMode        string              `json:"authMode,omitempty"`
+	SourceCIDRs     []string            `json:"sourceCidrs,omitempty"`
+	Hosts           []string            `json:"hosts,omitempty"`
+	Paths           []string            `json:"paths,omitempty"`
+	StripPathPrefix bool                `json:"stripPathPrefix,omitempty"`
+	SNI             []string            `json:"sni,omitempty"`
+	TLS             bool                `json:"tls,omitempty"`
+	TLSMinVersion   string              `json:"tlsMinVersion,omitempty"`
+	ACME            bool                `json:"acme,omitempty"`
+	ForwardIdentity bool                `json:"forwardIdentity,omitempty"`
+	RateLimit       string              `json:"rateLimit,omitempty"`
+	CrowdSec        bool                `json:"crowdsec,omitempty"`
+	Reachable       *bool               `json:"reachable,omitempty"`
+	ProbeError      string              `json:"probeError,omitempty"`
+	Stats           *metrics.RouteStats `json:"stats,omitempty"`
+	TLSCert         *tlsutil.CertInfo   `json:"tlsCert,omitempty"`
+	CanToggle       bool                `json:"canToggle"`
+	CanEdit         bool                `json:"canEdit"`
+	CanDelete       bool                `json:"canDelete"`
 }
 
 func summarizeRoute(
@@ -400,6 +427,7 @@ func summarizeRoute(
 	enabled bool,
 	origin string,
 	canToggle bool,
+	canEdit bool,
 	canDelete bool,
 ) routeSummary {
 	authMode := string(r.Auth.Inbound.Mode)
@@ -422,8 +450,10 @@ func summarizeRoute(
 		)
 	}
 	var cidrs []string
+	var hasCrowdSec bool
 	if eff := r.EffectiveSources(cellSources); eff != nil {
 		cidrs = eff.CIDRs
+		hasCrowdSec = eff.CrowdSec != nil && eff.CrowdSec.Enabled
 	}
 	return routeSummary{
 		Name:            r.Name,
@@ -443,7 +473,9 @@ func summarizeRoute(
 		ACME:            hasACME,
 		ForwardIdentity: fwdIdent,
 		RateLimit:       rateStr,
+		CrowdSec:        hasCrowdSec,
 		CanToggle:       canToggle,
+		CanEdit:         canEdit,
 		CanDelete:       canDelete,
 	}
 }
@@ -454,6 +486,8 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg
 	acl := s.acl
 	probeFn := s.probeStatus
+	statsFn := s.routeStats
+	certFn := s.certInfo
 	s.cfgMu.RUnlock()
 
 	provider := cfg.Spec.Overlay.Driver
@@ -462,12 +496,20 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := s.store.Snapshot()
-	attachProbe := func(sum *routeSummary) {
+	attachLive := func(sum *routeSummary) {
 		if probeFn != nil {
 			if okUp, hasProbe, errMsg := probeFn(sum.Name); hasProbe {
 				sum.Reachable = &okUp
 				sum.ProbeError = errMsg
 			}
+		}
+		if statsFn != nil {
+			if st, ok := statsFn(sum.Name); ok {
+				sum.Stats = &st
+			}
+		}
+		if certFn != nil {
+			sum.TLSCert = certFn(sum.Name)
 		}
 	}
 	out := make([]routeSummary, 0, len(cfg.Spec.Routes)+len(snap.DynamicRoutes))
@@ -480,8 +522,8 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 			enabled = v
 		}
 		canToggle := acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionToggle)
-		sum := summarizeRoute(rt, cfg.Spec.Sources, enabled, "declarative", canToggle, false)
-		attachProbe(&sum)
+		sum := summarizeRoute(rt, cfg.Spec.Sources, enabled, "declarative", canToggle, false, false)
+		attachLive(&sum)
 		out = append(out, sum)
 	}
 	for _, rt := range snap.DynamicRoutes {
@@ -493,12 +535,61 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 			enabled = v
 		}
 		canToggle := acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionToggle)
+		canEdit := acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionEdit)
 		canDelete := acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionDelete)
-		sum := summarizeRoute(rt, cfg.Spec.Sources, enabled, "ui", canToggle, canDelete)
-		attachProbe(&sum)
+		sum := summarizeRoute(rt, cfg.Spec.Sources, enabled, "ui", canToggle, canEdit, canDelete)
+		attachLive(&sum)
 		out = append(out, sum)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"routes": out})
+}
+
+func (s *Server) handleListPeers(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	cfg, uiCfg, acl := s.configSnapshot()
+	provider := cfg.Spec.Overlay.Driver
+	if !acl.CanViewProvider(p, provider) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var allowed []string
+	if uiCfg != nil {
+		allowed = uiCfg.AllowedUpstreams
+	}
+	lister, ok := s.drv.(driver.PeerLister)
+	if !ok || s.drv == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"peers": []driver.PeerInfo{}})
+		return
+	}
+	rawPeers, err := lister.Peers(r.Context())
+	if err != nil {
+		s.logger.Warn("list overlay peers failed", "error", err)
+		writeJSON(w, http.StatusOK, map[string]any{"peers": []driver.PeerInfo{}})
+		return
+	}
+	out := make([]driver.PeerInfo, 0, len(rawPeers))
+	for _, peer := range rawPeers {
+		if len(allowed) > 0 {
+			nameOK := ValidateAllowedUpstream(peer.Name, allowed) == nil
+			var allowedIPs []string
+			for _, ip := range peer.IPs {
+				if ValidateAllowedUpstream(ip, allowed) == nil {
+					allowedIPs = append(allowedIPs, ip)
+				}
+			}
+			if !nameOK && len(allowedIPs) == 0 {
+				continue
+			}
+			if !nameOK {
+				peer.IPs = allowedIPs
+			}
+		}
+		out = append(out, peer)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Name < out[j].Name
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"peers": out})
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
@@ -509,13 +600,43 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	q := r.URL.Query()
+	filterRoute := strings.TrimSpace(q.Get("route"))
+	filterSource := strings.ToLower(strings.TrimSpace(q.Get("source")))
+	filterIdentity := strings.ToLower(strings.TrimSpace(q.Get("identity")))
+	filterStatus := strings.TrimSpace(q.Get("status"))
+	filterQuery := strings.ToLower(strings.TrimSpace(q.Get("q")))
+
 	var events []audit.Event
 	if s.auditor != nil {
 		for _, ev := range s.auditor.Recent() {
-			if acl.CanAction(p, provider, ev.Route, v1alpha1.UIActionView) {
-				ev.Path = ""
-				events = append(events, ev)
+			if !acl.CanAction(p, provider, ev.Route, v1alpha1.UIActionView) {
+				continue
 			}
+			if filterRoute != "" && ev.Route != filterRoute {
+				continue
+			}
+			if filterSource != "" && !strings.Contains(strings.ToLower(ev.Source), filterSource) {
+				continue
+			}
+			if filterIdentity != "" &&
+				!strings.Contains(strings.ToLower(ev.Identity), filterIdentity) {
+				continue
+			}
+			if filterStatus != "" && strconv.Itoa(ev.Status) != filterStatus {
+				continue
+			}
+			if filterQuery != "" {
+				haystack := strings.ToLower(
+					ev.Route + " " + ev.Source + " " + ev.Identity + " " + ev.CloseReason + " " +
+						strconv.Itoa(ev.Status),
+				)
+				if !strings.Contains(haystack, filterQuery) {
+					continue
+				}
+			}
+			ev.Path = ""
+			events = append(events, ev)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": events})
@@ -669,6 +790,124 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"route": route.Name})
+}
+
+func (s *Server) handleUpdateRoute(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if strings.TrimSpace(name) == "" {
+		http.Error(w, "route name is required", http.StatusBadRequest)
+		return
+	}
+	var route v1alpha1.RouteSpec
+	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&route); err != nil {
+		http.Error(w, "invalid route payload: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		http.Error(w, "invalid route payload: trailing data", http.StatusBadRequest)
+		return
+	}
+	if route.Name == "" {
+		route.Name = name
+	}
+	if route.Name != name {
+		http.Error(w, "route name in payload must match URL path", http.StatusBadRequest)
+		return
+	}
+	if err := ValidateDynamicRoutePolicy(route); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+
+	var forbiddenErr error
+	var conflictErr error
+	var validationErr error
+	var aclEnabled bool
+	err := s.store.ReplaceDynamicRouteValidated(
+		name,
+		route,
+		func(others []v1alpha1.RouteSpec) error {
+			cfg, uiCfg, acl := s.configSnapshot()
+			aclEnabled = acl.Enabled()
+			provider := cfg.Spec.Overlay.Driver
+			if !acl.CanAction(p, provider, name, v1alpha1.UIActionEdit) {
+				forbiddenErr = errors.New("forbidden by ui acl")
+				return forbiddenErr
+			}
+			if uiCfg != nil && len(uiCfg.AllowedUpstreams) > 0 {
+				if err := ValidateAllowedUpstream(
+					route.Upstream.Host,
+					uiCfg.AllowedUpstreams,
+				); err != nil {
+					forbiddenErr = err
+					return forbiddenErr
+				}
+			}
+			for _, decl := range cfg.Spec.Routes {
+				if decl.Name == name {
+					conflictErr = errors.New("cannot edit declarative route")
+					return conflictErr
+				}
+			}
+
+			allExisting := make([]v1alpha1.RouteSpec, 0, len(cfg.Spec.Routes)+len(others))
+			allExisting = append(allExisting, cfg.Spec.Routes...)
+			allExisting = append(allExisting, others...)
+
+			cellAddr := ""
+			if cfg.Spec.Listen != nil {
+				cellAddr = cfg.Spec.Listen.Address
+			}
+			for _, other := range allExisting {
+				if !acl.CanAction(p, provider, other.Name, v1alpha1.UIActionEdit) &&
+					routesShareListenerAndHost(cellAddr, route, other) {
+					forbiddenErr = errors.New(
+						"cannot share host/port with a route outside your ACL scope",
+					)
+					return forbiddenErr
+				}
+			}
+
+			cand := *cfg
+			cand.Spec.Routes = make([]v1alpha1.RouteSpec, 0, len(allExisting)+1)
+			cand.Spec.Routes = append(cand.Spec.Routes, allExisting...)
+			cand.Spec.Routes = append(cand.Spec.Routes, route)
+			if err := cand.Validate(); err != nil {
+				validationErr = err
+				return err
+			}
+			return nil
+		},
+	)
+	if errors.Is(err, ErrRouteNotFound) {
+		http.Error(w, "dynamic route not found", http.StatusNotFound)
+		return
+	}
+	if conflictErr != nil {
+		http.Error(w, conflictErr.Error(), http.StatusConflict)
+		return
+	}
+	if forbiddenErr != nil {
+		http.Error(w, forbiddenErr.Error(), http.StatusForbidden)
+		return
+	}
+	if validationErr != nil {
+		if aclEnabled {
+			http.Error(w, "invalid or conflicting route configuration", http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "invalid route: "+validationErr.Error(), http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		http.Error(w, "update dynamic route failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"route": route.Name})
 }
 
 func routesShareListenerAndHost(

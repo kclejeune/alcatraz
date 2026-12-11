@@ -729,6 +729,14 @@ func (r *L7Route) ReloadTLS() error {
 	return nil
 }
 
+// CertInfo returns leaf certificate metadata for file-backed TLS listeners.
+func (r *L7Route) CertInfo() *tlsutil.CertInfo {
+	if r.certReloader != nil {
+		return r.certReloader.CertInfo()
+	}
+	return nil
+}
+
 func (r *L7Route) Close() error {
 	r.mu.Lock()
 	srv := r.server

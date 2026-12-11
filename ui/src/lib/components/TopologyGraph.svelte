@@ -240,12 +240,16 @@
               : 'fill-white stroke-slate-200 hover:stroke-sky-500 dark:fill-zinc-900 dark:stroke-zinc-800 dark:hover:stroke-sky-500'} transition-colors"
             stroke-width={isSelected ? 2 : 1.25}
           />
-          <!-- Enabled indicator dot -->
+          <!-- Enabled & reachability indicator dot -->
           <circle
             cx="16"
             cy="20"
             r="4.5"
-            class={route.enabled ? 'fill-emerald-500' : 'fill-slate-300 dark:fill-zinc-600'}
+            class={!route.enabled
+              ? 'fill-slate-300 dark:fill-zinc-600'
+              : route.reachable === false
+                ? 'fill-red-500'
+                : 'fill-emerald-500'}
           />
           <!-- Route name -->
           <text x="28" y="24" class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100">

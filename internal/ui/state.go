@@ -23,6 +23,9 @@ type State struct {
 // ErrRouteExists is returned when attempting to create a dynamic route that already exists.
 var ErrRouteExists = errors.New("dynamic route already exists")
 
+// ErrRouteNotFound is returned when attempting to update a dynamic route that does not exist.
+var ErrRouteNotFound = errors.New("dynamic route not found")
+
 // ValidateDynamicRoutePolicy ensures UI-created or persisted dynamic routes cannot reference
 // cell-mounted secrets or assert forwarded identities (preventing delegated route editors from
 // exfiltrating cell credentials or forging upstream identities).
@@ -264,6 +267,55 @@ func (s *Store) UpsertDynamicRouteValidated(
 		}
 	}
 	cand.DynamicRoutes = append(cand.DynamicRoutes, r)
+	if err := s.applyCandidate(cand); err != nil {
+		return err
+	}
+	if err := s.saveCandidateLocked(cand); err != nil {
+		_ = s.applyCandidate(prev)
+		return err
+	}
+	s.mu.Lock()
+	s.state = cand
+	s.mu.Unlock()
+	return nil
+}
+
+// ReplaceDynamicRouteValidated validates, reconciles, and persists an in-place update to an
+// existing UI-managed route atomically under the store mutation lock.
+func (s *Store) ReplaceDynamicRouteValidated(
+	name string,
+	r v1alpha1.RouteSpec,
+	validate func(otherExisting []v1alpha1.RouteSpec) error,
+) error {
+	if err := ValidateDynamicRoutePolicy(r); err != nil {
+		return err
+	}
+	s.mutateMu.Lock()
+	defer s.mutateMu.Unlock()
+
+	s.mu.RLock()
+	prev := s.cloneLocked()
+	s.mu.RUnlock()
+
+	cand := cloneState(prev)
+	idx := -1
+	others := make([]v1alpha1.RouteSpec, 0, len(cand.DynamicRoutes))
+	for i := range cand.DynamicRoutes {
+		if cand.DynamicRoutes[i].Name == name {
+			idx = i
+			continue
+		}
+		others = append(others, cand.DynamicRoutes[i])
+	}
+	if idx < 0 {
+		return ErrRouteNotFound
+	}
+	if validate != nil {
+		if err := validate(others); err != nil {
+			return err
+		}
+	}
+	cand.DynamicRoutes[idx] = r
 	if err := s.applyCandidate(cand); err != nil {
 		return err
 	}

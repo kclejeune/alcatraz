@@ -25,6 +25,7 @@ import (
 	"github.com/kclejeune/alcatraz/internal/secrets"
 	"github.com/kclejeune/alcatraz/internal/source"
 	"github.com/kclejeune/alcatraz/internal/telemetry"
+	"github.com/kclejeune/alcatraz/internal/tlsutil"
 	"github.com/kclejeune/alcatraz/internal/ui"
 )
 
@@ -45,6 +46,7 @@ type activeGroup struct {
 	cancel      context.CancelFunc
 	stops       []func()
 	reloads     []func() error
+	certInfo    map[string]func() *tlsutil.CertInfo
 	wg          sync.WaitGroup
 }
 
@@ -411,6 +413,18 @@ func (rm *routeManager) ReloadTLS() error {
 	return errors.Join(errs...)
 }
 
+// CertInfo returns leaf TLS certificate metadata for an active file-backed L7 route, if any.
+func (rm *routeManager) CertInfo(routeName string) *tlsutil.CertInfo {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	for _, ag := range rm.groups {
+		if fn, ok := ag.certInfo[routeName]; ok && fn != nil {
+			return fn()
+		}
+	}
+	return nil
+}
+
 // StopAll tears down all active route listeners and waits for their goroutines to exit.
 func (rm *routeManager) StopAll() {
 	rm.mu.Lock()
@@ -593,6 +607,10 @@ func (rm *routeManager) startSingleLocked(
 		}
 		ag.stops = append(ag.stops, func() { _ = l7Route.Close() })
 		routeName := r.Name
+		if ag.certInfo == nil {
+			ag.certInfo = make(map[string]func() *tlsutil.CertInfo)
+		}
+		ag.certInfo[routeName] = l7Route.CertInfo
 		ag.reloads = append(ag.reloads, func() error {
 			if err := l7Route.ReloadTLS(); err != nil {
 				rm.logger.Warn("tls reload failed", "route", routeName, "error", err)
@@ -841,6 +859,10 @@ func (rm *routeManager) startSharedL7Locked(
 			l7.SetCrowdSecBouncer(b, effSources.CrowdSec.FailClosed)
 		}
 		built = append(built, l7)
+		if ag.certInfo == nil {
+			ag.certInfo = make(map[string]func() *tlsutil.CertInfo)
+		}
+		ag.certInfo[r.Name] = l7.CertInfo
 		h, closeIdle := l7.BuildHandler(runCtx, 0)
 		cleanups = append(cleanups, closeIdle)
 

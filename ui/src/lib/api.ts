@@ -15,6 +15,27 @@ export interface CellStatusResponse {
   canReload?: boolean;
 }
 
+export interface RouteStats {
+  totalConns: number;
+  bytesIn: number;
+  bytesOut: number;
+  errors: number;
+}
+
+export interface TLSCertInfo {
+  subject?: string;
+  issuer?: string;
+  notAfter: string;
+  dnsNames?: string[];
+}
+
+export interface PeerInfo {
+  name: string;
+  ips: string[];
+  tags?: string[];
+  online: boolean;
+}
+
 export interface RouteSummary {
   name: string;
   protocol: string;
@@ -33,7 +54,13 @@ export interface RouteSummary {
   acme?: boolean;
   forwardIdentity?: boolean;
   rateLimit?: string;
+  crowdsec?: boolean;
+  reachable?: boolean;
+  probeError?: string;
+  stats?: RouteStats;
+  tlsCert?: TLSCertInfo;
   canToggle?: boolean;
+  canEdit?: boolean;
   canDelete?: boolean;
 }
 
@@ -55,12 +82,27 @@ export interface AuditEvent {
   traceId?: string;
 }
 
+export interface AuditFilter {
+  route?: string;
+  source?: string;
+  identity?: string;
+  status?: string;
+  q?: string;
+}
+
 export interface NewRouteInput {
   name: string;
-  listen: { port: number; protocol: string; hosts?: string[]; paths?: string[]; stripPathPrefix?: boolean };
+  listen: {
+    port: number;
+    protocol: string;
+    hosts?: string[];
+    paths?: string[];
+    stripPathPrefix?: boolean;
+    sni?: string[];
+  };
   upstream: { host: string; port: number };
   sources?: { cidrs: string[] };
-  auth: { inbound: { mode: string } };
+  auth: { inbound: { mode: string; allowUnauthenticated?: boolean } };
   limits?: { rateLimit?: { requestsPerSecond: number; burst: number } };
 }
 
@@ -90,7 +132,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   status: () => request<CellStatusResponse>('/api/status'),
   routes: () => request<{ routes: RouteSummary[] }>('/api/routes'),
-  audit: () => request<{ events: AuditEvent[] }>('/api/audit'),
+  peers: () => request<{ peers: PeerInfo[] }>('/api/peers'),
+  audit: (filter?: AuditFilter) => {
+    const params = new URLSearchParams();
+    if (filter?.route) params.set('route', filter.route);
+    if (filter?.source) params.set('source', filter.source);
+    if (filter?.identity) params.set('identity', filter.identity);
+    if (filter?.status) params.set('status', filter.status);
+    if (filter?.q) params.set('q', filter.q);
+    const qs = params.toString();
+    return request<{ events: AuditEvent[] }>(qs ? `/api/audit?${qs}` : '/api/audit');
+  },
   toggleRoute: (name: string) =>
     request<{ route: string; enabled: boolean }>(`/api/routes/${encodeURIComponent(name)}/toggle`, {
       method: 'POST',
@@ -99,6 +151,12 @@ export const api = {
   addRoute: (route: NewRouteInput) =>
     request<{ route: string }>('/api/routes', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Alcatraz-UI': '1' },
+      body: JSON.stringify(route),
+    }),
+  updateRoute: (name: string, route: NewRouteInput) =>
+    request<{ route: string }>(`/api/routes/${encodeURIComponent(name)}`, {
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'X-Alcatraz-UI': '1' },
       body: JSON.stringify(route),
     }),

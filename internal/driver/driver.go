@@ -71,6 +71,20 @@ type OverlayListener interface {
 	WhoIs(ctx context.Context, remoteAddr string) (*PeerIdentity, error)
 }
 
+// PeerInfo describes a peer or static host reachable over the overlay network.
+type PeerInfo struct {
+	Name   string   `json:"name"`
+	IPs    []string `json:"ips"`
+	Tags   []string `json:"tags,omitempty"`
+	Online bool     `json:"online"`
+}
+
+// PeerLister is an optional interface implemented by drivers that can enumerate known overlay
+// peers or static hosts for Admin UI target discovery.
+type PeerLister interface {
+	Peers(ctx context.Context) ([]PeerInfo, error)
+}
+
 // ErrStateNotFound is returned by StateStore.Get when a key does not exist.
 var ErrStateNotFound = errors.New("state key not found")
 

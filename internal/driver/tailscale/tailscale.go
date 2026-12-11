@@ -315,6 +315,47 @@ func (d *Driver) Resolve(ctx context.Context, host string) ([]netip.Addr, error)
 	return nil, fmt.Errorf("host %q not found in tailnet peers", host)
 }
 
+// Peers returns known tailnet peers for Admin UI target discovery.
+func (d *Driver) Peers(ctx context.Context) ([]driver.PeerInfo, error) {
+	d.mu.Lock()
+	lc := d.lc
+	d.mu.Unlock()
+	if lc == nil {
+		return nil, errors.New("tailscale driver is not up")
+	}
+	st, err := lc.Status(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("tailscale status for peers: %w", err)
+	}
+	out := make([]driver.PeerInfo, 0, len(st.Peer))
+	for _, peer := range st.Peer {
+		name := strings.TrimSuffix(strings.TrimSpace(peer.DNSName), ".")
+		if name == "" {
+			name = strings.TrimSpace(peer.HostName)
+		}
+		if name == "" || len(peer.TailscaleIPs) == 0 {
+			continue
+		}
+		ips := make([]string, 0, len(peer.TailscaleIPs))
+		for _, ip := range peer.TailscaleIPs {
+			ips = append(ips, ip.String())
+		}
+		var tags []string
+		if peer.Tags != nil {
+			for i := 0; i < peer.Tags.Len(); i++ {
+				tags = append(tags, peer.Tags.At(i))
+			}
+		}
+		out = append(out, driver.PeerInfo{
+			Name:   name,
+			IPs:    ips,
+			Tags:   tags,
+			Online: peer.Online,
+		})
+	}
+	return out, nil
+}
+
 func (d *Driver) Prefixes() []netip.Prefix {
 	out := make([]netip.Prefix, len(tailscalePrefixes))
 	copy(out, tailscalePrefixes)

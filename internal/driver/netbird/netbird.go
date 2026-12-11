@@ -237,6 +237,21 @@ func (d *Driver) Resolve(_ context.Context, host string) ([]netip.Addr, error) {
 	return []netip.Addr{addr}, nil
 }
 
+// Peers returns configured static NetBird overlay hosts for Admin UI target discovery.
+func (d *Driver) Peers(_ context.Context) ([]driver.PeerInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]driver.PeerInfo, 0, len(d.hosts))
+	for name, addr := range d.hosts {
+		out = append(out, driver.PeerInfo{
+			Name:   name,
+			IPs:    []string{addr.String()},
+			Online: d.client != nil && !d.closed,
+		})
+	}
+	return out, nil
+}
+
 func (d *Driver) Prefixes() []netip.Prefix {
 	out := make([]netip.Prefix, len(netbirdPrefixes))
 	copy(out, netbirdPrefixes)
