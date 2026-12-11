@@ -225,10 +225,28 @@
   });
 </script>
 
+{#snippet tabButton(id: Tab, label: string, count?: number)}
+  <button
+    type="button"
+    onclick={() => (activeTab = id)}
+    aria-pressed={activeTab === id}
+    class="inline-flex h-7 items-center gap-1 rounded-md px-3 text-xs font-medium transition-colors {activeTab === id
+      ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+      : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
+  >
+    {label}
+    {#if count !== undefined}
+      <span class="tabular-nums {activeTab === id ? 'text-slate-500 dark:text-zinc-400' : 'text-slate-400 dark:text-zinc-500'}">
+        ({count})
+      </span>
+    {/if}
+  </button>
+{/snippet}
+
 <div class="flex min-h-screen flex-col">
   <!-- Header -->
   <header class="sticky top-0 z-20 border-b border-slate-200 bg-white/85 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/85">
-    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
+    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
       <div class="flex min-w-0 items-center gap-2.5">
         <svg viewBox="0 0 100 100" class="h-5 w-5 shrink-0 text-sky-700 dark:text-sky-400" aria-hidden="true">
           <path fill="currentColor" d="M20 12H56C62.6 12 68 17.4 68 24V34H58V24C58 22.9 57.1 22 56 22H20C18.9 22 18 22.9 18 24V76C18 77.1 18.9 78 20 78H56C57.1 78 58 77.1 58 76V66H68V76C68 82.6 62.6 88 56 88H20C13.4 88 8 82.6 8 76V24C8 17.4 13.4 12 20 12Z" />
@@ -236,33 +254,35 @@
           <path fill="currentColor" d="M43 20H51V80H43V20Z" />
           <path fill="currentColor" d="M56 45H78L69 36L75 30L95 50L75 70L69 64L78 55H56V45Z" />
         </svg>
-        <span class="font-semibold tracking-tight">Alcatraz</span>
+        <span class="text-[15px] font-semibold tracking-tight">Alcatraz</span>
         {#if status}
-          <span class="chip chip-neutral gap-1.5 rounded-full">
-            <span class="h-1.5 w-1.5 rounded-full {status.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
-            {status.cell}
+          <span class="chip chip-neutral rounded-full px-2" title="Cell">
+            <span class="chip-dot {status.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>{status.cell}
           </span>
         {/if}
       </div>
 
       <div class="flex shrink-0 items-center gap-2 text-xs">
         {#if status?.user}
-          <span class="chip chip-sky hidden sm:inline-flex" title={status.groups?.length ? `Groups: ${status.groups.join(', ')}` : 'Signed-in user'}>
+          <span class="chip chip-sky hidden md:inline-flex" title={status.groups?.length ? `Groups: ${status.groups.join(', ')}` : 'Signed-in user'}>
             {status.user}
           </span>
         {/if}
         {#if status}
-          <span class="hidden text-slate-500 sm:inline dark:text-zinc-400">
-            Ceiling: <code class="font-mono font-medium text-slate-900 dark:text-zinc-100">{status.uiMode}</code>
+          <span class="hidden items-center gap-1.5 text-slate-500 lg:inline-flex dark:text-zinc-400" title="UI permission ceiling">
+            Ceiling
+            <span class="chip chip-neutral">{status.uiMode}</span>
           </span>
         {/if}
+
+        <span class="mx-1 hidden h-5 w-px bg-slate-200 sm:block dark:bg-zinc-800" aria-hidden="true"></span>
 
         <button
           type="button"
           onclick={cycleTheme}
           title="Theme: {themePref} (click to cycle)"
           aria-label="Theme: {themePref}"
-          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+          class="btn btn-secondary px-2.5"
         >
           {#if themePref === 'dark'}
             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -283,102 +303,68 @@
         </button>
 
         {#if canReload}
-          <button
-            type="button"
-            onclick={handleReload}
-            class="hidden rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 sm:inline-flex dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-          >
-            Reload TLS
-          </button>
+          <button type="button" onclick={handleReload} class="btn btn-secondary hidden sm:inline-flex">Reload TLS</button>
         {/if}
 
-        <button
-          type="button"
-          onclick={refresh}
-          class="rounded-lg bg-sky-700 px-3 py-1.5 font-medium text-white hover:bg-sky-800 dark:bg-sky-600 dark:hover:bg-sky-500"
-        >
-          Refresh
-        </button>
+        <button type="button" onclick={refresh} class="btn btn-primary">Refresh</button>
       </div>
     </div>
   </header>
 
-  <main class="mx-auto w-full max-w-6xl flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-6">
+  <main class="mx-auto w-full max-w-6xl flex-1 space-y-4 px-4 py-5 sm:px-6">
     {#if errorMsg}
-      <div class="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
+      <div role="alert" class="rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
         {errorMsg}
       </div>
     {/if}
     {#if noticeMsg}
-      <div class="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
+      <div role="status" class="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
         {noticeMsg}
       </div>
     {/if}
 
-    <!-- KPI Strip -->
-    <section class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <div class="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Driver</div>
-        <div class="mt-1 text-base font-semibold sm:text-lg">{status?.driver ?? (loading ? '...' : '-')}</div>
+    <!-- Cell status strip -->
+    <section
+      aria-label="Cell status"
+      class="grid grid-cols-2 overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-4 dark:border-zinc-800 dark:bg-zinc-900"
+    >
+      <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800 border-r border-b lg:border-b-0">
+        <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Driver</span>
+        <span class="trim-cap font-mono text-[13px] font-semibold whitespace-nowrap">{status?.driver ?? (loading ? '…' : '–')}</span>
       </div>
-      <div class="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Status</div>
-        <div class="mt-1 flex items-center gap-2 text-base font-semibold sm:text-lg {status?.up ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}">
-          <span class="h-2 w-2 rounded-full {status?.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
-          {status ? (status.up ? 'Connected' : 'Down') : '...'}
-        </div>
+      <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800 border-b lg:border-r lg:border-b-0">
+        <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Status</span>
+        <span class="trim-cap text-[13px] font-semibold whitespace-nowrap {status?.up ? 'text-emerald-700 dark:text-emerald-400' : status ? 'text-red-600 dark:text-red-400' : 'text-slate-400'}">
+          <span class="status-dot {status?.up ? 'bg-emerald-500' : status ? 'bg-red-500' : 'bg-slate-300 dark:bg-zinc-600'}"></span>
+          {status ? (status.up ? 'Connected' : 'Down') : '…'}
+        </span>
       </div>
-      <div class="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Peers</div>
-        <div class="mt-1 font-mono text-base font-semibold sm:text-lg">{status?.peers ?? '-'}</div>
+      <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800 border-r">
+        <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Overlay peers</span>
+        <span class="trim-cap font-mono text-[13px] font-semibold whitespace-nowrap tabular-nums">{status?.peers ?? '–'}</span>
       </div>
-      <div class="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Active Routes</div>
-        <div class="mt-1 font-mono text-base font-semibold sm:text-lg">
-          {enabledRoutesCount} <span class="text-xs font-normal text-slate-400">/ {routes.length}</span>
-        </div>
+      <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800">
+        <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Active routes</span>
+        <span class="trim-cap font-mono text-[13px] font-semibold whitespace-nowrap tabular-nums">
+          {enabledRoutesCount}<span class="font-normal text-slate-400 dark:text-zinc-500">&nbsp;/&nbsp;{routes.length}</span>
+        </span>
       </div>
     </section>
 
-    <!-- View Tabs + Primary Action -->
-    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 dark:border-zinc-800">
-      <nav class="flex gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Dashboard views">
-        <button
-          type="button"
-          onclick={() => (activeTab = 'topology')}
-          class="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors {activeTab === 'topology'
-            ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-            : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
-        >
-          Topology
-        </button>
-        <button
-          type="button"
-          onclick={() => (activeTab = 'routes')}
-          class="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors {activeTab === 'routes'
-            ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-            : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
-        >
-          Routes ({routes.length})
-        </button>
-        <button
-          type="button"
-          onclick={() => (activeTab = 'audit')}
-          class="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors {activeTab === 'audit'
-            ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-            : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
-        >
-          Audit ({events.length})
-        </button>
+    <!-- View tabs + primary action -->
+    <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <nav
+        class="inline-flex h-9 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-[3px] dark:border-zinc-800 dark:bg-zinc-900"
+        aria-label="Dashboard views"
+      >
+        {@render tabButton('topology', 'Topology')}
+        {@render tabButton('routes', 'Routes', routes.length)}
+        {@render tabButton('audit', 'Audit', events.length)}
       </nav>
 
       {#if canManageRoutes}
-        <button
-          type="button"
-          onclick={() => (showAddModal = true)}
-          class="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-800 dark:bg-sky-600 dark:hover:bg-sky-500"
-        >
-          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+        <button type="button" onclick={() => (showAddModal = true)} class="btn btn-lg btn-primary">
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
             <path d="M12 5v14M5 12h14" stroke-linecap="round" />
           </svg>
           Add Route
@@ -388,7 +374,7 @@
 
     <!-- TOPOLOGY TAB -->
     {#if activeTab === 'topology'}
-      <section class="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
+      <section class="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
         <TopologyGraph
           {status}
           {routes}
@@ -402,29 +388,29 @@
 
     <!-- ROUTES TAB -->
     {#if activeTab === 'routes'}
-      <section class="rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
-          <h2 class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-            Proxy Routes
-          </h2>
+      <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
+          <h2 class="section-label">Proxy routes</h2>
           <input
             bind:value={routeFilter}
-            placeholder="Filter routes..."
-            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-sky-600 focus:outline-none sm:w-56 dark:border-zinc-700 dark:bg-zinc-950"
+            type="search"
+            aria-label="Filter routes"
+            placeholder="Filter by name, port, upstream…"
+            class="field field-sm w-full font-sans sm:w-64"
           />
         </div>
 
-        <!-- Desktop Table -->
+        <!-- Desktop table -->
         <div class="hidden overflow-x-auto md:block">
-          <table class="w-full text-left text-sm">
-            <thead class="border-b border-slate-200 text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
+          <table class="w-full text-left text-xs">
+            <thead class="border-b border-slate-200 bg-slate-50/70 text-[11px] text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/30 dark:text-zinc-400">
               <tr>
-                <th class="px-4 py-2.5 font-medium">Route</th>
-                <th class="px-4 py-2.5 font-medium">Listen</th>
-                <th class="px-4 py-2.5 font-medium">Upstream</th>
-                <th class="px-4 py-2.5 font-medium">Auth</th>
-                <th class="px-4 py-2.5 font-medium">Origin</th>
-                <th class="px-4 py-2.5 text-right font-medium">Active</th>
+                <th class="h-9 px-4 font-medium">Route</th>
+                <th class="h-9 px-4 font-medium">Listen</th>
+                <th class="h-9 px-4 font-medium">Upstream</th>
+                <th class="h-9 px-4 font-medium">Auth</th>
+                <th class="h-9 px-4 font-medium">Origin</th>
+                <th class="h-9 px-4 text-right font-medium">Active</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
@@ -439,40 +425,51 @@
                       selectedRouteName = route.name;
                     }
                   }}
-                  class="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-zinc-800/50"
+                  class="cursor-pointer align-middle transition-colors outline-none hover:bg-slate-50 focus-visible:bg-sky-50/60 dark:hover:bg-zinc-800/50 dark:focus-visible:bg-sky-950/30"
                 >
-                  <td class="px-4 py-3 font-mono text-xs font-semibold">
-                    <span class="inline-flex items-center gap-1.5">
-                      {#if route.reachable === true}
-                        <span class="h-2 w-2 rounded-full bg-emerald-500" title="Upstream reachable"></span>
-                      {:else if route.reachable === false}
-                        <span class="h-2 w-2 rounded-full bg-red-500" title={route.probeError || 'Upstream unreachable'}></span>
-                      {/if}
+                  <td class="px-4 py-3 font-mono font-semibold whitespace-nowrap">
+                    <span class="inline-flex items-center gap-2">
+                      <span
+                        class="h-2 w-2 shrink-0 rounded-full {!route.enabled
+                          ? 'bg-slate-300 dark:bg-zinc-600'
+                          : route.reachable === false
+                            ? 'bg-red-500'
+                            : route.reachable === true
+                              ? 'bg-emerald-500'
+                              : 'bg-slate-300 dark:bg-zinc-600'}"
+                        title={!route.enabled
+                          ? 'Disabled'
+                          : route.reachable === false
+                            ? route.probeError || 'Upstream unreachable'
+                            : route.reachable === true
+                              ? 'Upstream reachable'
+                              : 'Reachability unknown'}
+                      ></span>
                       {route.name}
                     </span>
                   </td>
-                  <td class="px-4 py-3 font-mono text-xs">{route.protocol}:{route.port}</td>
-                  <td class="px-4 py-3 font-mono text-xs text-slate-600 dark:text-zinc-300">
-                    <div>{route.upstream}</div>
+                  <td class="px-4 py-3 font-mono whitespace-nowrap tabular-nums">{route.protocol}:{route.port}</td>
+                  <td class="px-4 py-3 font-mono text-slate-600 dark:text-zinc-300">
+                    <div class="whitespace-nowrap">{route.upstream}</div>
                     {#if route.stats}
-                      <div class="text-[10px] text-slate-400 dark:text-zinc-500">
-                        {route.stats.totalConns} reqs · {route.stats.errors} err
+                      <div class="mt-0.5 text-[10px] whitespace-nowrap text-slate-400 tabular-nums dark:text-zinc-500">
+                        {route.stats.totalConns.toLocaleString()} reqs, {route.stats.errors.toLocaleString()} errors
                       </div>
                     {/if}
                   </td>
-                  <td class="px-4 py-3 font-mono text-xs text-slate-500 dark:text-zinc-400">
-                    {route.authMode || 'none'}
-                    {#if route.crowdsec}
-                      <span class="chip chip-sky ml-1 text-[10px]">crowdsec</span>
-                    {/if}
-                  </td>
-                  <td class="px-4 py-3 text-xs">
-                    <span class="chip chip-neutral rounded-full text-[10px]">
-                      {route.source}
+                  <td class="px-4 py-3 font-mono text-slate-500 dark:text-zinc-400">
+                    <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+                      {route.authMode || 'none'}
+                      {#if route.crowdsec}
+                        <span class="chip chip-sky">crowdsec</span>
+                      {/if}
                     </span>
                   </td>
+                  <td class="px-4 py-3">
+                    <span class="chip chip-neutral rounded-full">{route.source}</span>
+                  </td>
                   <td class="px-4 py-3 text-right">
-                    <div class="inline-flex items-center justify-end gap-2">
+                    <div class="inline-flex items-center justify-end">
                       <RouteSwitch
                         checked={route.enabled}
                         disabled={!(route.canToggle ?? canToggle) || Boolean(pendingToggles[route.name])}
@@ -484,8 +481,8 @@
                 </tr>
               {:else}
                 <tr>
-                  <td colspan="6" class="px-4 py-8 text-center text-xs text-slate-500 dark:text-zinc-400">
-                    No matching routes.
+                  <td colspan="6" class="px-4 py-10 text-center text-xs text-slate-500 dark:text-zinc-400">
+                    {routes.length === 0 ? 'No routes configured yet.' : 'No routes match this filter.'}
                   </td>
                 </tr>
               {/each}
@@ -493,7 +490,7 @@
           </table>
         </div>
 
-        <!-- Mobile Route Cards -->
+        <!-- Mobile route cards -->
         <div class="divide-y divide-slate-200 md:hidden dark:divide-zinc-800">
           {#each filteredRoutes as route (route.name)}
             <div
@@ -507,14 +504,12 @@
                   selectedRouteName = route.name;
                 }
               }}
-              class="flex items-center justify-between gap-3 p-4"
+              class="flex items-center justify-between gap-3 px-4 py-3.5"
             >
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2">
                   <span class="truncate font-mono text-xs font-semibold">{route.name}</span>
-                  <span class="chip chip-neutral text-[10px] uppercase">
-                    {route.protocol}
-                  </span>
+                  <span class="chip chip-neutral">{route.protocol}</span>
                 </div>
                 <div class="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-zinc-400">
                   :{route.port} → {route.upstream}
@@ -528,7 +523,9 @@
               />
             </div>
           {:else}
-            <div class="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">No matching routes.</div>
+            <div class="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
+              {routes.length === 0 ? 'No routes configured yet.' : 'No routes match this filter.'}
+            </div>
           {/each}
         </div>
       </section>
@@ -536,17 +533,11 @@
 
     <!-- AUDIT LOG TAB -->
     {#if activeTab === 'audit'}
-      <section class="rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
-          <h2 class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-            Audit Log
-          </h2>
-          <div class="flex flex-wrap items-center gap-2">
-            <select
-              bind:value={auditRouteFilter}
-              aria-label="Filter by route"
-              class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
-            >
+      <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
+          <h2 class="section-label">Audit log</h2>
+          <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
+            <select bind:value={auditRouteFilter} aria-label="Filter by route" class="field field-sm field-select sm:w-40">
               <option value="">All routes</option>
               {#each routes as r (r.name)}
                 <option value={r.name}>{r.name}</option>
@@ -554,39 +545,45 @@
             </select>
             <input
               bind:value={auditStatusFilter}
-              placeholder="Status (e.g. 403)"
-              class="w-32 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+              aria-label="Filter by status code"
+              inputmode="numeric"
+              placeholder="Status code"
+              class="field field-sm sm:w-28"
             />
             <input
               bind:value={auditFilter}
-              placeholder="Filter by source, identity..."
-              class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-sky-600 focus:outline-none sm:w-56 dark:border-zinc-700 dark:bg-zinc-950"
+              type="search"
+              aria-label="Search audit events"
+              placeholder="Search source or identity…"
+              class="field field-sm col-span-2 font-sans sm:w-60"
             />
           </div>
         </div>
 
-        <!-- Desktop Audit Table -->
+        <!-- Desktop audit table -->
         <div class="hidden overflow-x-auto md:block">
-          <table class="w-full text-left text-sm">
-            <thead class="border-b border-slate-200 text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
+          <table class="w-full text-left font-mono text-xs">
+            <thead class="border-b border-slate-200 bg-slate-50/70 font-sans text-[11px] text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/30 dark:text-zinc-400">
               <tr>
-                <th class="px-4 py-2.5 font-medium">Timestamp</th>
-                <th class="px-4 py-2.5 font-medium">Route</th>
-                <th class="px-4 py-2.5 font-medium">Source</th>
-                <th class="px-4 py-2.5 font-medium">Identity</th>
-                <th class="px-4 py-2.5 font-medium">Bytes (in/out)</th>
-                <th class="px-4 py-2.5 font-medium">Result</th>
+                <th class="h-9 px-4 font-medium">Timestamp</th>
+                <th class="h-9 px-4 font-medium">Route</th>
+                <th class="h-9 px-4 font-medium">Source</th>
+                <th class="h-9 px-4 font-medium">Identity</th>
+                <th class="h-9 px-4 text-right font-medium">Bytes in / out</th>
+                <th class="h-9 px-4 text-right font-medium">Result</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
               {#each filteredEvents as ev, idx (`${ev.timestamp}-${idx}`)}
-                <tr>
-                  <td class="px-4 py-2.5 font-mono text-xs text-slate-500 dark:text-zinc-400">{ev.timestamp}</td>
-                  <td class="px-4 py-2.5 font-mono text-xs font-medium">{ev.route}</td>
-                  <td class="px-4 py-2.5 font-mono text-xs">{ev.source}</td>
-                  <td class="px-4 py-2.5 text-xs">{ev.identity || '-'}</td>
-                  <td class="px-4 py-2.5 font-mono text-xs">{ev.bytesIn} / {ev.bytesOut}</td>
-                  <td class="px-4 py-2.5 font-mono text-xs">
+                <tr class="align-middle">
+                  <td class="px-4 py-2.5 whitespace-nowrap text-slate-500 tabular-nums dark:text-zinc-400">{ev.timestamp}</td>
+                  <td class="px-4 py-2.5 font-medium whitespace-nowrap">{ev.route}</td>
+                  <td class="px-4 py-2.5 whitespace-nowrap tabular-nums">{ev.source}</td>
+                  <td class="max-w-56 truncate px-4 py-2.5 {ev.identity ? '' : 'text-slate-400 dark:text-zinc-600'}">{ev.identity || '—'}</td>
+                  <td class="px-4 py-2.5 text-right whitespace-nowrap tabular-nums">
+                    {ev.bytesIn.toLocaleString()} <span class="text-slate-400 dark:text-zinc-600">/</span> {ev.bytesOut.toLocaleString()}
+                  </td>
+                  <td class="px-4 py-2.5 text-right">
                     <span class="chip {ev.closeReason === 'ok' || ev.closeReason === 'closed' ? 'chip-emerald' : 'chip-red'}">
                       {ev.status || ev.closeReason || '-'}
                     </span>
@@ -594,8 +591,8 @@
                 </tr>
               {:else}
                 <tr>
-                  <td colspan="6" class="px-4 py-8 text-center text-xs text-slate-500 dark:text-zinc-400">
-                    No audit events recorded yet.
+                  <td colspan="6" class="px-4 py-10 text-center font-sans text-xs text-slate-500 dark:text-zinc-400">
+                    {events.length === 0 ? 'No audit events recorded yet.' : 'No events match these filters.'}
                   </td>
                 </tr>
               {/each}
@@ -603,27 +600,28 @@
           </table>
         </div>
 
-        <!-- Mobile Audit Cards -->
+        <!-- Mobile audit cards -->
         <div class="divide-y divide-slate-200 md:hidden dark:divide-zinc-800">
           {#each filteredEvents as ev, idx (`${ev.timestamp}-${idx}`)}
-            <div class="space-y-1 p-3.5 text-xs">
+            <div class="space-y-1 px-4 py-3 text-xs">
               <div class="flex items-center justify-between gap-2">
                 <span class="font-mono font-semibold">{ev.route}</span>
-                <span class="chip text-[10px] {ev.closeReason === 'ok' || ev.closeReason === 'closed' ? 'chip-emerald' : 'chip-red'}">
+                <span class="chip {ev.closeReason === 'ok' || ev.closeReason === 'closed' ? 'chip-emerald' : 'chip-red'}">
                   {ev.status || ev.closeReason || '-'}
                 </span>
               </div>
-              <div class="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400">
-                <span class="font-mono">{ev.source}</span>
-                <span class="font-mono">{ev.bytesIn}B / {ev.bytesOut}B</span>
+              <div class="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                <span class="truncate">{ev.source}</span>
+                <span class="shrink-0 tabular-nums">{ev.bytesIn}B / {ev.bytesOut}B</span>
               </div>
-              <div class="truncate text-[11px] text-slate-500 dark:text-zinc-400">
-                {ev.identity || 'anonymous'} · {ev.timestamp}
+              <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
+                <span class="truncate">{ev.identity || 'anonymous'}</span>
+                <span class="shrink-0 font-mono tabular-nums">{ev.timestamp}</span>
               </div>
             </div>
           {:else}
             <div class="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
-              No audit events recorded yet.
+              {events.length === 0 ? 'No audit events recorded yet.' : 'No events match these filters.'}
             </div>
           {/each}
         </div>
