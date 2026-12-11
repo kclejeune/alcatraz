@@ -21,6 +21,10 @@
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  function ok(ev: AuditEvent): boolean {
+    return ev.closeReason === 'ok' || ev.closeReason === 'closed';
+  }
+
   let routeEvents = $derived.by(() => {
     if (!route) return [];
     return [...events].reverse().filter((e) => e.route === route.name).slice(0, 8);
@@ -47,37 +51,30 @@
 
     <!-- Slide-over panel -->
     <aside class="relative z-10 flex h-full w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
-      <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-zinc-800">
+      <div class="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-zinc-800">
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <h3 class="truncate font-mono text-base font-semibold">{route.name}</h3>
-            <span class="chip chip-neutral rounded-full text-[10px] uppercase">
-              {route.source}
-            </span>
+            <h3 class="truncate font-mono text-base leading-6 font-semibold">{route.name}</h3>
+            <span class="chip chip-neutral rounded-full">{route.source}</span>
           </div>
-          <p class="mt-0.5 font-mono text-xs text-slate-500 dark:text-zinc-400">
+          <p class="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-zinc-400" title="{route.protocol}:{route.port} → {route.upstream}">
             {route.protocol}:{route.port} → {route.upstream}
           </p>
         </div>
-        <button
-          type="button"
-          onclick={onclose}
-          aria-label="Close"
-          class="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-        >
-          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button type="button" onclick={onclose} aria-label="Close" class="btn-icon -mr-1.5">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </button>
       </div>
 
-      <div class="flex-1 space-y-5 overflow-y-auto p-5">
-        <!-- Proxy Toggle Card -->
-        <div class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+      <div class="flex-1 space-y-6 overflow-y-auto px-5 py-5">
+        <!-- Enable toggle -->
+        <div class="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <div>
-            <div class="text-sm font-medium">Enabled</div>
+            <div class="text-sm font-medium">{route.enabled ? 'Enabled' : 'Disabled'}</div>
             <div class="text-xs text-slate-500 dark:text-zinc-400">
-              {route.enabled ? 'Accepting traffic' : 'Paused'}
+              {route.enabled ? 'Accepting traffic' : 'Paused — new connections are refused'}
             </div>
           </div>
           <RouteSwitch
@@ -88,40 +85,42 @@
           />
         </div>
 
-        <!-- Endpoint & Security Details -->
-        <div class="grid grid-cols-2 gap-3 text-xs">
-          <div class="rounded-lg border border-slate-200 p-3 dark:border-zinc-800">
-            <div class="font-mono text-[10px] uppercase tracking-wider text-slate-400 dark:text-zinc-500">Protocol</div>
-            <div class="mt-1 font-mono font-semibold uppercase">{route.protocol}</div>
-          </div>
-          <div class="rounded-lg border border-slate-200 p-3 dark:border-zinc-800">
-            <div class="font-mono text-[10px] uppercase tracking-wider text-slate-400 dark:text-zinc-500">Inbound Auth</div>
-            <div class="mt-1 font-mono font-semibold">{route.authMode || 'none'}</div>
-          </div>
-          <div class="rounded-lg border border-slate-200 p-3 dark:border-zinc-800">
-            <div class="font-mono text-[10px] uppercase tracking-wider text-slate-400 dark:text-zinc-500">Listen Port</div>
-            <div class="mt-1 font-mono font-semibold">:{route.port}</div>
-          </div>
-          <div class="rounded-lg border border-slate-200 p-3 dark:border-zinc-800">
-            <div class="font-mono text-[10px] uppercase tracking-wider text-slate-400 dark:text-zinc-500">TLS / ACME</div>
-            <div class="mt-1 font-mono font-semibold">
-              {route.acme ? 'ACME (certmagic)' : route.tls ? `TLS ${route.tlsMinVersion || '1.2'}+` : 'Plain / Passthrough'}
+        <!-- Configuration -->
+        <section class="space-y-3">
+          <h4 class="section-label">Configuration</h4>
+          <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 dark:border-zinc-800 dark:bg-zinc-800">
+            <div class="bg-white px-3.5 py-3 dark:bg-zinc-900">
+              <dt class="text-[11px] text-slate-500 dark:text-zinc-400">Protocol</dt>
+              <dd class="mt-1 font-mono text-[13px] font-semibold">{route.protocol}</dd>
             </div>
-          </div>
+            <div class="bg-white px-3.5 py-3 dark:bg-zinc-900">
+              <dt class="text-[11px] text-slate-500 dark:text-zinc-400">Inbound auth</dt>
+              <dd class="mt-1 font-mono text-[13px] font-semibold">{route.authMode || 'none'}</dd>
+            </div>
+            <div class="bg-white px-3.5 py-3 dark:bg-zinc-900">
+              <dt class="text-[11px] text-slate-500 dark:text-zinc-400">Listen port</dt>
+              <dd class="mt-1 font-mono text-[13px] font-semibold tabular-nums">:{route.port}</dd>
+            </div>
+            <div class="bg-white px-3.5 py-3 dark:bg-zinc-900">
+              <dt class="text-[11px] text-slate-500 dark:text-zinc-400">TLS</dt>
+              <dd class="mt-1 truncate font-mono text-[13px] font-semibold">
+                {route.acme ? 'ACME (certmagic)' : route.tls ? `TLS ${route.tlsMinVersion || '1.2'}+` : 'Plain / passthrough'}
+              </dd>
+            </div>
+          </dl>
+
           {#if route.rateLimit || route.forwardIdentity || route.crowdsec || route.reachable !== undefined}
-            <div class="col-span-2 flex flex-wrap gap-2">
+            <div class="flex flex-wrap gap-1.5">
               {#if route.reachable === true}
                 <span class="chip chip-emerald">Upstream reachable</span>
               {:else if route.reachable === false}
-                <span class="chip chip-red" title={route.probeError || 'Upstream probe failed'}>
-                  Upstream unreachable
-                </span>
+                <span class="chip chip-red" title={route.probeError || 'Upstream probe failed'}>Upstream unreachable</span>
               {/if}
               {#if route.crowdsec}
                 <span class="chip chip-sky">CrowdSec LAPI</span>
               {/if}
               {#if route.rateLimit}
-                <span class="chip chip-amber">Rate limit: {route.rateLimit}</span>
+                <span class="chip chip-amber">Rate limit {route.rateLimit}</span>
               {/if}
               {#if route.forwardIdentity}
                 <span class="chip chip-indigo">Forwards X-Alcatraz-User</span>
@@ -129,152 +128,152 @@
             </div>
           {/if}
           {#if route.reachable === false && route.probeError}
-            <div class="col-span-2 rounded-lg border border-red-200 bg-red-50/70 px-3 py-2 font-mono text-[11px] text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300">
+            <div class="rounded-lg border border-red-200 bg-red-50/70 px-3 py-2 font-mono text-[11px] break-all text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300">
               Probe error: {route.probeError}
             </div>
           {/if}
-        </div>
+        </section>
 
-        <!-- Live Traffic Counters -->
+        <!-- Live traffic counters -->
         {#if route.stats}
-          <div class="grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-center dark:border-zinc-800 dark:bg-zinc-950/60">
-            <div>
-              <div class="font-mono text-[10px] uppercase text-slate-400 dark:text-zinc-500">Requests</div>
-              <div class="mt-0.5 font-mono text-sm font-semibold">{route.stats.totalConns}</div>
-            </div>
-            <div>
-              <div class="font-mono text-[10px] uppercase text-slate-400 dark:text-zinc-500">In / Out</div>
-              <div class="mt-0.5 font-mono text-xs font-semibold">
-                {formatBytes(route.stats.bytesIn)} / {formatBytes(route.stats.bytesOut)}
+          <section class="space-y-3">
+            <h4 class="section-label">Traffic</h4>
+            <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 dark:border-zinc-800 dark:bg-zinc-800">
+              <div class="bg-white px-3.5 py-3 dark:bg-zinc-900">
+                <dt class="text-[11px] text-slate-500 dark:text-zinc-400">Requests</dt>
+                <dd class="mt-1 font-mono text-lg leading-6 font-semibold whitespace-nowrap tabular-nums">
+                  {route.stats.totalConns.toLocaleString()}
+                </dd>
               </div>
-            </div>
-            <div>
-              <div class="font-mono text-[10px] uppercase text-slate-400 dark:text-zinc-500">Errors</div>
-              <div class="mt-0.5 font-mono text-sm font-semibold {route.stats.errors > 0 ? 'text-red-600 dark:text-red-400' : ''}">
-                {route.stats.errors}
+              <div class="bg-white px-3.5 py-3 dark:bg-zinc-900">
+                <dt class="text-[11px] text-slate-500 dark:text-zinc-400">Errors</dt>
+                <dd class="mt-1 font-mono text-lg leading-6 font-semibold whitespace-nowrap tabular-nums {route.stats.errors > 0 ? 'text-red-600 dark:text-red-400' : ''}">
+                  {route.stats.errors.toLocaleString()}
+                </dd>
               </div>
-            </div>
-          </div>
+              <div class="bg-white px-3.5 py-3 dark:bg-zinc-900">
+                <dt class="text-[11px] text-slate-500 dark:text-zinc-400">Inbound</dt>
+                <dd class="mt-1 font-mono text-lg leading-6 font-semibold whitespace-nowrap tabular-nums">
+                  {formatBytes(route.stats.bytesIn)}
+                </dd>
+              </div>
+              <div class="bg-white px-3.5 py-3 dark:bg-zinc-900">
+                <dt class="text-[11px] text-slate-500 dark:text-zinc-400">Outbound</dt>
+                <dd class="mt-1 font-mono text-lg leading-6 font-semibold whitespace-nowrap tabular-nums">
+                  {formatBytes(route.stats.bytesOut)}
+                </dd>
+              </div>
+            </dl>
+          </section>
         {/if}
 
-        <!-- TLS Certificate Info -->
+        <!-- TLS certificate -->
         {#if route.tlsCert}
-          <div class="rounded-xl border border-slate-200 p-3 text-xs dark:border-zinc-800">
-            <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
-              TLS Certificate
-            </div>
-            <div class="mt-1.5 space-y-1 font-mono text-[11px]">
-              {#if route.tlsCert.subject}
-                <div><span class="text-slate-400">Subject:</span> {route.tlsCert.subject}</div>
-              {/if}
-              {#if route.tlsCert.issuer}
-                <div><span class="text-slate-400">Issuer:</span> {route.tlsCert.issuer}</div>
-              {/if}
-              <div>
-                <span class="text-slate-400">Expires:</span> {new Date(route.tlsCert.notAfter).toLocaleString()}
-              </div>
+          <section class="space-y-3">
+            <h4 class="section-label">TLS certificate</h4>
+            <div class="rounded-xl border border-slate-200 px-3.5 py-3 dark:border-zinc-800">
+              <dl class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5 text-xs">
+                {#if route.tlsCert.subject}
+                  <dt class="text-slate-500 dark:text-zinc-400">Subject</dt>
+                  <dd class="truncate font-mono text-[11px] leading-4">{route.tlsCert.subject}</dd>
+                {/if}
+                {#if route.tlsCert.issuer}
+                  <dt class="text-slate-500 dark:text-zinc-400">Issuer</dt>
+                  <dd class="truncate font-mono text-[11px] leading-4">{route.tlsCert.issuer}</dd>
+                {/if}
+                <dt class="text-slate-500 dark:text-zinc-400">Expires</dt>
+                <dd class="font-mono text-[11px] leading-4 tabular-nums">{new Date(route.tlsCert.notAfter).toLocaleString()}</dd>
+              </dl>
               {#if route.tlsCert.dnsNames && route.tlsCert.dnsNames.length > 0}
-                <div class="flex flex-wrap gap-1 pt-1">
+                <div class="mt-3 flex flex-wrap gap-1.5 border-t border-slate-200 pt-3 dark:border-zinc-800">
                   {#each route.tlsCert.dnsNames as san (san)}
-                    <span class="chip chip-neutral text-[10px]">{san}</span>
+                    <span class="chip chip-neutral">{san}</span>
                   {/each}
                 </div>
               {/if}
             </div>
-          </div>
+          </section>
         {/if}
 
-        <!-- Path Prefixes -->
+        <!-- Matching rules -->
         {#if route.paths && route.paths.length > 0}
-          <div>
-            <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
-              Path Prefixes {route.stripPathPrefix ? '(stripped upstream)' : ''}
-            </div>
-            <div class="mt-2 flex flex-wrap gap-1.5">
+          <section class="space-y-2">
+            <h4 class="section-label">
+              Path prefixes{#if route.stripPathPrefix}<span class="ml-1.5 font-normal tracking-normal normal-case">(stripped upstream)</span>{/if}
+            </h4>
+            <div class="flex flex-wrap gap-1.5">
               {#each route.paths as p (p)}
                 <span class="chip chip-neutral">{p}</span>
               {/each}
             </div>
-          </div>
+          </section>
         {/if}
 
-        <!-- Source CIDRs -->
-        <div>
-          <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
-            Allowed Source CIDRs
-          </div>
-          <div class="mt-2 flex flex-wrap gap-1.5">
+        <section class="space-y-2">
+          <h4 class="section-label">Allowed source CIDRs</h4>
+          <div class="flex flex-wrap gap-1.5">
             {#if route.sourceCidrs && route.sourceCidrs.length > 0}
               {#each route.sourceCidrs as cidr (cidr)}
-                <span class="chip chip-neutral">
-                  {cidr}
-                </span>
+                <span class="chip chip-neutral">{cidr}</span>
               {/each}
             {:else}
               <span class="text-xs text-slate-500 dark:text-zinc-400">Cell default policy</span>
             {/if}
           </div>
-        </div>
+        </section>
 
-        <!-- Virtual Hosts / SNI -->
         {#if (route.hosts && route.hosts.length > 0) || (route.sni && route.sni.length > 0)}
-          <div>
-            <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
-              {route.hosts && route.hosts.length > 0 ? 'Virtual Hosts' : 'Allowed SNI'}
-            </div>
-            <div class="mt-2 flex flex-wrap gap-1.5">
-              {#each (route.hosts && route.hosts.length > 0 ? route.hosts : route.sni ?? []) as h (h)}
-                <span class="chip chip-sky">
-                  {h}
-                </span>
+          <section class="space-y-2">
+            <h4 class="section-label">{route.hosts && route.hosts.length > 0 ? 'Virtual hosts' : 'Allowed SNI'}</h4>
+            <div class="flex flex-wrap gap-1.5">
+              {#each (route.hosts && route.hosts.length > 0 ? route.hosts : (route.sni ?? [])) as h (h)}
+                <span class="chip chip-sky">{h}</span>
               {/each}
             </div>
-          </div>
+          </section>
         {/if}
 
-        <!-- Route-scoped Recent Audit -->
-        <div>
-          <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
-            Recent Traffic ({routeEvents.length})
-          </div>
-          <div class="mt-2 space-y-2">
-            {#each routeEvents as ev, idx (`${ev.timestamp}-${idx}`)}
-              <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950/50">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono font-medium">{ev.source}</span>
-                  <span class="chip text-[10px] {ev.closeReason === 'ok' || ev.closeReason === 'closed' ? 'chip-emerald' : 'chip-red'}">
-                    {ev.status || ev.closeReason || 'ok'}
-                  </span>
-                </div>
-                <div class="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400">
-                  <span class="truncate">{ev.identity || 'anonymous'}</span>
-                  <span class="font-mono">{ev.bytesIn}B / {ev.bytesOut}B</span>
-                </div>
-              </div>
-            {:else}
-              <p class="text-xs text-slate-500 dark:text-zinc-400">No recent audit events for this route.</p>
-            {/each}
-          </div>
-        </div>
+        <!-- Route-scoped recent audit -->
+        <section class="space-y-3">
+          <h4 class="section-label">
+            Recent traffic <span class="ml-1 font-normal text-slate-400 dark:text-zinc-500">{routeEvents.length}</span>
+          </h4>
+          {#if routeEvents.length > 0}
+            <ul class="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 dark:divide-zinc-800 dark:border-zinc-800">
+              {#each routeEvents as ev, idx (`${ev.timestamp}-${idx}`)}
+                <li class="px-3.5 py-2.5">
+                  <div class="flex items-center justify-between gap-3">
+                    <span class="truncate font-mono text-xs font-medium">{ev.source}</span>
+                    <span class="chip {ok(ev) ? 'chip-emerald' : 'chip-red'}">{ev.status || ev.closeReason || 'ok'}</span>
+                  </div>
+                  <div class="mt-1 flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-zinc-400">
+                    <span class="truncate">{ev.identity || 'anonymous'}</span>
+                    <span class="shrink-0 font-mono whitespace-nowrap tabular-nums">
+                      {formatBytes(ev.bytesIn)} in / {formatBytes(ev.bytesOut)} out
+                    </span>
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="rounded-xl border border-dashed border-slate-300 px-3.5 py-4 text-center text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400">
+              No recent audit events for this route.
+            </p>
+          {/if}
+        </section>
       </div>
 
       <!-- Footer actions -->
       {#if route.source === 'ui' && ((route.canEdit ?? canManageRoutes) || (route.canDelete ?? canManageRoutes))}
-        <div class="flex gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-zinc-800">
+        <div class="flex shrink-0 gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3.5 dark:border-zinc-800 dark:bg-zinc-950/40">
           {#if route.canEdit ?? canManageRoutes}
-            <button
-              type="button"
-              onclick={() => onedit(route)}
-              class="flex-1 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-900 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-950"
-            >
-              Edit route
-            </button>
+            <button type="button" onclick={() => onedit(route)} class="btn btn-lg btn-secondary flex-1">Edit route</button>
           {/if}
           {#if route.canDelete ?? canManageRoutes}
             <button
               type="button"
               onclick={() => ondelete(route.name)}
-              class="flex-1 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/60 dark:text-red-400 dark:hover:bg-red-950"
+              class="btn btn-lg flex-1 border border-red-300 bg-white text-red-700 shadow-xs hover:bg-red-50 dark:border-red-900 dark:bg-zinc-900 dark:text-red-400 dark:hover:bg-red-950/60"
             >
               Delete route
             </button>

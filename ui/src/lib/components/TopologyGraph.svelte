@@ -59,31 +59,31 @@
     switch (proto) {
       case 'https':
       case 'http':
-        return 'chip chip-sky text-[10px] font-semibold uppercase';
+        return 'chip chip-sky font-semibold';
       case 'grpc':
-        return 'chip chip-indigo text-[10px] font-semibold uppercase';
+        return 'chip chip-indigo font-semibold';
       case 'udp':
-        return 'chip chip-amber text-[10px] font-semibold uppercase';
+        return 'chip chip-amber font-semibold';
       default:
-        return 'chip chip-neutral text-[10px] font-semibold uppercase';
+        return 'chip chip-neutral font-semibold';
     }
   }
 </script>
 
 <!-- Desktop Interactive Topology Graph -->
 <div class="hidden md:block">
-  <div class="mb-3 flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
+  <div class="mb-3 flex items-center justify-between gap-4 px-1 text-xs text-slate-500 dark:text-zinc-400">
     <div class="flex items-center gap-4">
       <span class="inline-flex items-center gap-1.5">
-        <span class="h-0.5 w-5 rounded bg-sky-600 dark:bg-sky-400"></span>
+        <span class="w-5 border-t-2 border-sky-600 dark:border-sky-400"></span>
         Active route
       </span>
       <span class="inline-flex items-center gap-1.5">
-        <span class="h-0.5 w-5 border-t-2 border-dashed border-slate-400 dark:border-zinc-600"></span>
+        <span class="w-5 border-t-2 border-dashed border-slate-400 dark:border-zinc-600"></span>
         Disabled route
       </span>
     </div>
-    <span>Click any route node to inspect or toggle</span>
+    <span>Select a route to inspect or toggle it</span>
   </div>
 
   <div class="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
@@ -100,7 +100,7 @@
       <text x="430" y="22" text-anchor="middle" class="fill-sky-700 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-sky-400">
         Alcatraz Cell
       </text>
-      <text x="760" y="22" text-anchor="middle" class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500">
+      <text x="755" y="22" text-anchor="middle" class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500">
         Overlay Upstreams
       </text>
 
@@ -146,10 +146,9 @@
           />
           <text
             x="0"
-            y="0"
+            y="3.4"
             text-anchor="middle"
-            dominant-baseline="central"
-            class="fill-slate-600 font-mono text-[9.5px] dark:fill-zinc-300"
+            class="fill-slate-600 font-mono text-[9.5px] tabular-nums dark:fill-zinc-300"
           >
             :{route.port}
           </text>
@@ -188,7 +187,7 @@
         />
         <!-- Status dot -->
         <circle
-          cx="20"
+          cx="21"
           cy="22"
           r="5"
           class={status?.up ? 'fill-emerald-500' : 'fill-red-500'}
@@ -217,7 +216,7 @@
         {@const isSelected = selectedRoute === route.name}
         <g
           transform="translate(610, {ry - 28})"
-          class="cursor-pointer"
+          class="group cursor-pointer outline-none"
           role="button"
           tabindex="0"
           aria-label="Inspect route {route.name}"
@@ -237,7 +236,7 @@
             rx="10"
             class="{isSelected
               ? 'fill-sky-50 stroke-sky-600 dark:fill-sky-950/50 dark:stroke-sky-400'
-              : 'fill-white stroke-slate-200 hover:stroke-sky-500 dark:fill-zinc-900 dark:stroke-zinc-800 dark:hover:stroke-sky-500'} transition-colors"
+              : 'fill-white stroke-slate-200 group-hover:stroke-sky-500 group-focus-visible:stroke-sky-600 dark:fill-zinc-900 dark:stroke-zinc-800 dark:group-hover:stroke-sky-500 dark:group-focus-visible:stroke-sky-400'} transition-colors"
             stroke-width={isSelected ? 2 : 1.25}
           />
           <!-- Enabled & reachability indicator dot -->
@@ -253,35 +252,35 @@
           />
           <!-- Route name -->
           <text x="28" y="24" class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100">
-            {route.name}
+            {route.name.length > 26 ? route.name.slice(0, 25) + '…' : route.name}
           </text>
           <!-- Protocol pill -->
           <rect
             x="222"
-            y="10"
+            y="11"
             width="56"
             height="18"
             rx="5"
-            class="fill-slate-100 dark:fill-zinc-800"
+            class="fill-slate-100 stroke-slate-200 dark:fill-zinc-800 dark:stroke-zinc-700"
+            stroke-width="1"
           />
           <text
             x="250"
-            y="19"
+            y="23.4"
             text-anchor="middle"
-            dominant-baseline="central"
             class="fill-slate-700 font-mono text-[9.5px] font-semibold uppercase dark:fill-zinc-300"
           >
             {route.protocol === 'tls-passthrough' ? 'tls-pt' : route.protocol}
           </text>
           <!-- Upstream target -->
-          <text x="16" y="44" class="fill-slate-500 font-mono text-[10px] dark:fill-zinc-400">
-            {route.upstream.length > 34 ? route.upstream.slice(0, 33) + '…' : route.upstream}
+          <text x="28" y="43" class="fill-slate-500 font-mono text-[10px] dark:fill-zinc-400">
+            {route.upstream.length > 30 ? route.upstream.slice(0, 29) + '…' : route.upstream}
           </text>
           <!-- Auth mode tag -->
           {#if route.authMode && route.authMode !== 'none'}
             <text
               x="278"
-              y="44"
+              y="43"
               text-anchor="end"
               class="fill-sky-700 font-mono text-[9.5px] font-medium dark:fill-sky-400"
             >
@@ -313,7 +312,7 @@
 <div class="space-y-3 md:hidden">
   <!-- Trusted Sources Card -->
   <div class="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
-    <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+    <div class="section-label">
       Trusted Sources
     </div>
     <div class="mt-2 flex flex-wrap gap-1.5">
@@ -339,7 +338,7 @@
         <span class="h-2.5 w-2.5 rounded-full {status?.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
         <span class="font-mono text-sm font-bold">{status?.cell ?? 'cell'}</span>
       </div>
-      <span class="chip chip-sky rounded-full">
+      <span class="chip chip-sky">
         {status?.driver ?? '-'}
       </span>
     </div>
@@ -359,7 +358,7 @@
 
   <!-- Route Upstream Cards -->
   <div class="space-y-2">
-    <div class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+    <div class="section-label">
       Overlay Upstreams
     </div>
     {#each routes as route (route.name)}
@@ -380,7 +379,7 @@
       >
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2">
-            <span class="font-mono text-xs font-semibold truncate">{route.name}</span>
+            <span class="truncate font-mono text-xs font-semibold">{route.name}</span>
             <span class={protoBadgeClass(route.protocol)}>
               {route.protocol}
             </span>
