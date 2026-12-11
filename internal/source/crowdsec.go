@@ -192,10 +192,12 @@ func (b *CrowdSecBouncer) pollOnce(ctx context.Context, startup bool) error {
 
 	resp, err := b.httpCli.Do(req)
 	if err != nil {
+		b.markNeedsResync()
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		b.markNeedsResync()
 		return fmt.Errorf("crowdsec LAPI returned status %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCrowdSecStreamBytes+1))

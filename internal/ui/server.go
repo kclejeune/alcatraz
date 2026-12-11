@@ -523,35 +523,36 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleToggleRoute(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
-	cfg, _, acl := s.configSnapshot()
 	name := r.PathValue("name")
-	if !acl.CanAction(p, cfg.Spec.Overlay.Driver, name, v1alpha1.UIActionToggle) {
-		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
-		return
-	}
-	defaultEnabled := true
-	found := false
-	for _, route := range cfg.Spec.Routes {
-		if route.Name == name {
-			defaultEnabled = route.IsEnabled()
-			found = true
-			break
+	var forbiddenErr error
+	var notFoundErr error
+	next, err := s.store.ToggleRouteValidated(name, func(snap State) (bool, error) {
+		cfg, _, acl := s.configSnapshot()
+		if !acl.CanAction(p, cfg.Spec.Overlay.Driver, name, v1alpha1.UIActionToggle) {
+			forbiddenErr = errors.New("forbidden by ui acl")
+			return false, forbiddenErr
 		}
-	}
-	if !found {
-		for _, route := range s.store.Snapshot().DynamicRoutes {
+		for _, route := range cfg.Spec.Routes {
 			if route.Name == name {
-				defaultEnabled = route.IsEnabled()
-				found = true
-				break
+				return route.IsEnabled(), nil
 			}
 		}
-	}
-	if !found {
-		http.Error(w, "route not found", http.StatusNotFound)
+		for _, route := range snap.DynamicRoutes {
+			if route.Name == name {
+				return route.IsEnabled(), nil
+			}
+		}
+		notFoundErr = errors.New("route not found")
+		return false, notFoundErr
+	})
+	if forbiddenErr != nil {
+		http.Error(w, forbiddenErr.Error(), http.StatusForbidden)
 		return
 	}
-	next, err := s.store.ToggleRoute(name, defaultEnabled)
+	if notFoundErr != nil {
+		http.Error(w, notFoundErr.Error(), http.StatusNotFound)
+		return
+	}
 	if err != nil {
 		http.Error(w, "persist toggle failed", http.StatusInternalServerError)
 		return
@@ -702,19 +703,31 @@ func canonicalHost(h string) string {
 
 func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
-	cfg, _, acl := s.configSnapshot()
 	name := r.PathValue("name")
-	if !acl.CanAction(p, cfg.Spec.Overlay.Driver, name, v1alpha1.UIActionDelete) {
-		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
+	var forbiddenErr error
+	var conflictErr error
+	deleted, err := s.store.DeleteDynamicRouteValidated(name, func() error {
+		cfg, _, acl := s.configSnapshot()
+		if !acl.CanAction(p, cfg.Spec.Overlay.Driver, name, v1alpha1.UIActionDelete) {
+			forbiddenErr = errors.New("forbidden by ui acl")
+			return forbiddenErr
+		}
+		for _, decl := range cfg.Spec.Routes {
+			if decl.Name == name {
+				conflictErr = errors.New("cannot delete declarative route (toggle instead)")
+				return conflictErr
+			}
+		}
+		return nil
+	})
+	if forbiddenErr != nil {
+		http.Error(w, forbiddenErr.Error(), http.StatusForbidden)
 		return
 	}
-	for _, decl := range cfg.Spec.Routes {
-		if decl.Name == name {
-			http.Error(w, "cannot delete declarative route (toggle instead)", http.StatusConflict)
-			return
-		}
+	if conflictErr != nil {
+		http.Error(w, conflictErr.Error(), http.StatusConflict)
+		return
 	}
-	deleted, err := s.store.DeleteDynamicRoute(name)
 	if err != nil {
 		http.Error(w, "delete failed", http.StatusInternalServerError)
 		return

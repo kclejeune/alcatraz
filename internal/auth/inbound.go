@@ -237,7 +237,7 @@ func matchesExactUserOrGroupAllowlist(
 	if len(allowedUsers) == 0 && len(allowedGroups) == 0 {
 		return true
 	}
-	if _, ok := allowedUsers[strings.TrimSpace(user)]; ok {
+	if _, ok := allowedUsers[user]; ok {
 		return true
 	}
 	for _, g := range groups {
