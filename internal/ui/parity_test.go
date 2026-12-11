@@ -63,6 +63,7 @@ func TestUIParity_UpdatePeersAuditAndLiveSummary(t *testing.T) {
 	drv := &stubPeerDriver{
 		peers: []driver.PeerInfo{
 			{Name: "app.allowed.ts.net", IPs: []string{"100.64.0.10"}, Online: true},
+			{Name: "hostonly.allowed.ts.net", IPs: []string{"100.64.8.8"}, Online: true},
 			{Name: "secret.other.ts.net", IPs: []string{"100.64.9.9"}, Online: true},
 		},
 	}
@@ -118,19 +119,25 @@ func TestUIParity_UpdatePeersAuditAndLiveSummary(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &peersResp); err != nil {
 		t.Fatalf("unmarshal peers: %v", err)
 	}
-	if len(peersResp.Peers) != 1 || peersResp.Peers[0].Name != "app.allowed.ts.net" {
-		t.Fatalf("expected only allowed peer, got %+v", peersResp.Peers)
+	if len(peersResp.Peers) != 2 || peersResp.Peers[0].Target != "100.64.0.10" ||
+		peersResp.Peers[1].Target != "hostonly.allowed.ts.net" {
+		t.Fatalf("expected allowed peers with safe targets, got %+v", peersResp.Peers)
 	}
 
-	// 2. POST then PUT /api/routes/dyn updates in place.
+	// 2. POST a disabled dynamic route, then PUT without auth/enabled preserves both.
+	disabled := false
 	dyn := v1alpha1.RouteSpec{
 		Name:     "dyn",
-		Listen:   v1alpha1.RouteListenSpec{Port: 8080, Protocol: v1alpha1.ProtocolTCP},
+		Enabled:  &disabled,
+		Listen:   v1alpha1.RouteListenSpec{Port: 8080, Protocol: v1alpha1.ProtocolHTTP},
 		Upstream: v1alpha1.UpstreamSpec{Host: "100.64.0.10", Port: 80},
 		Auth: v1alpha1.RouteAuthSpec{
 			Inbound: v1alpha1.InboundAuthSpec{
-				Mode:                 v1alpha1.InboundAuthNone,
-				AllowUnauthenticated: true,
+				Mode: v1alpha1.InboundAuthTrustedHeader,
+				TrustedHeader: &v1alpha1.TrustedHeaderAuthConfig{
+					UserHeader: "X-Auth-User",
+					From:       &v1alpha1.TrustedProxySpec{CIDRs: []string{"192.168.10.0/24"}},
+				},
 			},
 		},
 	}
@@ -143,15 +150,28 @@ func TestUIParity_UpdatePeersAuditAndLiveSummary(t *testing.T) {
 		t.Fatalf("POST /api/routes: got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Update upstream port to 8081.
-	dyn.Upstream.Port = 8081
-	raw, _ = json.Marshal(dyn)
+	// Update upstream port to 8081 without sending auth or enabled.
+	patchPayload := map[string]any{
+		"name":     "dyn",
+		"listen":   map[string]any{"port": 8080, "protocol": "http"},
+		"upstream": map[string]any{"host": "100.64.0.10", "port": 8081},
+	}
+	raw, _ = json.Marshal(patchPayload)
 	req = httptest.NewRequest(http.MethodPut, "/api/routes/dyn", bytes.NewReader(raw))
 	req.Header.Set("X-Alcatraz-UI", "1")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT /api/routes/dyn: got %d %s", rec.Code, rec.Body.String())
+	}
+	snap := store.Snapshot()
+	if len(snap.DynamicRoutes) != 1 ||
+		snap.DynamicRoutes[0].Auth.Inbound.Mode != v1alpha1.InboundAuthTrustedHeader ||
+		snap.DynamicRoutes[0].IsEnabled() {
+		t.Fatalf(
+			"expected PUT to preserve trustedHeader auth and disabled state, got %+v",
+			snap.DynamicRoutes,
+		)
 	}
 
 	// Reject PUT violating allowedUpstreams.

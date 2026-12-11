@@ -74,6 +74,7 @@ type OverlayListener interface {
 // PeerInfo describes a peer or static host reachable over the overlay network.
 type PeerInfo struct {
 	Name   string   `json:"name"`
+	Target string   `json:"target,omitempty"`
 	IPs    []string `json:"ips"`
 	Tags   []string `json:"tags,omitempty"`
 	Online bool     `json:"online"`

@@ -31,6 +31,7 @@ export interface TLSCertInfo {
 
 export interface PeerInfo {
   name: string;
+  target?: string;
   ips: string[];
   tags?: string[];
   online: boolean;
@@ -102,7 +103,7 @@ export interface NewRouteInput {
   };
   upstream: { host: string; port: number };
   sources?: { cidrs: string[] };
-  auth: { inbound: { mode: string; allowUnauthenticated?: boolean } };
+  auth?: { inbound: { mode: string; allowUnauthenticated?: boolean } };
   limits?: { rateLimit?: { requestsPerSecond: number; burst: number } };
 }
 

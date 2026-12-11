@@ -154,13 +154,14 @@ func (c *Collector) RouteStats(route string) (RouteStats, bool) {
 
 func isErrorStatus(status string) bool {
 	s := strings.ToLower(strings.TrimSpace(status))
-	if s == "" || s == "ok" || s == "200" {
+	if s == "" || s == "ok" || s == "200" || s == "eof" || s == "closed" ||
+		s == "idle" || s == "shutdown" || s == "canceled" {
 		return false
 	}
 	if code, err := strconv.Atoi(s); err == nil {
 		return code >= 400
 	}
-	return s != "eof" && s != "closed"
+	return true
 }
 
 // Handler returns the HTTP handler serving Prometheus metrics.
