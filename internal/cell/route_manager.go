@@ -29,6 +29,9 @@ import (
 	"github.com/kclejeune/alcatraz/internal/ui"
 )
 
+// sharedSNIMaxConns caps concurrent connections on a shared TLS-passthrough port.
+const sharedSNIMaxConns = 256
+
 type routeGroupKey struct {
 	bindAddr string
 	port     int
@@ -220,13 +223,7 @@ func (rm *routeManager) reconcileStateLocked(
 		if !want || len(entries) <= 1 {
 			continue
 		}
-		var enabledRoutes []v1alpha1.RouteSpec
-		for _, e := range entries {
-			if e.Enabled {
-				enabledRoutes = append(enabledRoutes, e.Route)
-			}
-		}
-		if _, err := unionGroupSources(enabledRoutes, candCfg.Spec.Sources); err != nil {
+		if _, err := unionGroupSources(enabledRoutes(entries), candCfg.Spec.Sources); err != nil {
 			return err
 		}
 	}
@@ -284,11 +281,7 @@ func (rm *routeManager) reconcileStateLocked(
 	if rm.prober != nil {
 		var probeRoutes []v1alpha1.RouteSpec
 		for _, k := range order {
-			for _, e := range desired[k] {
-				if e.Enabled {
-					probeRoutes = append(probeRoutes, e.Route)
-				}
-			}
+			probeRoutes = append(probeRoutes, enabledRoutes(desired[k])...)
 		}
 		rm.prober.Update(parentCtx, probeRoutes)
 	}
@@ -370,9 +363,7 @@ func (rm *routeManager) startGroupLocked(
 		entries:     entries,
 		cancel:      cancel,
 	}
-	if rm.groupBouncer != nil {
-		delete(rm.groupBouncer, key)
-	}
+	delete(rm.groupBouncer, key)
 	var err error
 	if len(entries) == 1 {
 		err = rm.startSingleLocked(groupCtx, cfg, ag, key, entries[0].Route)
@@ -385,6 +376,17 @@ func (rm *routeManager) startGroupLocked(
 		return nil, err
 	}
 	return ag, nil
+}
+
+// enabledRoutes returns the routes of the enabled entries, in order.
+func enabledRoutes(entries []groupEntry) []v1alpha1.RouteSpec {
+	var out []v1alpha1.RouteSpec
+	for _, e := range entries {
+		if e.Enabled {
+			out = append(out, e.Route)
+		}
+	}
+	return out
 }
 
 func groupFingerprint(entries []groupEntry, cellSources *v1alpha1.SourcePolicy) string {
@@ -464,6 +466,93 @@ func (rm *routeManager) bindOverlay(r v1alpha1.RouteSpec) (net.Listener, error) 
 	return rawLn, nil
 }
 
+// routeServer is the serving lifecycle shared by every proxy route type.
+type routeServer interface {
+	Serve(ctx context.Context) error
+	Close() error
+}
+
+// run registers srv's shutdown with the group and serves it in the background until the group
+// stops.
+func (ag *activeGroup) run(
+	ctx context.Context,
+	logger *slog.Logger,
+	r v1alpha1.RouteSpec,
+	srv routeServer,
+) {
+	ag.stops = append(ag.stops, func() { _ = srv.Close() })
+	ag.wg.Add(1)
+	go func() {
+		defer ag.wg.Done()
+		if err := srv.Serve(ctx); err != nil {
+			logger.Warn("route error", "route", r.Name, "protocol", r.Listen.Protocol, "error", err)
+		}
+	}()
+}
+
+// bindRoute binds a single route's TCP listener on the overlay when the cell has an overlay
+// listener, or on bindAddr otherwise.
+func (rm *routeManager) bindRoute(
+	ctx context.Context,
+	bindAddr string,
+	r v1alpha1.RouteSpec,
+) (net.Listener, error) {
+	if rm.overlayLn != nil {
+		return rm.bindOverlay(r)
+	}
+	return proxy.ListenRoute(ctx, bindAddr, r)
+}
+
+// newL7RouteLocked builds an L7 route, attaches the shared CrowdSec bouncer for its effective
+// sources, and registers its cert info and TLS reload with the group.
+func (rm *routeManager) newL7RouteLocked(
+	cfg *v1alpha1.Cell,
+	ag *activeGroup,
+	key routeGroupKey,
+	r v1alpha1.RouteSpec,
+	bindAddr string,
+	effSources *v1alpha1.SourcePolicy,
+) (*proxy.L7Route, error) {
+	l7, err := proxy.NewL7Route(
+		cfg.Metadata.Name,
+		r,
+		bindAddr,
+		rm.stateDir,
+		effSources,
+		rm.dialer,
+		rm.resolver,
+		rm.auditor,
+		rm.collector,
+		rm.tp,
+		rm.logger,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if effSources != nil {
+		b, err := rm.getOrCreateBouncerLocked(key, effSources.CrowdSec)
+		if err != nil {
+			_ = l7.Close()
+			return nil, fmt.Errorf("route %q: %w", r.Name, err)
+		}
+		if b != nil {
+			l7.SetCrowdSecBouncer(b, effSources.CrowdSec.FailClosed)
+		}
+	}
+	if ag.certInfo == nil {
+		ag.certInfo = make(map[string]func() *tlsutil.CertInfo)
+	}
+	ag.certInfo[r.Name] = l7.CertInfo
+	ag.reloads = append(ag.reloads, func() error {
+		if err := l7.ReloadTLS(); err != nil {
+			rm.logger.Warn("tls reload failed", "route", r.Name, "error", err)
+			return err
+		}
+		return nil
+	})
+	return l7, nil
+}
+
 func (rm *routeManager) startSingleLocked(
 	runCtx context.Context,
 	cfg *v1alpha1.Cell,
@@ -473,51 +562,38 @@ func (rm *routeManager) startSingleLocked(
 ) error {
 	effSources := r.EffectiveSources(cfg.Spec.Sources)
 	bindAddr := r.EffectiveAddress(rm.cellBindAddr)
+	cellName := cfg.Metadata.Name
 
 	switch r.Listen.Protocol {
-	case v1alpha1.ProtocolTCP:
-		tcpRoute := proxy.NewTCPRoute(
-			cfg.Metadata.Name,
-			r,
-			bindAddr,
-			effSources,
-			rm.dialer,
-			rm.auditor,
-			rm.collector,
-			rm.tp,
-			rm.logger,
-		)
-		if rm.overlayLn != nil {
-			ovLn, err := rm.bindOverlay(r)
-			if err != nil {
-				return err
-			}
-			if _, err := tcpRoute.ListenWith(ovLn); err != nil {
-				return err
-			}
-		} else if _, err := tcpRoute.Listen(runCtx); err != nil {
+	case v1alpha1.ProtocolTCP, v1alpha1.ProtocolTLSPassthrough:
+		var route interface {
+			routeServer
+			ListenWith(net.Listener) (net.Addr, error)
+		}
+		if r.Listen.Protocol == v1alpha1.ProtocolTCP {
+			route = proxy.NewTCPRoute(
+				cellName, r, bindAddr, effSources,
+				rm.dialer, rm.auditor, rm.collector, rm.tp, rm.logger,
+			)
+		} else {
+			route = proxy.NewTLSPassthroughRoute(
+				cellName, r, bindAddr, effSources,
+				rm.dialer, rm.auditor, rm.collector, rm.tp, rm.logger,
+			)
+		}
+		ln, err := rm.bindRoute(runCtx, bindAddr, r)
+		if err != nil {
 			return err
 		}
-		ag.stops = append(ag.stops, func() { _ = tcpRoute.Close() })
-		ag.wg.Add(1)
-		go func(name string) {
-			defer ag.wg.Done()
-			if err := tcpRoute.Serve(runCtx); err != nil {
-				rm.logger.Warn("tcp route error", "route", name, "error", err)
-			}
-		}(r.Name)
+		if _, err := route.ListenWith(ln); err != nil {
+			return err
+		}
+		ag.run(runCtx, rm.logger, r, route)
 
 	case v1alpha1.ProtocolUDP:
 		udpRoute, err := proxy.NewUDPRoute(
-			cfg.Metadata.Name,
-			r,
-			bindAddr,
-			effSources,
-			rm.dialer,
-			rm.auditor,
-			rm.collector,
-			rm.tp,
-			rm.logger,
+			cellName, r, bindAddr, effSources,
+			rm.dialer, rm.auditor, rm.collector, rm.tp, rm.logger,
 		)
 		if err != nil {
 			return err
@@ -525,106 +601,22 @@ func (rm *routeManager) startSingleLocked(
 		if _, err := udpRoute.Listen(runCtx); err != nil {
 			return err
 		}
-		ag.stops = append(ag.stops, func() { _ = udpRoute.Close() })
-		ag.wg.Add(1)
-		go func(name string) {
-			defer ag.wg.Done()
-			if err := udpRoute.Serve(runCtx); err != nil {
-				rm.logger.Warn("udp route error", "route", name, "error", err)
-			}
-		}(r.Name)
-
-	case v1alpha1.ProtocolTLSPassthrough:
-		sniRoute := proxy.NewTLSPassthroughRoute(
-			cfg.Metadata.Name,
-			r,
-			bindAddr,
-			effSources,
-			rm.dialer,
-			rm.auditor,
-			rm.collector,
-			rm.tp,
-			rm.logger,
-		)
-		if rm.overlayLn != nil {
-			ovLn, err := rm.bindOverlay(r)
-			if err != nil {
-				return err
-			}
-			if _, err := sniRoute.ListenWith(ovLn); err != nil {
-				return err
-			}
-		} else if _, err := sniRoute.Listen(runCtx); err != nil {
-			return err
-		}
-		ag.stops = append(ag.stops, func() { _ = sniRoute.Close() })
-		ag.wg.Add(1)
-		go func(name string) {
-			defer ag.wg.Done()
-			if err := sniRoute.Serve(runCtx); err != nil {
-				rm.logger.Warn("tls-passthrough route error", "route", name, "error", err)
-			}
-		}(r.Name)
+		ag.run(runCtx, rm.logger, r, udpRoute)
 
 	case v1alpha1.ProtocolHTTP, v1alpha1.ProtocolHTTPS, v1alpha1.ProtocolGRPC:
-		l7Route, err := proxy.NewL7Route(
-			cfg.Metadata.Name,
-			r,
-			bindAddr,
-			rm.stateDir,
-			effSources,
-			rm.dialer,
-			rm.resolver,
-			rm.auditor,
-			rm.collector,
-			rm.tp,
-			rm.logger,
-		)
+		l7, err := rm.newL7RouteLocked(cfg, ag, key, r, bindAddr, effSources)
 		if err != nil {
 			return err
 		}
-		if effSources != nil && effSources.CrowdSec != nil && effSources.CrowdSec.Enabled {
-			b, err := rm.getOrCreateBouncerLocked(key, effSources.CrowdSec)
-			if err != nil {
-				_ = l7Route.Close()
-				return fmt.Errorf("route %q: %w", r.Name, err)
-			}
-			l7Route.SetCrowdSecBouncer(b, effSources.CrowdSec.FailClosed)
+		ln, err := rm.bindRoute(runCtx, bindAddr, r)
+		if err == nil {
+			_, err = l7.ListenWith(runCtx, ln)
 		}
-		if rm.overlayLn != nil {
-			ovLn, err := rm.bindOverlay(r)
-			if err != nil {
-				_ = l7Route.Close()
-				return err
-			}
-			if _, err := l7Route.ListenWith(runCtx, ovLn); err != nil {
-				_ = l7Route.Close()
-				return err
-			}
-		} else if _, err := l7Route.Listen(runCtx); err != nil {
-			_ = l7Route.Close()
+		if err != nil {
+			_ = l7.Close()
 			return err
 		}
-		ag.stops = append(ag.stops, func() { _ = l7Route.Close() })
-		routeName := r.Name
-		if ag.certInfo == nil {
-			ag.certInfo = make(map[string]func() *tlsutil.CertInfo)
-		}
-		ag.certInfo[routeName] = l7Route.CertInfo
-		ag.reloads = append(ag.reloads, func() error {
-			if err := l7Route.ReloadTLS(); err != nil {
-				rm.logger.Warn("tls reload failed", "route", routeName, "error", err)
-				return err
-			}
-			return nil
-		})
-		ag.wg.Add(1)
-		go func(name string) {
-			defer ag.wg.Done()
-			if err := l7Route.Serve(runCtx); err != nil {
-				rm.logger.Warn("l7 route error", "route", name, "error", err)
-			}
-		}(r.Name)
+		ag.run(runCtx, rm.logger, r, l7)
 
 	default:
 		return fmt.Errorf("route %q: unsupported protocol %q", r.Name, r.Listen.Protocol)
@@ -649,6 +641,57 @@ func (rm *routeManager) startSharedGroupLocked(
 	}
 }
 
+// routeGuard builds a shared-port route's own source CIDR allowlist and, for overlayIdentity
+// inbound auth, its overlay identity authorizer. The shared listener only enforces the union of
+// sibling policies, so each route re-checks its own after dispatch.
+func routeGuard(
+	r v1alpha1.RouteSpec,
+	effSources *v1alpha1.SourcePolicy,
+) (*source.Allowlist, *auth.OverlayIdentityAuthorizer, error) {
+	allow, err := source.ParseAllowlist(effSources.CIDRs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("route %q sources: %w", r.Name, err)
+	}
+	if r.Auth.Inbound.Mode != v1alpha1.InboundAuthOverlayIdentity {
+		return allow, nil, nil
+	}
+	authz, err := auth.NewOverlayIdentityAuthorizer(r.Auth.Inbound.OverlayIdentity)
+	if err != nil {
+		return nil, nil, fmt.Errorf("route %q overlayIdentity: %w", r.Name, err)
+	}
+	return allow, authz, nil
+}
+
+// listenSharedLocked binds a shared port (on the overlay when present) and wraps it with the
+// union of the enabled routes' source/PROXY policies.
+func (rm *routeManager) listenSharedLocked(
+	ctx context.Context,
+	cfg *v1alpha1.Cell,
+	key routeGroupKey,
+	enabledRoutes []v1alpha1.RouteSpec,
+) (net.Listener, error) {
+	unionSources, err := unionGroupSources(enabledRoutes, cfg.Spec.Sources)
+	if err != nil {
+		return nil, err
+	}
+	var rawLn net.Listener
+	if rm.overlayLn != nil {
+		rawLn, err = rm.bindOverlayShared(key.port, enabledRoutes)
+	} else {
+		var lc net.ListenConfig
+		rawLn, err = lc.Listen(ctx, "tcp", net.JoinHostPort(key.bindAddr, strconv.Itoa(key.port)))
+	}
+	if err != nil {
+		return nil, err
+	}
+	wrapped, err := source.WrapListener(rawLn, unionSources)
+	if err != nil {
+		_ = rawLn.Close()
+		return nil, err
+	}
+	return wrapped, nil
+}
+
 func (rm *routeManager) startSharedSNILocked(
 	runCtx context.Context,
 	cfg *v1alpha1.Cell,
@@ -656,51 +699,33 @@ func (rm *routeManager) startSharedSNILocked(
 	key routeGroupKey,
 	entries []groupEntry,
 ) error {
+	closeConn := func(_ context.Context, conn net.Conn) { _ = conn.Close() }
 	handlers := make(map[string]proxy.SNIRouteHandler)
-	var enabledRoutes []v1alpha1.RouteSpec
 	for _, entry := range entries {
 		r := entry.Route
 		if !entry.Enabled {
 			for _, sni := range r.Listen.SNI {
-				handlers[strings.ToLower(strings.TrimSpace(sni))] = func(_ context.Context, conn net.Conn) {
-					_ = conn.Close()
-				}
+				handlers[sni] = closeConn
 			}
 			continue
 		}
-		enabledRoutes = append(enabledRoutes, r)
 		effSources := r.EffectiveSources(cfg.Spec.Sources)
-		allow, err := source.ParseAllowlist(effSources.CIDRs)
+		allow, overlayAuthz, err := routeGuard(r, effSources)
 		if err != nil {
-			return fmt.Errorf("route %q sources: %w", r.Name, err)
-		}
-		var overlayAuthz *auth.OverlayIdentityAuthorizer
-		if r.Auth.Inbound.Mode == v1alpha1.InboundAuthOverlayIdentity {
-			overlayAuthz, err = auth.NewOverlayIdentityAuthorizer(r.Auth.Inbound.OverlayIdentity)
-			if err != nil {
-				return fmt.Errorf("route %q overlayIdentity: %w", r.Name, err)
-			}
+			return err
 		}
 		sniRoute := proxy.NewTLSPassthroughRoute(
-			cfg.Metadata.Name,
-			r,
-			key.bindAddr,
-			effSources,
-			rm.dialer,
-			rm.auditor,
-			rm.collector,
-			rm.tp,
-			rm.logger,
+			cfg.Metadata.Name, r, key.bindAddr, effSources,
+			rm.dialer, rm.auditor, rm.collector, rm.tp, rm.logger,
 		)
-		wrappedHandler := func(ctx context.Context, conn net.Conn) {
+		guarded := func(ctx context.Context, conn net.Conn) {
 			ip, ok := source.AddrIP(conn.RemoteAddr())
 			if !ok || !allow.Contains(ip) {
 				_ = conn.Close()
 				return
 			}
 			if overlayAuthz != nil {
-				peer := extractPeerFromConn(conn)
-				if _, err := overlayAuthz.Authorize(peer); err != nil {
+				if _, err := overlayAuthz.Authorize(proxy.OverlayPeerFromConn(conn)); err != nil {
 					_ = conn.Close()
 					return
 				}
@@ -708,64 +733,21 @@ func (rm *routeManager) startSharedSNILocked(
 			sniRoute.HandleConn(ctx, conn)
 		}
 		for _, sni := range r.Listen.SNI {
-			handlers[strings.ToLower(strings.TrimSpace(sni))] = wrappedHandler
+			handlers[sni] = guarded
 		}
 	}
 	sniMux := proxy.NewSNIMux(handlers)
 
-	unionSources, err := unionGroupSources(enabledRoutes, cfg.Spec.Sources)
+	ln, err := rm.listenSharedLocked(runCtx, cfg, key, enabledRoutes(entries))
 	if err != nil {
 		return err
 	}
-	var rawLn net.Listener
-	if rm.overlayLn != nil {
-		rawLn, err = rm.bindOverlayShared(key.port, enabledRoutes)
-	} else {
-		var lc net.ListenConfig
-		rawLn, err = lc.Listen(
-			runCtx,
-			"tcp",
-			net.JoinHostPort(key.bindAddr, strconv.Itoa(key.port)),
-		)
-	}
-	if err != nil {
-		return err
-	}
-	wrapped, err := source.WrapListener(rawLn, unionSources)
-	if err != nil {
-		_ = rawLn.Close()
-		return err
-	}
-
-	ag.stops = append(ag.stops, func() { _ = wrapped.Close() })
+	ag.stops = append(ag.stops, func() { _ = ln.Close() })
+	logger := rm.logger.With("port", key.port, "protocol", key.protocol)
 	ag.wg.Add(1)
 	go func() {
 		defer ag.wg.Done()
-		sem := make(chan struct{}, 256)
-		var connWG sync.WaitGroup
-		for {
-			conn, aErr := wrapped.Accept()
-			if aErr != nil {
-				if runCtx.Err() != nil || errors.Is(aErr, net.ErrClosed) {
-					break
-				}
-				rm.logger.Warn("shared sni accept error", "port", key.port, "error", aErr)
-				continue
-			}
-			select {
-			case sem <- struct{}{}:
-			default:
-				_ = conn.Close()
-				continue
-			}
-			connWG.Add(1)
-			go func(c net.Conn) {
-				defer connWG.Done()
-				defer func() { <-sem }()
-				sniMux.Dispatch(runCtx, c)
-			}(conn)
-		}
-		connWG.Wait()
+		proxy.ServeConns(runCtx, ln, sharedSNIMaxConns, logger, sniMux.Dispatch)
 	}()
 	return nil
 }
@@ -778,7 +760,6 @@ func (rm *routeManager) startSharedL7Locked(
 	entries []groupEntry,
 ) error {
 	var hostPathRoutes []proxy.HostPathRoute
-	var enabledRoutes []v1alpha1.RouteSpec
 	tlsByHost := make(map[string]*tls.Config)
 	var defaultTLS *tls.Config
 	var built []*proxy.L7Route
@@ -803,167 +784,92 @@ func (rm *routeManager) startSharedL7Locked(
 		if len(paths) == 0 {
 			paths = []string{"/"}
 		}
-		if !entry.Enabled {
-			// Keep disabled routes registered as explicit deny handlers so disabling a protected
-			// sub-path never falls through to a broader catch-all sibling route.
+		addRoutes := func(h http.Handler) {
 			for _, host := range r.Listen.Hosts {
 				for _, p := range paths {
 					hostPathRoutes = append(hostPathRoutes, proxy.HostPathRoute{
 						Host:    host,
 						Path:    p,
-						Handler: disabledHandler,
+						Handler: h,
 					})
 				}
 			}
+		}
+		if !entry.Enabled {
+			// Keep disabled routes registered as explicit deny handlers so disabling a protected
+			// sub-path never falls through to a broader catch-all sibling route.
+			addRoutes(disabledHandler)
 			continue
 		}
-		enabledRoutes = append(enabledRoutes, r)
 		effSources := r.EffectiveSources(cfg.Spec.Sources)
-		allow, err := source.ParseAllowlist(effSources.CIDRs)
-		if err != nil {
-			cleanupAll()
-			return fmt.Errorf("route %q sources: %w", r.Name, err)
-		}
-		var overlayAuthz *auth.OverlayIdentityAuthorizer
-		if r.Auth.Inbound.Mode == v1alpha1.InboundAuthOverlayIdentity {
-			overlayAuthz, err = auth.NewOverlayIdentityAuthorizer(r.Auth.Inbound.OverlayIdentity)
-			if err != nil {
-				cleanupAll()
-				return fmt.Errorf("route %q overlayIdentity: %w", r.Name, err)
-			}
-		}
-		l7, err := proxy.NewL7Route(
-			cfg.Metadata.Name,
-			r,
-			key.bindAddr,
-			rm.stateDir,
-			effSources,
-			rm.dialer,
-			rm.resolver,
-			rm.auditor,
-			rm.collector,
-			rm.tp,
-			rm.logger,
-		)
+		allow, overlayAuthz, err := routeGuard(r, effSources)
 		if err != nil {
 			cleanupAll()
 			return err
 		}
-		if effSources != nil && effSources.CrowdSec != nil && effSources.CrowdSec.Enabled {
-			b, err := rm.getOrCreateBouncerLocked(key, effSources.CrowdSec)
-			if err != nil {
-				_ = l7.Close()
-				cleanupAll()
-				return fmt.Errorf("route %q: %w", r.Name, err)
-			}
-			l7.SetCrowdSecBouncer(b, effSources.CrowdSec.FailClosed)
+		l7, err := rm.newL7RouteLocked(cfg, ag, key, r, key.bindAddr, effSources)
+		if err != nil {
+			cleanupAll()
+			return err
 		}
 		built = append(built, l7)
-		if ag.certInfo == nil {
-			ag.certInfo = make(map[string]func() *tlsutil.CertInfo)
-		}
-		ag.certInfo[r.Name] = l7.CertInfo
 		h, closeIdle := l7.BuildHandler(runCtx, 0)
 		cleanups = append(cleanups, closeIdle)
 
 		// Enforce per-route source CIDR allowlist and overlay identity after Host/Path dispatch.
-		routeAllow := allow
-		routeOverlayAuthz := overlayAuthz
-		baseHandler := h
-		guarded := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		addRoutes(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			ip, ok := source.AddrStringIP(req.RemoteAddr)
-			if !ok || !routeAllow.Contains(ip) {
+			if !ok || !allow.Contains(ip) {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
-			if routeOverlayAuthz != nil {
+			if overlayAuthz != nil {
 				peer := auth.OverlayPeerFromContext(req.Context())
-				ident, err := routeOverlayAuthz.Authorize(peer)
+				ident, err := overlayAuthz.Authorize(peer)
 				if err != nil {
 					http.Error(w, "unauthorized", http.StatusUnauthorized)
 					return
 				}
-				var groups []string
-				if peer != nil {
-					groups = append([]string(nil), peer.Tags...)
-				}
-				req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{
-					User:   ident,
-					Groups: groups,
-				}))
+				req = req.WithContext(
+					auth.WithPrincipal(req.Context(), proxy.OverlayPrincipal(ident, peer)),
+				)
 			}
-			baseHandler.ServeHTTP(w, req)
-		})
+			h.ServeHTTP(w, req)
+		}))
 
 		rtTLS := l7.BuildTLSConfig()
-		if defaultTLS == nil && rtTLS != nil {
+		if rtTLS == nil {
+			continue
+		}
+		if defaultTLS == nil {
 			defaultTLS = rtTLS
 		}
 		for _, host := range r.Listen.Hosts {
-			normH := normalizeRouteHost(host)
-			if rtTLS != nil && normH != "" {
+			if normH := proxy.NormalizeHost(host); normH != "" {
 				if _, exists := tlsByHost[normH]; !exists {
 					tlsByHost[normH] = rtTLS
 				}
 			}
-			for _, p := range paths {
-				hostPathRoutes = append(hostPathRoutes, proxy.HostPathRoute{
-					Host:    host,
-					Path:    p,
-					Handler: guarded,
-				})
-			}
 		}
 	}
 
-	unionSources, err := unionGroupSources(enabledRoutes, cfg.Spec.Sources)
+	ln, err := rm.listenSharedLocked(runCtx, cfg, key, enabledRoutes(entries))
 	if err != nil {
 		cleanupAll()
 		return err
 	}
-	var rawLn net.Listener
-	if rm.overlayLn != nil {
-		rawLn, err = rm.bindOverlayShared(key.port, enabledRoutes)
-	} else {
-		var lc net.ListenConfig
-		rawLn, err = lc.Listen(
-			runCtx,
-			"tcp",
-			net.JoinHostPort(key.bindAddr, strconv.Itoa(key.port)),
-		)
-	}
-	if err != nil {
-		cleanupAll()
-		return err
-	}
-	wrapped, err := source.WrapListener(rawLn, unionSources)
-	if err != nil {
-		_ = rawLn.Close()
-		cleanupAll()
-		return err
-	}
-	var ln net.Listener = wrapped
 	if defaultTLS != nil {
 		parentTLS := defaultTLS.Clone()
 		parentTLS.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-			if cfg, ok := tlsByHost[normalizeRouteHost(hello.ServerName)]; ok {
+			if cfg, ok := tlsByHost[proxy.NormalizeHost(hello.ServerName)]; ok {
 				return cfg, nil
 			}
 			return defaultTLS, nil
 		}
-		ln = tls.NewListener(wrapped, parentTLS)
+		ln = tls.NewListener(ln, parentTLS)
 	}
 
-	srv := &http.Server{
-		Handler:           proxy.NewHostPathMux(hostPathRoutes),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		BaseContext: func(net.Listener) context.Context {
-			return runCtx
-		},
-		ConnContext: proxy.EnrichConnContext,
-	}
-
+	srv := proxy.NewHTTPServer(runCtx, proxy.NewHostPathMux(hostPathRoutes), 2*time.Minute, 0)
 	ag.stops = append(ag.stops, func() {
 		sCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -972,12 +878,6 @@ func (rm *routeManager) startSharedL7Locked(
 		}
 		cleanupAll()
 	})
-	for _, b := range built {
-		route := b
-		ag.reloads = append(ag.reloads, func() error {
-			return route.ReloadTLS()
-		})
-	}
 
 	ag.wg.Add(1)
 	go func() {
@@ -1080,29 +980,4 @@ func equalStringSets(a, b []string) bool {
 		m[k]--
 	}
 	return true
-}
-
-func extractPeerFromConn(c net.Conn) *driver.PeerIdentity {
-	type netConnUnwrapper interface {
-		NetConn() net.Conn
-	}
-	for c != nil {
-		if oc, ok := c.(*auth.OverlayIdentityConn); ok {
-			return oc.Peer
-		}
-		if u, ok := c.(netConnUnwrapper); ok {
-			c = u.NetConn()
-			continue
-		}
-		break
-	}
-	return nil
-}
-
-func normalizeRouteHost(hostport string) string {
-	hostport = strings.TrimSpace(hostport)
-	if host, _, err := net.SplitHostPort(hostport); err == nil {
-		hostport = host
-	}
-	return strings.ToLower(strings.TrimSuffix(hostport, "."))
 }

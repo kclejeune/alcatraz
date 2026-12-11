@@ -42,7 +42,7 @@ func NewHostMux(routes map[string]http.Handler) *HostMux {
 func NewHostPathMux(routes []HostPathRoute) *HostMux {
 	m := make(map[string][]pathHandler)
 	for _, rt := range routes {
-		h := normalizeHost(rt.Host)
+		h := NormalizeHost(rt.Host)
 		p := normalizePathPrefix(rt.Path)
 		m[h] = append(m[h], pathHandler{prefix: p, handler: rt.Handler})
 	}
@@ -55,8 +55,8 @@ func NewHostPathMux(routes []HostPathRoute) *HostMux {
 }
 
 func (m *HostMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	host := normalizeHost(r.Host)
-	if r.TLS != nil && r.TLS.ServerName != "" && normalizeHost(r.TLS.ServerName) != host {
+	host := NormalizeHost(r.Host)
+	if r.TLS != nil && r.TLS.ServerName != "" && NormalizeHost(r.TLS.ServerName) != host {
 		http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 		return
 	}
@@ -152,7 +152,8 @@ func pathMatchesPrefix(reqPath, prefix string) bool {
 	return strings.HasPrefix(reqPath, prefix+"/")
 }
 
-func normalizeHost(hostport string) string {
+// NormalizeHost lowercases a Host header or SNI value and strips any port and trailing dot.
+func NormalizeHost(hostport string) string {
 	hostport = strings.TrimSpace(hostport)
 	if host, _, err := net.SplitHostPort(hostport); err == nil {
 		hostport = host
@@ -211,11 +212,5 @@ func (c *prefixConn) NetConn() net.Conn {
 }
 
 func (c *prefixConn) CloseWrite() error {
-	type halfCloser interface {
-		CloseWrite() error
-	}
-	if hc, ok := c.Conn.(halfCloser); ok {
-		return hc.CloseWrite()
-	}
-	return nil
+	return closeWrite(c.Conn)
 }

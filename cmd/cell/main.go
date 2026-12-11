@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -42,10 +43,7 @@ func newRootCmd(logger *slog.Logger) *cobra.Command {
 	)
 
 	runFn := func(cmd *cobra.Command, _ []string) error {
-		if configPath == "" {
-			return fmt.Errorf("--config is required")
-		}
-		cfg, err := v1alpha1.LoadFile(configPath)
+		cfg, err := loadConfig(configPath)
 		if err != nil {
 			return err
 		}
@@ -110,10 +108,7 @@ func newValidateCmd() *cobra.Command {
 		Use:   "validate",
 		Short: "Validate a Cell YAML configuration file",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			if configPath == "" {
-				return fmt.Errorf("--config is required")
-			}
-			cfg, err := v1alpha1.LoadFile(configPath)
+			cfg, err := loadConfig(configPath)
 			if err != nil {
 				return err
 			}
@@ -138,10 +133,7 @@ func newDeregisterCmd(logger *slog.Logger) *cobra.Command {
 		Use:   "deregister",
 		Short: "Load persisted cell state and deregister the peer from its overlay",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if configPath == "" {
-				return fmt.Errorf("--config is required")
-			}
-			cfg, err := v1alpha1.LoadFile(configPath)
+			cfg, err := loadConfig(configPath)
 			if err != nil {
 				return err
 			}
@@ -267,4 +259,12 @@ func newVersionCmd() *cobra.Command {
 			fmt.Println(version)
 		},
 	}
+}
+
+// loadConfig loads the Cell manifest at path, requiring --config to be set.
+func loadConfig(path string) (*v1alpha1.Cell, error) {
+	if path == "" {
+		return nil, errors.New("--config is required")
+	}
+	return v1alpha1.LoadFile(path)
 }
