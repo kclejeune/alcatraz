@@ -99,13 +99,14 @@
         .map((c) => c.trim())
         .filter(Boolean);
       const isL7 = protocol === 'http' || protocol === 'https' || protocol === 'grpc';
+      const isHTTP = protocol === 'http' || protocol === 'https';
       const hosts = isL7
         ? hostHeader
             .split(',')
             .map((h) => h.trim())
             .filter(Boolean)
         : [];
-      const paths = isL7
+      const paths = isHTTP
         ? pathPrefixes
             .split(',')
             .map((p) => p.trim())
@@ -136,7 +137,7 @@
           },
           ...(cidrs.length > 0 ? { sources: { cidrs } } : {}),
           ...(rps > 0 ? { limits: { rateLimit: { requestsPerSecond: rps, burst } } } : {}),
-          auth: { inbound: { mode: 'none', allowUnauthenticated: true } },
+          ...(isEdit ? {} : { auth: { inbound: { mode: 'none', allowUnauthenticated: true } } }),
         },
         isEdit,
       );
@@ -237,8 +238,8 @@
               >
                 <option value="">Pick discovered overlay peer…</option>
                 {#each peers as peer (peer.name)}
-                  <option value={peer.ips[0] || peer.name}>
-                    {peer.name} ({peer.ips[0]}){peer.online ? '' : ' [offline]'}
+                  <option value={peer.target || peer.ips[0] || peer.name}>
+                    {peer.name} ({peer.target || peer.ips[0] || peer.name}){peer.online ? '' : ' [offline]'}
                   </option>
                 {/each}
               </select>
@@ -302,16 +303,18 @@
 
         {#if protocol === 'http' || protocol === 'grpc'}
           <div class="grid gap-3 sm:grid-cols-2">
-            <label class="block">
-              <span class="font-mono text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-                Path Prefixes (optional)
-              </span>
-              <input
-                bind:value={pathPrefixes}
-                placeholder="/api, /v2"
-                class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
-              />
-            </label>
+            {#if protocol === 'http'}
+              <label class="block">
+                <span class="font-mono text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                  Path Prefixes (optional)
+                </span>
+                <input
+                  bind:value={pathPrefixes}
+                  placeholder="/api, /v2"
+                  class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+                />
+              </label>
+            {/if}
             <label class="block">
               <span class="font-mono text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">
                 Rate Limit (req/s, optional)
@@ -336,7 +339,7 @@
               </div>
             </label>
           </div>
-          {#if pathPrefixes.trim()}
+          {#if protocol === 'http' && pathPrefixes.trim()}
             <label class="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-zinc-300">
               <input type="checkbox" bind:checked={stripPathPrefix} class="rounded border-slate-300 dark:border-zinc-700" />
               Strip matched path prefix before forwarding upstream

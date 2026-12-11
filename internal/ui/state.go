@@ -280,18 +280,22 @@ func (s *Store) UpsertDynamicRouteValidated(
 	return nil
 }
 
-// ReplaceDynamicRouteValidated validates, reconciles, and persists an in-place update to an
-// existing UI-managed route atomically under the store mutation lock.
+// ReplaceDynamicRouteValidated authorizes under the mutation lock BEFORE checking existence,
+// merges/replaces an existing UI-managed route via mutate, reconciles live, and persists
+// atomically.
 func (s *Store) ReplaceDynamicRouteValidated(
 	name string,
-	r v1alpha1.RouteSpec,
-	validate func(otherExisting []v1alpha1.RouteSpec) error,
+	authorize func() error,
+	mutate func(current v1alpha1.RouteSpec, otherExisting []v1alpha1.RouteSpec) (v1alpha1.RouteSpec, error),
 ) error {
-	if err := ValidateDynamicRoutePolicy(r); err != nil {
-		return err
-	}
 	s.mutateMu.Lock()
 	defer s.mutateMu.Unlock()
+
+	if authorize != nil {
+		if err := authorize(); err != nil {
+			return err
+		}
+	}
 
 	s.mu.RLock()
 	prev := s.cloneLocked()
@@ -310,12 +314,14 @@ func (s *Store) ReplaceDynamicRouteValidated(
 	if idx < 0 {
 		return ErrRouteNotFound
 	}
-	if validate != nil {
-		if err := validate(others); err != nil {
-			return err
-		}
+	updated, err := mutate(cand.DynamicRoutes[idx], others)
+	if err != nil {
+		return err
 	}
-	cand.DynamicRoutes[idx] = r
+	if err := ValidateDynamicRoutePolicy(updated); err != nil {
+		return err
+	}
+	cand.DynamicRoutes[idx] = updated
 	if err := s.applyCandidate(cand); err != nil {
 		return err
 	}

@@ -11,12 +11,15 @@ permits.
 | --- | --- |
 | `off` | Disabled (default). No UI listener is bound. |
 | `toggle` | Read status, routes, and audit log; toggle existing routes on/off live. |
-| `routes` | Everything in `toggle`, plus add or delete dynamic routes persisted to `ui-state.json`. |
-| `networks` | Everything in `routes`, plus trigger live TLS certificate reloads (`POST /api/cell/reload`). |
+| `routes` | Everything in `toggle`, plus discover overlay peers (`GET /api/peers`) and add, edit (`PUT /api/routes/{name}`), or delete dynamic routes persisted to `ui-state.json`. |
+| `networks` | Everything in `routes`, plus trigger live manifest and TLS certificate reloads (`POST /api/cell/reload`). |
 | `admin` | Full control-plane ceiling. |
 
 All mutating endpoints require the `X-Alcatraz-UI: 1` header in addition to the configured inbound
-authentication (`oidc`, `mtls`, `jwt`, `trustedHeader`, or `token`).
+authentication (`oidc`, `mtls`, `jwt`, `trustedHeader`, `token`, `password`, or `basic`).
+
+Set `spec.ui.allowedUpstreams` to restrict which overlay hostnames, globs, or CIDRs delegated
+editors can target via the UI (and which overlay peers appear in `GET /api/peers`).
 
 ## User and group ACLs (`spec.ui.acls`)
 
@@ -99,8 +102,10 @@ a vertical card stack with inline toggle switches.
 ### Route inspector drawer
 
 Clicking a route node (or any row in the **Routes** table) opens a slide-over drawer with a live
-toggle switch, protocol/auth/TLS summary, allowed source CIDRs, virtual hosts or SNI entries, and
-recent audit events scoped to that route.
+toggle switch, upstream reachability badge and probe error, CrowdSec LAPI indicator, live
+request/byte/error counters, leaf TLS certificate details (subject, issuer, expiry, SANs), allowed
+source CIDRs, virtual hosts or SNI entries, recent audit events scoped to that route, and in-place
+**Edit route** / **Delete route** actions for UI-managed routes.
 
 ![Alcatraz Admin UI route inspector drawer](../images/ui/route-drawer-light.png#gh-light-mode-only)
 ![Alcatraz Admin UI route inspector drawer](../images/ui/route-drawer-dark.png#gh-dark-mode-only)
@@ -108,8 +113,27 @@ recent audit events scoped to that route.
 ### Routes and live toggles
 
 The **Routes** tab lists declarative (`Cell` YAML) and dynamic (`ui-state.json`) routes with
-instant toggle switches. Toggling a route or adding/deleting a dynamic route reconciles the cell's
-live listeners immediately without restarting the overlay driver.
+reachability dots, live request/error counts, CrowdSec chips, and instant toggle switches. Toggling,
+editing, adding, or deleting a route reconciles the cell's live listeners immediately without
+restarting the overlay driver.
 
 ![Alcatraz Admin UI routes table](../images/ui/routes-light.png#gh-light-mode-only)
 ![Alcatraz Admin UI routes table](../images/ui/routes-dark.png#gh-dark-mode-only)
+
+### Add and edit route modal
+
+In `routes` mode or higher, editors can create or edit dynamic routes (`tcp`, `udp`, `http`, `grpc`,
+and `tls-passthrough`) and select a target directly from discovered overlay peers (filtered by
+`spec.ui.allowedUpstreams`).
+
+![Alcatraz Admin UI add route modal](../images/ui/add-route-modal-light.png#gh-light-mode-only)
+![Alcatraz Admin UI add route modal](../images/ui/add-route-modal-dark.png#gh-dark-mode-only)
+
+### Audit log
+
+The **Audit** tab displays recent connection and request events scoped to the caller's route ACLs,
+with filters by route, HTTP status code, source IP, and authenticated identity (also available via
+`GET /api/audit?route=&status=&source=&identity=&q=`).
+
+![Alcatraz Admin UI audit log](../images/ui/audit-log-light.png#gh-light-mode-only)
+![Alcatraz Admin UI audit log](../images/ui/audit-log-dark.png#gh-dark-mode-only)

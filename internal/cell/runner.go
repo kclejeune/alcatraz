@@ -296,7 +296,11 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	listeners = append(listeners, rm.StopAll)
 
 	var uiSrv *ui.Server
+	var reloadMu sync.Mutex
 	reloadAll := func() error {
+		reloadMu.Lock()
+		defer reloadMu.Unlock()
+
 		tlsErr := rm.ReloadTLS()
 		if opts.ConfigPath == "" {
 			return tlsErr
@@ -308,13 +312,11 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		if err := ValidateWithDriver(newCfg); err != nil {
 			return errors.Join(tlsErr, fmt.Errorf("validate reloaded config: %w", err))
 		}
-		if newCfg.Spec.Overlay.Driver != cfg.Spec.Overlay.Driver ||
-			newCfg.Spec.EffectiveRole() != cfg.Spec.EffectiveRole() ||
-			!restartOnlyUIEqual(cfg.Spec.UI, newCfg.Spec.UI) {
+		if !restartOnlyCellEqual(cfg, newCfg) {
 			return errors.Join(
 				tlsErr,
 				errors.New(
-					"overlay driver, role, or Admin UI listener/auth/TLS change requires full restart",
+					"overlay config, role, default listen address, or Admin UI listener/auth/TLS change requires full restart",
 				),
 			)
 		}
@@ -378,6 +380,28 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	shouldDeregister := mode == v1alpha1.LifecycleEphemeral || expired.Load()
 	shutdownDriver(drv, mode, shouldDeregister, logger)
 	return nil
+}
+
+func restartOnlyCellEqual(a, b *v1alpha1.Cell) bool {
+	if a.Spec.EffectiveRole() != b.Spec.EffectiveRole() {
+		return false
+	}
+	if !restartOnlyUIEqual(a.Spec.UI, b.Spec.UI) {
+		return false
+	}
+	addrA, addrB := "", ""
+	if a.Spec.Listen != nil {
+		addrA = a.Spec.Listen.Address
+	}
+	if b.Spec.Listen != nil {
+		addrB = b.Spec.Listen.Address
+	}
+	if addrA != addrB {
+		return false
+	}
+	ovA, _ := json.Marshal(a.Spec.Overlay)
+	ovB, _ := json.Marshal(b.Spec.Overlay)
+	return string(ovA) == string(ovB)
 }
 
 func restartOnlyUIEqual(a, b *v1alpha1.UISpec) bool {

@@ -61,9 +61,12 @@ func newUpstreamProber(
 	}
 }
 
-// Update replaces the active probe loops to match routes.
+// Update replaces the active probe loops to match routes and clears stale results.
 func (p *upstreamProber) Update(parentCtx context.Context, routes []v1alpha1.RouteSpec) {
 	p.Stop()
+	p.mu.Lock()
+	p.results = make(map[string]ProbeResult)
+	p.mu.Unlock()
 	if p.dialer == nil {
 		return
 	}

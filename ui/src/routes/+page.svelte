@@ -61,15 +61,17 @@
 
   let filteredEvents = $derived.by(() => {
     const q = auditFilter.trim().toLowerCase();
+    const st = auditStatusFilter.trim();
     return [...events].reverse().filter((ev) => {
       if (auditRouteFilter && ev.route !== auditRouteFilter) return false;
-      if (auditStatusFilter && String(ev.status || '') !== auditStatusFilter) return false;
+      if (st && String(ev.status || '') !== st) return false;
       if (!q) return true;
       return (
         ev.route?.toLowerCase().includes(q) ||
         ev.source?.toLowerCase().includes(q) ||
         ev.identity?.toLowerCase().includes(q) ||
-        ev.closeReason?.toLowerCase().includes(q)
+        ev.closeReason?.toLowerCase().includes(q) ||
+        String(ev.status || '').includes(q)
       );
     });
   });
@@ -95,20 +97,29 @@
   let refreshSeq = 0;
   let pendingToggles = $state<Record<string, boolean>>({});
 
+  async function loadPeers() {
+    try {
+      const pr = await api.peers();
+      peers = pr.peers ?? [];
+    } catch {
+      peers = [];
+    }
+  }
+
+  $effect(() => {
+    if (showAddModal && canManageRoutes) {
+      void loadPeers();
+    }
+  });
+
   async function refresh() {
     const seq = ++refreshSeq;
     try {
-      const [st, rt, au, pr] = await Promise.all([
-        api.status(),
-        api.routes(),
-        api.audit(),
-        api.peers().catch(() => ({ peers: [] })),
-      ]);
+      const [st, rt, au] = await Promise.all([api.status(), api.routes(), api.audit()]);
       if (seq !== refreshSeq) return;
       status = st;
       routes = rt.routes ?? [];
       events = au.events ?? [];
-      peers = pr.peers ?? [];
       errorMsg = null;
     } catch (err) {
       if (seq !== refreshSeq) return;
