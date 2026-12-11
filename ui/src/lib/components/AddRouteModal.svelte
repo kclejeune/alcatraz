@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { NewRouteInput, PeerInfo, RouteSummary } from '$lib/api';
+  import { errorMessage, splitList } from '$lib/util';
 
   interface Props {
     open: boolean;
@@ -43,38 +44,25 @@
     return { host: addr, port: 80 };
   }
 
+  // Reset the form from the route being edited (or defaults) each time the modal opens.
   $effect(() => {
     if (!open) return;
     submitError = null;
-    if (editRoute) {
-      name = editRoute.name;
-      protocol = editRoute.protocol;
-      port = editRoute.port;
-      const up = splitHostPort(editRoute.upstream);
-      upstreamHost = up.host;
-      upstreamPort = up.port;
-      sourceCidr = (editRoute.sourceCidrs ?? []).join(', ') || '127.0.0.1/32';
-      hostHeader = (editRoute.hosts ?? []).join(', ');
-      pathPrefixes = (editRoute.paths ?? []).join(', ');
-      stripPathPrefix = Boolean(editRoute.stripPathPrefix);
-      sniHosts = (editRoute.sni ?? []).join(', ');
-      const m = editRoute.rateLimit?.match(/^(\d+(?:\.\d+)?)\s*req\/s\s*\(burst\s+(\d+)\)/i);
-      rateRps = m ? m[1] : '';
-      rateBurst = m ? m[2] : '10';
-    } else {
-      name = '';
-      protocol = 'tcp';
-      port = 8080;
-      upstreamHost = '';
-      upstreamPort = 80;
-      sourceCidr = '127.0.0.1/32';
-      hostHeader = '';
-      pathPrefixes = '';
-      stripPathPrefix = false;
-      sniHosts = '';
-      rateRps = '';
-      rateBurst = '10';
-    }
+    const r = editRoute;
+    const up = r ? splitHostPort(r.upstream) : { host: '', port: 80 };
+    const rate = r?.rateLimit?.match(/^(\d+(?:\.\d+)?)\s*req\/s\s*\(burst\s+(\d+)\)/i);
+    name = r?.name ?? '';
+    protocol = r?.protocol ?? 'tcp';
+    port = r?.port ?? 8080;
+    upstreamHost = up.host;
+    upstreamPort = up.port;
+    sourceCidr = r?.sourceCidrs?.join(', ') || '127.0.0.1/32';
+    hostHeader = r?.hosts?.join(', ') ?? '';
+    pathPrefixes = r?.paths?.join(', ') ?? '';
+    stripPathPrefix = Boolean(r?.stripPathPrefix);
+    sniHosts = r?.sni?.join(', ') ?? '';
+    rateRps = rate?.[1] ?? '';
+    rateBurst = rate?.[2] ?? '10';
   });
 
   function handleKeydown(e: KeyboardEvent) {
@@ -95,31 +83,12 @@
     submitting = true;
     submitError = null;
     try {
-      const cidrs = sourceCidr
-        .split(',')
-        .map((c) => c.trim())
-        .filter(Boolean);
+      const cidrs = splitList(sourceCidr);
       const isL7 = protocol === 'http' || protocol === 'https' || protocol === 'grpc';
       const isHTTP = protocol === 'http' || protocol === 'https';
-      const hosts = isL7
-        ? hostHeader
-            .split(',')
-            .map((h) => h.trim())
-            .filter(Boolean)
-        : [];
-      const paths = isHTTP
-        ? pathPrefixes
-            .split(',')
-            .map((p) => p.trim())
-            .filter(Boolean)
-        : [];
-      const sni =
-        protocol === 'tls-passthrough'
-          ? sniHosts
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : [];
+      const hosts = isL7 ? splitList(hostHeader) : [];
+      const paths = isHTTP ? splitList(pathPrefixes) : [];
+      const sni = protocol === 'tls-passthrough' ? splitList(sniHosts) : [];
       const rps = isL7 ? Number(rateRps) : 0;
       const burst = Number(rateBurst) || 10;
       await onsubmit(
@@ -144,7 +113,7 @@
       );
       onclose();
     } catch (err) {
-      submitError = err instanceof Error ? err.message : String(err);
+      submitError = errorMessage(err);
     } finally {
       submitting = false;
     }
@@ -152,7 +121,6 @@
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
-
 
 {#snippet fieldLabel(text: string, hint?: string)}
   <span class="mb-1.5 flex h-4 items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-zinc-300">
@@ -284,8 +252,9 @@
                 <select onchange={selectPeer} aria-label="Pick discovered overlay peer" class="field field-select">
                   <option value="">Choose a peer…</option>
                   {#each peers as peer (peer.name)}
-                    <option value={peer.target || peer.ips[0] || peer.name}>
-                      {peer.name} ({peer.target || peer.ips[0] || peer.name}){peer.online ? '' : ' [offline]'}
+                    {@const addr = peer.target || peer.ips[0] || peer.name}
+                    <option value={addr}>
+                      {peer.name} ({addr}){peer.online ? '' : ' [offline]'}
                     </option>
                   {/each}
                 </select>

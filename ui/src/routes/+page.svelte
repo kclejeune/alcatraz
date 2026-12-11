@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import {
     api,
     hasCeiling,
+    isAuthError,
     type AuditEvent,
     type CellStatusResponse,
-    type FleetCellSummary,
     type FleetSnapshot,
     type NewRouteInput,
     type PeerInfo,
@@ -17,6 +17,16 @@
   import RouteDrawer from '$lib/components/RouteDrawer.svelte';
   import RouteSwitch from '$lib/components/RouteSwitch.svelte';
   import TopologyGraph from '$lib/components/TopologyGraph.svelte';
+  import {
+    HEALTH_STYLE,
+    auditOk,
+    cellKey,
+    errorMessage,
+    matchesQuery,
+    onActivateKey,
+    routeHealth,
+    safeExternalURL,
+  } from '$lib/util';
 
   type Tab = 'topology' | 'routes' | 'audit';
   type FleetTab = 'topology' | 'cells';
@@ -32,20 +42,15 @@
   let fleetFilter = $state('');
   let fleetDriverFilter = $state('');
   let selectedCellName = $state<string | null>(null);
-  let selectedCell = $derived(fleet?.cells.find((c) => c.name === selectedCellName) ?? null);
+  let selectedCell = $derived(fleet?.cells.find((c) => cellKey(c) === selectedCellName) ?? null);
   let filteredFleetCells = $derived.by(() => {
     const list = fleet?.cells ?? [];
     const q = fleetFilter.trim().toLowerCase();
-    return list.filter((c) => {
-      if (fleetDriverFilter && c.driver !== fleetDriverFilter) return false;
-      if (!q) return true;
-      return (
-        c.name.toLowerCase().includes(q) ||
-        c.driver.toLowerCase().includes(q) ||
-        (c.overlayNetwork ?? '').toLowerCase().includes(q) ||
-        (c.namespace ?? '').toLowerCase().includes(q)
-      );
-    });
+    return list.filter(
+      (c) =>
+        (!fleetDriverFilter || c.driver === fleetDriverFilter) &&
+        (!q || matchesQuery(q, c.name, c.driver, c.overlayNetwork, c.namespace)),
+    );
   });
   let routes = $state<RouteSummary[]>([]);
   let peers = $state<PeerInfo[]>([]);
@@ -63,12 +68,8 @@
   let editingRoute = $state<RouteSummary | null>(null);
 
   let canToggle = $derived(hasCeiling(status?.uiMode, 'toggle'));
-  let canManageRoutes = $derived(
-    status?.canCreateRoute !== undefined ? status.canCreateRoute : hasCeiling(status?.uiMode, 'routes'),
-  );
-  let canReload = $derived(
-    status?.canReload !== undefined ? status.canReload : hasCeiling(status?.uiMode, 'networks'),
-  );
+  let canManageRoutes = $derived(status?.canCreateRoute ?? hasCeiling(status?.uiMode, 'routes'));
+  let canReload = $derived(status?.canReload ?? hasCeiling(status?.uiMode, 'networks'));
 
   let enabledRoutesCount = $derived(routes.filter((r) => r.enabled).length);
   let selectedRoute = $derived(routes.find((r) => r.name === selectedRouteName) ?? null);
@@ -76,14 +77,9 @@
   let filteredRoutes = $derived.by(() => {
     const q = routeFilter.trim().toLowerCase();
     if (!q) return routes;
-    return routes.filter(
-      (r) =>
-        r.name.toLowerCase().includes(q) ||
-        r.protocol.toLowerCase().includes(q) ||
-        r.upstream.toLowerCase().includes(q) ||
-        String(r.port).includes(q),
-    );
+    return routes.filter((r) => matchesQuery(q, r.name, r.protocol, r.upstream, r.port));
   });
+  let routesEmptyMsg = $derived(routes.length === 0 ? 'No routes configured yet.' : 'No routes match this filter.');
 
   let filteredEvents = $derived.by(() => {
     const q = auditFilter.trim().toLowerCase();
@@ -91,16 +87,10 @@
     return [...events].reverse().filter((ev) => {
       if (auditRouteFilter && ev.route !== auditRouteFilter) return false;
       if (st && String(ev.status || '') !== st) return false;
-      if (!q) return true;
-      return (
-        ev.route?.toLowerCase().includes(q) ||
-        ev.source?.toLowerCase().includes(q) ||
-        ev.identity?.toLowerCase().includes(q) ||
-        ev.closeReason?.toLowerCase().includes(q) ||
-        String(ev.status || '').includes(q)
-      );
+      return !q || matchesQuery(q, ev.route, ev.source, ev.identity, ev.closeReason, ev.status || '');
     });
   });
+  let eventsEmptyMsg = $derived(events.length === 0 ? 'No audit events recorded yet.' : 'No events match these filters.');
 
   function applyTheme(pref: ThemePref) {
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -132,11 +122,12 @@
     }
   }
 
-  $effect(() => {
-    if (showAddModal && canManageRoutes) {
-      void loadPeers();
-    }
-  });
+  /** Open the add/edit modal; peers are only fetched when the modal is about to show. */
+  function openRouteModal(route: RouteSummary | null = null) {
+    editingRoute = route;
+    showAddModal = true;
+    if (canManageRoutes) void loadPeers();
+  }
 
   async function refresh() {
     const seq = ++refreshSeq;
@@ -161,9 +152,8 @@
       errorMsg = null;
     } catch (err) {
       if (seq !== refreshSeq) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      errorMsg = msg;
-      if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('unauthorized')) {
+      errorMsg = errorMessage(err);
+      if (isAuthError(err)) {
         status = null;
         fleet = null;
         routes = [];
@@ -177,67 +167,62 @@
     }
   }
 
+  /**
+   * Run a mutation: clear the notice, show the returned notice on success (then
+   * refresh unless `reload` is false), or surface the error. `rethrow` lets the
+   * modal keep itself open and show the error inline.
+   */
+  async function act(fn: () => Promise<string>, { reload = true, rethrow = false } = {}) {
+    noticeMsg = null;
+    try {
+      noticeMsg = await fn();
+    } catch (err) {
+      errorMsg = errorMessage(err);
+      if (rethrow) throw err;
+      return;
+    }
+    if (reload) await refresh();
+  }
+
   async function handleToggle(name: string) {
-    if (pendingToggles[name]) return;
-    pendingToggles = { ...pendingToggles, [name]: true };
-    noticeMsg = null;
+    if (Object.hasOwn(pendingToggles, name)) return;
+    pendingToggles[name] = true;
     try {
-      const res = await api.toggleRoute(name);
-      noticeMsg = `Route "${res.route}" ${res.enabled ? 'enabled' : 'disabled'}.`;
-      await refresh();
-    } catch (err) {
-      errorMsg = err instanceof Error ? err.message : String(err);
+      await act(async () => {
+        const res = await api.toggleRoute(name);
+        return `Route "${res.route}" ${res.enabled ? 'enabled' : 'disabled'}.`;
+      });
     } finally {
-      const next = { ...pendingToggles };
-      delete next[name];
-      pendingToggles = next;
+      delete pendingToggles[name];
     }
   }
 
-  async function handleSaveRoute(input: NewRouteInput, isEdit: boolean) {
-    noticeMsg = null;
-    try {
-      if (isEdit) {
-        await api.updateRoute(input.name, input);
-        noticeMsg = `Updated dynamic route "${input.name}".`;
-      } else {
-        await api.addRoute(input);
-        noticeMsg = `Added dynamic route "${input.name}".`;
-      }
-      editingRoute = null;
-      await refresh();
-    } catch (err) {
-      errorMsg = err instanceof Error ? err.message : String(err);
-      throw err;
-    }
-  }
+  const handleSaveRoute = (input: NewRouteInput, isEdit: boolean) =>
+    act(
+      async () => {
+        if (isEdit) await api.updateRoute(input.name, input);
+        else await api.addRoute(input);
+        editingRoute = null;
+        return `${isEdit ? 'Updated' : 'Added'} dynamic route "${input.name}".`;
+      },
+      { rethrow: true },
+    );
 
-  function handleEditRoute(route: RouteSummary) {
-    editingRoute = route;
-    showAddModal = true;
-  }
-
-  async function handleDeleteRoute(name: string) {
-    noticeMsg = null;
-    try {
+  const handleDeleteRoute = (name: string) =>
+    act(async () => {
       await api.deleteRoute(name);
       if (selectedRouteName === name) selectedRouteName = null;
-      noticeMsg = `Deleted dynamic route "${name}".`;
-      await refresh();
-    } catch (err) {
-      errorMsg = err instanceof Error ? err.message : String(err);
-    }
-  }
+      return `Deleted dynamic route "${name}".`;
+    });
 
-  async function handleReload() {
-    noticeMsg = null;
-    try {
-      await api.reloadTLS();
-      noticeMsg = 'Reloaded declarative config and TLS certificates.';
-    } catch (err) {
-      errorMsg = err instanceof Error ? err.message : String(err);
-    }
-  }
+  const handleReload = () =>
+    act(
+      async () => {
+        await api.reloadTLS();
+        return 'Reloaded declarative config and TLS certificates.';
+      },
+      { reload: false },
+    );
 
   onMount(() => {
     try {
@@ -256,31 +241,47 @@
     };
     mq.addEventListener('change', onSchemeChange);
 
-    refresh();
-    const timer = setInterval(refresh, 5000);
+    // Chain polls so a slow server never has overlapping refreshes in flight.
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      await refresh();
+      if (!stopped) timer = setTimeout(poll, 5000);
+    };
+    void poll();
     return () => {
-      clearInterval(timer);
+      stopped = true;
+      clearTimeout(timer);
       mq.removeEventListener('change', onSchemeChange);
     };
   });
 </script>
 
-{#snippet tabButton(id: Tab, label: string, count?: number)}
+{#snippet tabButton(active: boolean, onselect: () => void, label: string, count?: number)}
   <button
     type="button"
-    onclick={() => (activeTab = id)}
-    aria-pressed={activeTab === id}
-    class="inline-flex h-7 items-center gap-1 rounded-md px-3 text-xs font-medium transition-colors {activeTab === id
+    onclick={onselect}
+    aria-pressed={active}
+    class="inline-flex h-7 items-center gap-1 rounded-md px-3 text-xs font-medium transition-colors {active
       ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
       : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
   >
     {label}
     {#if count !== undefined}
-      <span class="tabular-nums {activeTab === id ? 'text-slate-500 dark:text-zinc-400' : 'text-slate-400 dark:text-zinc-500'}">
+      <span class="tabular-nums {active ? 'text-slate-500 dark:text-zinc-400' : 'text-slate-400 dark:text-zinc-500'}">
         ({count})
       </span>
     {/if}
   </button>
+{/snippet}
+
+{#snippet tabBar(label: string, tabs: Snippet)}
+  <nav
+    class="inline-flex h-9 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-[3px] dark:border-zinc-800 dark:bg-zinc-900"
+    aria-label={label}
+  >
+    {@render tabs()}
+  </nav>
 {/snippet}
 
 <div class="flex min-h-screen flex-col">
@@ -397,30 +398,12 @@
       </section>
 
       <!-- Fleet Tabs -->
+      {#snippet fleetTabs()}
+        {@render tabButton(activeFleetTab === 'topology', () => (activeFleetTab = 'topology'), 'Fleet Topology')}
+        {@render tabButton(activeFleetTab === 'cells', () => (activeFleetTab = 'cells'), 'Cells', fleet?.cells.length ?? 0)}
+      {/snippet}
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="inline-flex h-9 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-1 dark:border-zinc-800 dark:bg-zinc-900">
-          <button
-            type="button"
-            onclick={() => (activeFleetTab = 'topology')}
-            aria-pressed={activeFleetTab === 'topology'}
-            class="inline-flex h-7 items-center gap-1 rounded-md px-3 text-xs font-medium transition-colors {activeFleetTab === 'topology'
-              ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-              : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
-          >
-            Fleet Topology
-          </button>
-          <button
-            type="button"
-            onclick={() => (activeFleetTab = 'cells')}
-            aria-pressed={activeFleetTab === 'cells'}
-            class="inline-flex h-7 items-center gap-1 rounded-md px-3 text-xs font-medium transition-colors {activeFleetTab === 'cells'
-              ? 'bg-white text-slate-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
-              : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
-          >
-            Cells
-            <span class="tabular-nums text-slate-400 dark:text-zinc-500">({fleet?.cells.length ?? 0})</span>
-          </button>
-        </div>
+        {@render tabBar('Fleet views', fleetTabs)}
       </div>
 
       {#if activeFleetTab === 'topology'}
@@ -428,21 +411,15 @@
           <FleetTopologyGraph
             cells={fleet?.cells ?? []}
             selectedCell={selectedCellName}
-            onselect={(c) => (selectedCellName = c.name)}
+            onselect={(c) => (selectedCellName = cellKey(c))}
           />
         </section>
       {:else}
         <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
-            <h2 class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-              Fleet Cells
-            </h2>
+            <h2 class="section-label">Fleet Cells</h2>
             <div class="flex flex-wrap items-center gap-2">
-              <select
-                bind:value={fleetDriverFilter}
-                aria-label="Filter by driver"
-                class="h-8 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
-              >
+              <select bind:value={fleetDriverFilter} aria-label="Filter by driver" class="field field-sm field-select w-36">
                 <option value="">All drivers</option>
                 <option value="tailscale">tailscale</option>
                 <option value="wireguard">wireguard</option>
@@ -450,8 +427,10 @@
               </select>
               <input
                 bind:value={fleetFilter}
-                placeholder="Filter cells or networks..."
-                class="h-8 w-56 rounded-lg border border-slate-300 bg-white px-3 text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+                type="search"
+                aria-label="Filter cells"
+                placeholder="Filter cells or networks…"
+                class="field field-sm w-56 font-sans"
               />
             </div>
           </div>
@@ -468,17 +447,13 @@
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
-                {#each filteredFleetCells as cell (cell.name)}
+                {#each filteredFleetCells as cell (cellKey(cell))}
+                  {@const cid = cellKey(cell)}
+                  {@const safeUrl = safeExternalURL(cell.uiUrl)}
                   <tr
                     tabindex="0"
-                    onclick={() => (selectedCellName = cell.name)}
-                    onkeydown={(e) => {
-                      if ((e.target as HTMLElement)?.closest('a')) return;
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        selectedCellName = cell.name;
-                      }
-                    }}
+                    onclick={() => (selectedCellName = cid)}
+                    onkeydown={onActivateKey(() => (selectedCellName = cid), 'a')}
                     class="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-zinc-800/50"
                   >
                     <td class="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold">
@@ -504,9 +479,9 @@
                     </td>
                     <td class="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums">{cell.peers}</td>
                     <td class="whitespace-nowrap px-4 py-3 text-right">
-                      {#if cell.uiUrl}
+                      {#if safeUrl}
                         <a
-                          href={cell.uiUrl}
+                          href={safeUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           onclick={(e) => e.stopPropagation()}
@@ -532,310 +507,281 @@
         </section>
       {/if}
     {:else}
-    <!-- Cell status strip -->
-    <section
-      aria-label="Cell status"
-      class="grid grid-cols-2 overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-4 dark:border-zinc-800 dark:bg-zinc-900"
-    >
-      <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800 border-r border-b lg:border-b-0">
-        <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Driver</span>
-        <span class="trim-cap font-mono text-[13px] font-semibold whitespace-nowrap">{status?.driver ?? (loading ? '…' : '–')}</span>
-      </div>
-      <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800 border-b lg:border-r lg:border-b-0">
-        <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Status</span>
-        <span class="trim-cap text-[13px] font-semibold whitespace-nowrap {status?.up ? 'text-emerald-700 dark:text-emerald-400' : status ? 'text-red-600 dark:text-red-400' : 'text-slate-400'}">
-          <span class="status-dot {status?.up ? 'bg-emerald-500' : status ? 'bg-red-500' : 'bg-slate-300 dark:bg-zinc-600'}"></span>
-          {status ? (status.up ? 'Connected' : 'Down') : '…'}
-        </span>
-      </div>
-      <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800 border-r">
-        <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Overlay peers</span>
-        <span class="trim-cap font-mono text-[13px] font-semibold whitespace-nowrap tabular-nums">{status?.peers ?? '–'}</span>
-      </div>
-      <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800">
-        <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Active routes</span>
-        <span class="trim-cap font-mono text-[13px] font-semibold whitespace-nowrap tabular-nums">
-          {enabledRoutesCount}<span class="font-normal text-slate-400 dark:text-zinc-500">&nbsp;/&nbsp;{routes.length}</span>
-        </span>
-      </div>
-    </section>
-
-    <!-- View tabs + primary action -->
-    <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-      <nav
-        class="inline-flex h-9 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-[3px] dark:border-zinc-800 dark:bg-zinc-900"
-        aria-label="Dashboard views"
+      <!-- Cell status strip -->
+      <section
+        aria-label="Cell status"
+        class="grid grid-cols-2 overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-4 dark:border-zinc-800 dark:bg-zinc-900"
       >
-        {@render tabButton('topology', 'Topology')}
-        {@render tabButton('routes', 'Routes', routes.length)}
-        {@render tabButton('audit', 'Audit', events.length)}
-      </nav>
-
-      {#if canManageRoutes}
-        <button type="button" onclick={() => (showAddModal = true)} class="btn btn-lg btn-primary">
-          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" stroke-linecap="round" />
-          </svg>
-          Add Route
-        </button>
-      {/if}
-    </div>
-
-    <!-- TOPOLOGY TAB -->
-    {#if activeTab === 'topology'}
-      <section class="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <TopologyGraph
-          {status}
-          {routes}
-          selectedRoute={selectedRouteName}
-          {canToggle}
-          onselect={(r) => (selectedRouteName = r.name)}
-          ontoggle={handleToggle}
-        />
+        <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800 border-r border-b lg:border-b-0">
+          <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Driver</span>
+          <span class="trim-cap font-mono text-[13px] font-semibold whitespace-nowrap">{status?.driver ?? (loading ? '…' : '–')}</span>
+        </div>
+        <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800 border-b lg:border-r lg:border-b-0">
+          <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Status</span>
+          <span class="trim-cap text-[13px] font-semibold whitespace-nowrap {status?.up ? 'text-emerald-700 dark:text-emerald-400' : status ? 'text-red-600 dark:text-red-400' : 'text-slate-400'}">
+            <span class="status-dot {status?.up ? 'bg-emerald-500' : status ? 'bg-red-500' : 'bg-slate-300 dark:bg-zinc-600'}"></span>
+            {status ? (status.up ? 'Connected' : 'Down') : '…'}
+          </span>
+        </div>
+        <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800 border-r">
+          <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Overlay peers</span>
+          <span class="trim-cap font-mono text-[13px] font-semibold whitespace-nowrap tabular-nums">{status?.peers ?? '–'}</span>
+        </div>
+        <div class="flex h-11 items-center justify-between gap-3 border-slate-200 px-4 dark:border-zinc-800">
+          <span class="trim-cap text-xs text-slate-500 dark:text-zinc-400">Active routes</span>
+          <span class="trim-cap font-mono text-[13px] font-semibold whitespace-nowrap tabular-nums">
+            {enabledRoutesCount}<span class="font-normal text-slate-400 dark:text-zinc-500">&nbsp;/&nbsp;{routes.length}</span>
+          </span>
+        </div>
       </section>
-    {/if}
 
-    <!-- ROUTES TAB -->
-    {#if activeTab === 'routes'}
-      <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
-          <h2 class="section-label">Proxy routes</h2>
-          <input
-            bind:value={routeFilter}
-            type="search"
-            aria-label="Filter routes"
-            placeholder="Filter by name, port, upstream…"
-            class="field field-sm w-full font-sans sm:w-64"
+      <!-- View tabs + primary action -->
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+        {#snippet cellTabs()}
+          {@render tabButton(activeTab === 'topology', () => (activeTab = 'topology'), 'Topology')}
+          {@render tabButton(activeTab === 'routes', () => (activeTab = 'routes'), 'Routes', routes.length)}
+          {@render tabButton(activeTab === 'audit', () => (activeTab = 'audit'), 'Audit', events.length)}
+        {/snippet}
+        {@render tabBar('Dashboard views', cellTabs)}
+
+        {#if canManageRoutes}
+          <button type="button" onclick={() => openRouteModal()} class="btn btn-lg btn-primary">
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+            </svg>
+            Add Route
+          </button>
+        {/if}
+      </div>
+
+      <!-- TOPOLOGY TAB -->
+      {#if activeTab === 'topology'}
+        <section class="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <TopologyGraph
+            {status}
+            {routes}
+            selectedRoute={selectedRouteName}
+            {canToggle}
+            onselect={(r) => (selectedRouteName = r.name)}
+            ontoggle={handleToggle}
           />
-        </div>
-
-        <!-- Desktop table -->
-        <div class="hidden overflow-x-auto md:block">
-          <table class="w-full text-left text-xs">
-            <thead class="border-b border-slate-200 bg-slate-50/70 text-[11px] text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/30 dark:text-zinc-400">
-              <tr>
-                <th class="h-9 px-4 font-medium">Route</th>
-                <th class="h-9 px-4 font-medium">Listen</th>
-                <th class="h-9 px-4 font-medium">Upstream</th>
-                <th class="h-9 px-4 font-medium">Auth</th>
-                <th class="h-9 px-4 font-medium">Origin</th>
-                <th class="h-9 px-4 text-right font-medium">Active</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
-              {#each filteredRoutes as route (route.name)}
-                <tr
-                  tabindex="0"
-                  onclick={() => (selectedRouteName = route.name)}
-                  onkeydown={(e) => {
-                    if ((e.target as HTMLElement)?.closest('button')) return;
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      selectedRouteName = route.name;
-                    }
-                  }}
-                  class="cursor-pointer align-middle transition-colors outline-none hover:bg-slate-50 focus-visible:bg-sky-50/60 dark:hover:bg-zinc-800/50 dark:focus-visible:bg-sky-950/30"
-                >
-                  <td class="px-4 py-3 font-mono font-semibold whitespace-nowrap">
-                    <span class="inline-flex items-center gap-2">
-                      <span
-                        class="h-2 w-2 shrink-0 rounded-full {!route.enabled
-                          ? 'bg-slate-300 dark:bg-zinc-600'
-                          : route.reachable === false
-                            ? 'bg-red-500'
-                            : route.reachable === true
-                              ? 'bg-emerald-500'
-                              : 'bg-slate-300 dark:bg-zinc-600'}"
-                        title={!route.enabled
-                          ? 'Disabled'
-                          : route.reachable === false
-                            ? route.probeError || 'Upstream unreachable'
-                            : route.reachable === true
-                              ? 'Upstream reachable'
-                              : 'Reachability unknown'}
-                      ></span>
-                      {route.name}
-                    </span>
-                  </td>
-                  <td class="px-4 py-3 font-mono whitespace-nowrap tabular-nums">{route.protocol}:{route.port}</td>
-                  <td class="px-4 py-3 font-mono text-slate-600 dark:text-zinc-300">
-                    <div class="whitespace-nowrap">{route.upstream}</div>
-                    {#if route.stats}
-                      <div class="mt-0.5 text-[10px] whitespace-nowrap text-slate-400 tabular-nums dark:text-zinc-500">
-                        {route.stats.totalConns.toLocaleString()} reqs, {route.stats.errors.toLocaleString()} errors
-                      </div>
-                    {/if}
-                  </td>
-                  <td class="px-4 py-3 font-mono text-slate-500 dark:text-zinc-400">
-                    <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-                      {route.authMode || 'none'}
-                      {#if route.crowdsec}
-                        <span class="chip chip-sky">crowdsec</span>
-                      {/if}
-                    </span>
-                  </td>
-                  <td class="px-4 py-3">
-                    <span class="chip chip-neutral rounded-full">{route.source}</span>
-                  </td>
-                  <td class="px-4 py-3 text-right">
-                    <div class="inline-flex items-center justify-end">
-                      <RouteSwitch
-                        checked={route.enabled}
-                        disabled={!(route.canToggle ?? canToggle) || Boolean(pendingToggles[route.name])}
-                        label="Toggle route {route.name}"
-                        ontoggle={() => handleToggle(route.name)}
-                      />
-                    </div>
-                  </td>
-                </tr>
-              {:else}
-                <tr>
-                  <td colspan="6" class="px-4 py-10 text-center text-xs text-slate-500 dark:text-zinc-400">
-                    {routes.length === 0 ? 'No routes configured yet.' : 'No routes match this filter.'}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Mobile route cards -->
-        <div class="divide-y divide-slate-200 md:hidden dark:divide-zinc-800">
-          {#each filteredRoutes as route (route.name)}
-            <div
-              role="button"
-              tabindex="0"
-              onclick={() => (selectedRouteName = route.name)}
-              onkeydown={(e) => {
-                if ((e.target as HTMLElement)?.closest('button')) return;
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  selectedRouteName = route.name;
-                }
-              }}
-              class="flex items-center justify-between gap-3 px-4 py-3.5"
-            >
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-2">
-                  <span class="truncate font-mono text-xs font-semibold">{route.name}</span>
-                  <span class="chip chip-neutral">{route.protocol}</span>
-                </div>
-                <div class="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-zinc-400">
-                  :{route.port} → {route.upstream}
-                </div>
-              </div>
-              <RouteSwitch
-                checked={route.enabled}
-                disabled={!(route.canToggle ?? canToggle) || Boolean(pendingToggles[route.name])}
-                label="Toggle route {route.name}"
-                ontoggle={() => handleToggle(route.name)}
-              />
-            </div>
-          {:else}
-            <div class="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
-              {routes.length === 0 ? 'No routes configured yet.' : 'No routes match this filter.'}
-            </div>
-          {/each}
-        </div>
-      </section>
-    {/if}
-
-    <!-- AUDIT LOG TAB -->
-    {#if activeTab === 'audit'}
-      <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
-          <h2 class="section-label">Audit log</h2>
-          <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
-            <select bind:value={auditRouteFilter} aria-label="Filter by route" class="field field-sm field-select sm:w-40">
-              <option value="">All routes</option>
-              {#each routes as r (r.name)}
-                <option value={r.name}>{r.name}</option>
-              {/each}
-            </select>
+        </section>
+      {:else if activeTab === 'routes'}
+        <!-- ROUTES TAB -->
+        <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
+            <h2 class="section-label">Proxy routes</h2>
             <input
-              bind:value={auditStatusFilter}
-              aria-label="Filter by status code"
-              inputmode="numeric"
-              placeholder="Status code"
-              class="field field-sm sm:w-28"
-            />
-            <input
-              bind:value={auditFilter}
+              bind:value={routeFilter}
               type="search"
-              aria-label="Search audit events"
-              placeholder="Search source or identity…"
-              class="field field-sm col-span-2 font-sans sm:w-60"
+              aria-label="Filter routes"
+              placeholder="Filter by name, port, upstream…"
+              class="field field-sm w-full font-sans sm:w-64"
             />
           </div>
-        </div>
 
-        <!-- Desktop audit table -->
-        <div class="hidden overflow-x-auto md:block">
-          <table class="w-full text-left font-mono text-xs">
-            <thead class="border-b border-slate-200 bg-slate-50/70 font-sans text-[11px] text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/30 dark:text-zinc-400">
-              <tr>
-                <th class="h-9 px-4 font-medium">Timestamp</th>
-                <th class="h-9 px-4 font-medium">Route</th>
-                <th class="h-9 px-4 font-medium">Source</th>
-                <th class="h-9 px-4 font-medium">Identity</th>
-                <th class="h-9 px-4 text-right font-medium">Bytes in / out</th>
-                <th class="h-9 px-4 text-right font-medium">Result</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
-              {#each filteredEvents as ev, idx (`${ev.timestamp}-${idx}`)}
-                <tr class="align-middle">
-                  <td class="px-4 py-2.5 whitespace-nowrap text-slate-500 tabular-nums dark:text-zinc-400">{ev.timestamp}</td>
-                  <td class="px-4 py-2.5 font-medium whitespace-nowrap">{ev.route}</td>
-                  <td class="px-4 py-2.5 whitespace-nowrap tabular-nums">{ev.source}</td>
-                  <td class="max-w-56 truncate px-4 py-2.5 {ev.identity ? '' : 'text-slate-400 dark:text-zinc-600'}">{ev.identity || '—'}</td>
-                  <td class="px-4 py-2.5 text-right whitespace-nowrap tabular-nums">
-                    {ev.bytesIn.toLocaleString()} <span class="text-slate-400 dark:text-zinc-600">/</span> {ev.bytesOut.toLocaleString()}
-                  </td>
-                  <td class="px-4 py-2.5 text-right">
-                    <span class="chip {ev.closeReason === 'ok' || ev.closeReason === 'closed' ? 'chip-emerald' : 'chip-red'}">
-                      {ev.status || ev.closeReason || '-'}
-                    </span>
-                  </td>
-                </tr>
-              {:else}
+          <!-- Desktop table -->
+          <div class="hidden overflow-x-auto md:block">
+            <table class="w-full text-left text-xs">
+              <thead class="border-b border-slate-200 bg-slate-50/70 text-[11px] text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/30 dark:text-zinc-400">
                 <tr>
-                  <td colspan="6" class="px-4 py-10 text-center font-sans text-xs text-slate-500 dark:text-zinc-400">
-                    {events.length === 0 ? 'No audit events recorded yet.' : 'No events match these filters.'}
-                  </td>
+                  <th class="h-9 px-4 font-medium">Route</th>
+                  <th class="h-9 px-4 font-medium">Listen</th>
+                  <th class="h-9 px-4 font-medium">Upstream</th>
+                  <th class="h-9 px-4 font-medium">Auth</th>
+                  <th class="h-9 px-4 font-medium">Origin</th>
+                  <th class="h-9 px-4 text-right font-medium">Active</th>
                 </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
+                {#each filteredRoutes as route (route.name)}
+                  {@const health = routeHealth(route)}
+                  <tr
+                    tabindex="0"
+                    onclick={() => (selectedRouteName = route.name)}
+                    onkeydown={onActivateKey(() => (selectedRouteName = route.name), 'button')}
+                    class="cursor-pointer align-middle transition-colors outline-none hover:bg-slate-50 focus-visible:bg-sky-50/60 dark:hover:bg-zinc-800/50 dark:focus-visible:bg-sky-950/30"
+                  >
+                    <td class="px-4 py-3 font-mono font-semibold whitespace-nowrap">
+                      <span class="inline-flex items-center gap-2">
+                          <span
+                          class="h-2 w-2 shrink-0 rounded-full {HEALTH_STYLE[health].bg}"
+                          title={(health === 'down' && route.probeError) || HEALTH_STYLE[health].label}
+                        ></span>
+                        {route.name}
+                      </span>
+                    </td>
+                    <td class="px-4 py-3 font-mono whitespace-nowrap tabular-nums">{route.protocol}:{route.port}</td>
+                    <td class="px-4 py-3 font-mono text-slate-600 dark:text-zinc-300">
+                      <div class="whitespace-nowrap">{route.upstream}</div>
+                      {#if route.stats}
+                        <div class="mt-0.5 text-[10px] whitespace-nowrap text-slate-400 tabular-nums dark:text-zinc-500">
+                          {route.stats.totalConns.toLocaleString()} reqs, {route.stats.errors.toLocaleString()} errors
+                        </div>
+                      {/if}
+                    </td>
+                    <td class="px-4 py-3 font-mono text-slate-500 dark:text-zinc-400">
+                      <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        {route.authMode || 'none'}
+                        {#if route.crowdsec}
+                          <span class="chip chip-sky">crowdsec</span>
+                        {/if}
+                      </span>
+                    </td>
+                    <td class="px-4 py-3">
+                      <span class="chip chip-neutral rounded-full">{route.source}</span>
+                    </td>
+                    <td class="px-4 py-3 text-right">
+                      <div class="inline-flex items-center justify-end">
+                        <RouteSwitch
+                          checked={route.enabled}
+                          disabled={!(route.canToggle ?? canToggle) || Boolean(pendingToggles[route.name])}
+                          label="Toggle route {route.name}"
+                          ontoggle={() => handleToggle(route.name)}
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                {:else}
+                  <tr>
+                    <td colspan="6" class="px-4 py-10 text-center text-xs text-slate-500 dark:text-zinc-400">
+                      {routesEmptyMsg}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
 
-        <!-- Mobile audit cards -->
-        <div class="divide-y divide-slate-200 md:hidden dark:divide-zinc-800">
-          {#each filteredEvents as ev, idx (`${ev.timestamp}-${idx}`)}
-            <div class="space-y-1 px-4 py-3 text-xs">
-              <div class="flex items-center justify-between gap-2">
-                <span class="font-mono font-semibold">{ev.route}</span>
-                <span class="chip {ev.closeReason === 'ok' || ev.closeReason === 'closed' ? 'chip-emerald' : 'chip-red'}">
-                  {ev.status || ev.closeReason || '-'}
-                </span>
+          <!-- Mobile route cards -->
+          <div class="divide-y divide-slate-200 md:hidden dark:divide-zinc-800">
+            {#each filteredRoutes as route (route.name)}
+              <div
+                role="button"
+                tabindex="0"
+                onclick={() => (selectedRouteName = route.name)}
+                onkeydown={onActivateKey(() => (selectedRouteName = route.name), 'button')}
+                class="flex items-center justify-between gap-3 px-4 py-3.5"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span class="truncate font-mono text-xs font-semibold">{route.name}</span>
+                    <span class="chip chip-neutral">{route.protocol}</span>
+                  </div>
+                  <div class="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                    :{route.port} → {route.upstream}
+                  </div>
+                </div>
+                <RouteSwitch
+                  checked={route.enabled}
+                  disabled={!(route.canToggle ?? canToggle) || Boolean(pendingToggles[route.name])}
+                  label="Toggle route {route.name}"
+                  ontoggle={() => handleToggle(route.name)}
+                />
               </div>
-              <div class="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-500 dark:text-zinc-400">
-                <span class="truncate">{ev.source}</span>
-                <span class="shrink-0 tabular-nums">{ev.bytesIn}B / {ev.bytesOut}B</span>
+            {:else}
+              <div class="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
+                {routesEmptyMsg}
               </div>
-              <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
-                <span class="truncate">{ev.identity || 'anonymous'}</span>
-                <span class="shrink-0 font-mono tabular-nums">{ev.timestamp}</span>
-              </div>
+            {/each}
+          </div>
+        </section>
+      {:else}
+        <!-- AUDIT LOG TAB -->
+        <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
+            <h2 class="section-label">Audit log</h2>
+            <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
+              <select bind:value={auditRouteFilter} aria-label="Filter by route" class="field field-sm field-select sm:w-40">
+                <option value="">All routes</option>
+                {#each routes as r (r.name)}
+                  <option value={r.name}>{r.name}</option>
+                {/each}
+              </select>
+              <input
+                bind:value={auditStatusFilter}
+                aria-label="Filter by status code"
+                inputmode="numeric"
+                placeholder="Status code"
+                class="field field-sm sm:w-28"
+              />
+              <input
+                bind:value={auditFilter}
+                type="search"
+                aria-label="Search audit events"
+                placeholder="Search source or identity…"
+                class="field field-sm col-span-2 font-sans sm:w-60"
+              />
             </div>
-          {:else}
-            <div class="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
-              {events.length === 0 ? 'No audit events recorded yet.' : 'No events match these filters.'}
-            </div>
-          {/each}
-        </div>
-      </section>
-    {/if}
+          </div>
+
+          <!-- Desktop audit table -->
+          <div class="hidden overflow-x-auto md:block">
+            <table class="w-full text-left font-mono text-xs">
+              <thead class="border-b border-slate-200 bg-slate-50/70 font-sans text-[11px] text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/30 dark:text-zinc-400">
+                <tr>
+                  <th class="h-9 px-4 font-medium">Timestamp</th>
+                  <th class="h-9 px-4 font-medium">Route</th>
+                  <th class="h-9 px-4 font-medium">Source</th>
+                  <th class="h-9 px-4 font-medium">Identity</th>
+                  <th class="h-9 px-4 text-right font-medium">Bytes in / out</th>
+                  <th class="h-9 px-4 text-right font-medium">Result</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-200 dark:divide-zinc-800">
+                {#each filteredEvents as ev}
+                  <tr class="align-middle">
+                    <td class="px-4 py-2.5 whitespace-nowrap text-slate-500 tabular-nums dark:text-zinc-400">{ev.timestamp}</td>
+                    <td class="px-4 py-2.5 font-medium whitespace-nowrap">{ev.route}</td>
+                    <td class="px-4 py-2.5 whitespace-nowrap tabular-nums">{ev.source}</td>
+                    <td class="max-w-56 truncate px-4 py-2.5 {ev.identity ? '' : 'text-slate-400 dark:text-zinc-600'}">{ev.identity || '—'}</td>
+                    <td class="px-4 py-2.5 text-right whitespace-nowrap tabular-nums">
+                      {ev.bytesIn.toLocaleString()} <span class="text-slate-400 dark:text-zinc-600">/</span> {ev.bytesOut.toLocaleString()}
+                    </td>
+                    <td class="px-4 py-2.5 text-right">
+                      <span class="chip {auditOk(ev) ? 'chip-emerald' : 'chip-red'}">
+                        {ev.status || ev.closeReason || '-'}
+                      </span>
+                    </td>
+                  </tr>
+                {:else}
+                  <tr>
+                    <td colspan="6" class="px-4 py-10 text-center font-sans text-xs text-slate-500 dark:text-zinc-400">
+                      {eventsEmptyMsg}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Mobile audit cards -->
+          <div class="divide-y divide-slate-200 md:hidden dark:divide-zinc-800">
+            {#each filteredEvents as ev}
+              <div class="space-y-1 px-4 py-3 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-mono font-semibold">{ev.route}</span>
+                  <span class="chip {auditOk(ev) ? 'chip-emerald' : 'chip-red'}">
+                    {ev.status || ev.closeReason || '-'}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                  <span class="truncate">{ev.source}</span>
+                  <span class="shrink-0 tabular-nums">{ev.bytesIn}B / {ev.bytesOut}B</span>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
+                  <span class="truncate">{ev.identity || 'anonymous'}</span>
+                  <span class="shrink-0 font-mono tabular-nums">{ev.timestamp}</span>
+                </div>
+              </div>
+            {:else}
+              <div class="p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
+                {eventsEmptyMsg}
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
     {/if}
   </main>
 </div>
@@ -852,7 +798,7 @@
   {canManageRoutes}
   onclose={() => (selectedRouteName = null)}
   ontoggle={handleToggle}
-  onedit={handleEditRoute}
+  onedit={openRouteModal}
   ondelete={handleDeleteRoute}
 />
 
