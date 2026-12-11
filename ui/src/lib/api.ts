@@ -174,56 +174,60 @@ export function hasCeiling(current: UIMode | undefined, required: UIMode): boole
   return (MODE_RANK[current] ?? 0) >= MODE_RANK[required];
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(`${status}: ${message}`);
+    this.status = status;
+  }
+}
+
+export function isAuthError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 401 || err.status === 403);
+}
+
+/**
+ * Fetch a JSON API endpoint. Mutating requests carry the X-Alcatraz-UI CSRF
+ * header; `json` bodies are serialized with the matching Content-Type.
+ */
+async function request<T>(path: string, { method = 'GET', json }: { method?: string; json?: unknown } = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (method !== 'GET') headers['X-Alcatraz-UI'] = '1';
+  if (json !== undefined) headers['Content-Type'] = 'application/json';
+  const signal = typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(8000) : undefined;
+  const res = await fetch(path, {
+    method,
+    headers,
+    signal,
+    body: json === undefined ? undefined : JSON.stringify(json),
+  });
   if (!res.ok) {
-    const msg = (await res.text()).trim() || res.statusText;
-    throw new Error(`${res.status}: ${msg}`);
+    throw new ApiError(res.status, (await res.text()).trim() || res.statusText);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
+
+const routePath = (name: string) => `/api/routes/${encodeURIComponent(name)}`;
 
 export const api = {
   status: () => request<CellStatusResponse>('/api/status'),
   fleet: () => request<FleetSnapshot>('/api/fleet'),
   routes: () => request<{ routes: RouteSummary[] }>('/api/routes'),
   peers: () => request<{ peers: PeerInfo[] }>('/api/peers'),
-  audit: (filter?: AuditFilter) => {
+  audit: (filter: AuditFilter = {}) => {
     const params = new URLSearchParams();
-    if (filter?.route) params.set('route', filter.route);
-    if (filter?.source) params.set('source', filter.source);
-    if (filter?.identity) params.set('identity', filter.identity);
-    if (filter?.status) params.set('status', filter.status);
-    if (filter?.q) params.set('q', filter.q);
+    for (const [key, value] of Object.entries(filter)) {
+      if (value) params.set(key, value);
+    }
     const qs = params.toString();
     return request<{ events: AuditEvent[] }>(qs ? `/api/audit?${qs}` : '/api/audit');
   },
   toggleRoute: (name: string) =>
-    request<{ route: string; enabled: boolean }>(`/api/routes/${encodeURIComponent(name)}/toggle`, {
-      method: 'POST',
-      headers: { 'X-Alcatraz-UI': '1' },
-    }),
-  addRoute: (route: NewRouteInput) =>
-    request<{ route: string }>('/api/routes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Alcatraz-UI': '1' },
-      body: JSON.stringify(route),
-    }),
+    request<{ route: string; enabled: boolean }>(`${routePath(name)}/toggle`, { method: 'POST' }),
+  addRoute: (route: NewRouteInput) => request<{ route: string }>('/api/routes', { method: 'POST', json: route }),
   updateRoute: (name: string, route: NewRouteInput) =>
-    request<{ route: string }>(`/api/routes/${encodeURIComponent(name)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'X-Alcatraz-UI': '1' },
-      body: JSON.stringify(route),
-    }),
-  deleteRoute: (name: string) =>
-    request<void>(`/api/routes/${encodeURIComponent(name)}`, {
-      method: 'DELETE',
-      headers: { 'X-Alcatraz-UI': '1' },
-    }),
-  reloadTLS: () =>
-    request<{ reloaded: boolean }>('/api/cell/reload', {
-      method: 'POST',
-      headers: { 'X-Alcatraz-UI': '1' },
-    }),
+    request<{ route: string }>(routePath(name), { method: 'PUT', json: route }),
+  deleteRoute: (name: string) => request<void>(routePath(name), { method: 'DELETE' }),
+  reloadTLS: () => request<{ reloaded: boolean }>('/api/cell/reload', { method: 'POST' }),
 };

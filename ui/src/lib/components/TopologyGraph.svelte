@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { CellStatusResponse, RouteSummary } from '$lib/api';
+  import { HEALTH_STYLE, bezier, groupByCidr, nodeY as layoutY, onActivateKey, routeHealth, truncate } from '$lib/util';
   import RouteSwitch from './RouteSwitch.svelte';
 
   interface Props {
@@ -17,19 +18,8 @@
 
   // Deduplicate source CIDRs across routes for the left "Trusted Sources" column.
   let sourceNodes = $derived.by(() => {
-    const map = new Map<string, { cidr: string; routes: string[] }>();
-    for (const r of routes) {
-      const cidrs = r.sourceCidrs && r.sourceCidrs.length > 0 ? r.sourceCidrs : ['Local / Configured CIDRs'];
-      for (const cidr of cidrs) {
-        const entry = map.get(cidr) ?? { cidr, routes: [] };
-        entry.routes.push(r.name);
-        map.set(cidr, entry);
-      }
-    }
-    if (map.size === 0) {
-      return [{ cidr: 'Trusted Network', routes: [] }];
-    }
-    return Array.from(map.values()).slice(0, 6);
+    const groups = groupByCidr(routes, 'Local / Configured CIDRs');
+    return groups.length > 0 ? groups.slice(0, 6) : [{ cidr: 'Trusted Network', members: [] }];
   });
 
   let enabledCount = $derived(routes.filter((r) => r.enabled).length);
@@ -43,17 +33,7 @@
   let svgH = $derived(Math.max(300, maxRows * rowH + padY * 2));
   let centerY = $derived(svgH / 2);
 
-  function nodeY(index: number, count: number, totalH: number): number {
-    if (count <= 1) return totalH / 2;
-    const span = (count - 1) * rowH;
-    const start = (totalH - span) / 2;
-    return start + index * rowH;
-  }
-
-  function bezier(x1: number, y1: number, x2: number, y2: number): string {
-    const mx = (x1 + x2) / 2;
-    return `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
-  }
+  const nodeY = (index: number, count: number) => layoutY(index, count, svgH, rowH);
 
   function protoBadgeClass(proto: string): string {
     switch (proto) {
@@ -69,6 +49,14 @@
     }
   }
 </script>
+
+{#snippet connector()}
+  <div class="flex justify-center text-slate-400 dark:text-zinc-600" aria-hidden="true">
+    <svg class="h-5 w-5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M10 3v12m0 0l-4-4m4 4l4-4" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </div>
+{/snippet}
 
 <!-- Desktop Interactive Topology Graph -->
 <div class="hidden md:block">
@@ -106,8 +94,8 @@
 
       <!-- Left edges: Sources -> Cell -->
       {#each sourceNodes as src, i (src.cidr)}
-        {@const sy = nodeY(i, sourceNodes.length, svgH)}
-        {@const active = hoveredRoute ? src.routes.includes(hoveredRoute) : true}
+        {@const sy = nodeY(i, sourceNodes.length)}
+        {@const active = hoveredRoute ? src.members.includes(hoveredRoute) : true}
         <path
           d={bezier(210, sy, 330, centerY)}
           fill="none"
@@ -120,7 +108,7 @@
 
       <!-- Right edges: Cell -> Routes -->
       {#each routes as route, i (route.name)}
-        {@const ry = nodeY(i, routes.length, svgH)}
+        {@const ry = nodeY(i, routes.length)}
         {@const isHighlighted = hoveredRoute === route.name || selectedRoute === route.name}
         <path
           d={bezier(530, centerY, 610, ry)}
@@ -157,7 +145,7 @@
 
       <!-- Left Column: Trusted Source Nodes -->
       {#each sourceNodes as src, i (src.cidr)}
-        {@const sy = nodeY(i, sourceNodes.length, svgH)}
+        {@const sy = nodeY(i, sourceNodes.length)}
         <g transform="translate(20, {sy - 24})">
           <rect
             width="190"
@@ -168,10 +156,10 @@
           />
           <circle cx="18" cy="24" r="4" class="fill-sky-600 dark:fill-sky-400" />
           <text x="32" y="21" class="fill-slate-800 font-mono text-[11px] font-semibold dark:fill-zinc-100">
-            {src.cidr.length > 20 ? src.cidr.slice(0, 19) + '…' : src.cidr}
+            {truncate(src.cidr, 20)}
           </text>
           <text x="32" y="36" class="fill-slate-500 text-[10px] dark:fill-zinc-400">
-            {src.routes.length} {src.routes.length === 1 ? 'route' : 'routes'}
+            {src.members.length} {src.members.length === 1 ? 'route' : 'routes'}
           </text>
         </g>
       {/each}
@@ -212,7 +200,7 @@
 
       <!-- Right Column: Interactive Route / Upstream Nodes -->
       {#each routes as route, i (route.name)}
-        {@const ry = nodeY(i, routes.length, svgH)}
+        {@const ry = nodeY(i, routes.length)}
         {@const isSelected = selectedRoute === route.name}
         <g
           transform="translate(610, {ry - 28})"
@@ -223,12 +211,7 @@
           onmouseenter={() => (hoveredRoute = route.name)}
           onmouseleave={() => (hoveredRoute = null)}
           onclick={() => onselect(route)}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onselect(route);
-            }
-          }}
+          onkeydown={onActivateKey(() => onselect(route))}
         >
           <rect
             width="290"
@@ -244,15 +227,11 @@
             cx="16"
             cy="20"
             r="4.5"
-            class={!route.enabled
-              ? 'fill-slate-300 dark:fill-zinc-600'
-              : route.reachable === false
-                ? 'fill-red-500'
-                : 'fill-emerald-500'}
+            class={HEALTH_STYLE[routeHealth(route, 'up')].fill}
           />
           <!-- Route name -->
           <text x="28" y="24" class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100">
-            {route.name.length > 26 ? route.name.slice(0, 25) + '…' : route.name}
+            {truncate(route.name, 26)}
           </text>
           <!-- Protocol pill -->
           <rect
@@ -274,7 +253,7 @@
           </text>
           <!-- Upstream target -->
           <text x="28" y="43" class="fill-slate-500 font-mono text-[10px] dark:fill-zinc-400">
-            {route.upstream.length > 30 ? route.upstream.slice(0, 29) + '…' : route.upstream}
+            {truncate(route.upstream, 30)}
           </text>
           <!-- Auth mode tag -->
           {#if route.authMode && route.authMode !== 'none'}
@@ -324,12 +303,7 @@
     </div>
   </div>
 
-  <!-- Connector -->
-  <div class="flex justify-center text-slate-400 dark:text-zinc-600" aria-hidden="true">
-    <svg class="h-5 w-5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
-      <path d="M10 3v12m0 0l-4-4m4 4l4-4" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  </div>
+  {@render connector()}
 
   <!-- Alcatraz Cell Hub Card -->
   <div class="rounded-xl border-2 border-sky-600/50 bg-white p-4 dark:border-sky-500/50 dark:bg-zinc-900">
@@ -349,12 +323,7 @@
     </div>
   </div>
 
-  <!-- Connector -->
-  <div class="flex justify-center text-slate-400 dark:text-zinc-600" aria-hidden="true">
-    <svg class="h-5 w-5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
-      <path d="M10 3v12m0 0l-4-4m4 4l4-4" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  </div>
+  {@render connector()}
 
   <!-- Route Upstream Cards -->
   <div class="space-y-2">
@@ -366,12 +335,7 @@
         role="button"
         tabindex="0"
         onclick={() => onselect(route)}
-        onkeydown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onselect(route);
-          }
-        }}
+        onkeydown={onActivateKey(() => onselect(route), 'button')}
         class="flex items-center justify-between gap-3 rounded-xl border bg-white p-3.5 transition-colors dark:bg-zinc-900 {selectedRoute ===
         route.name
           ? 'border-sky-600 dark:border-sky-400'

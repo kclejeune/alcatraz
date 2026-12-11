@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { FleetCellSummary } from '$lib/api';
+  import { bezier, cellKey, groupByCidr, nodeY as layoutY, onActivateKey, truncate } from '$lib/util';
 
   interface Props {
     cells: FleetCellSummary[];
@@ -11,44 +12,27 @@
 
   let hoveredCell = $state<string | null>(null);
 
+  const networkId = (c: FleetCellSummary) => c.overlayNetwork || c.driver || 'overlay';
+
   // Left column: deduplicated trusted source CIDRs across all cells.
   let sourceNodes = $derived.by(() => {
-    const map = new Map<string, { cidr: string; cells: string[] }>();
-    for (const c of cells) {
-      const cidrs = c.sourceCidrs && c.sourceCidrs.length > 0 ? c.sourceCidrs : ['Configured CIDRs'];
-      for (const cidr of cidrs) {
-        const entry = map.get(cidr) ?? { cidr, cells: [] };
-        if (!entry.cells.includes(c.name)) entry.cells.push(c.name);
-        map.set(cidr, entry);
-      }
-    }
-    if (map.size === 0) {
-      return [{ cidr: 'Trusted Networks', cells: [] }];
-    }
-    return Array.from(map.values()).slice(0, 8);
+    const groups = groupByCidr(
+      cells.map((c) => ({ name: cellKey(c), sourceCidrs: c.sourceCidrs })),
+      'Configured CIDRs',
+    );
+    return groups.length > 0 ? groups.slice(0, 8) : [{ cidr: 'Trusted Networks', members: [] }];
   });
 
   // Right column: overlay networks grouped by overlayNetwork (or driver).
   let networkNodes = $derived.by(() => {
-    const map = new Map<
-      string,
-      { id: string; driver: string; cells: string[]; peers: number; routesActive: number; routesTotal: number }
-    >();
+    const map = new Map<string, { id: string; cells: string[]; routesActive: number; routesTotal: number }>();
     for (const c of cells) {
-      const id = c.overlayNetwork || c.driver || 'overlay';
-      const entry = map.get(id) ?? {
-        id,
-        driver: c.driver,
-        cells: [],
-        peers: 0,
-        routesActive: 0,
-        routesTotal: 0,
-      };
+      const id = networkId(c);
+      let entry = map.get(id);
+      if (!entry) map.set(id, (entry = { id, cells: [], routesActive: 0, routesTotal: 0 }));
       entry.cells.push(c.name);
-      entry.peers += c.peers;
       entry.routesActive += c.routesActive;
       entry.routesTotal += c.routesTotal;
-      map.set(id, entry);
     }
     return Array.from(map.values());
   });
@@ -60,21 +44,27 @@
   let maxRows = $derived(Math.max(sourceNodes.length, cells.length, networkNodes.length, 2));
   let svgH = $derived(Math.max(300, maxRows * rowH + padY * 2));
 
-  function nodeY(index: number, count: number, totalH: number): number {
-    if (count <= 1) return totalH / 2;
-    const span = (count - 1) * rowH;
-    const start = (totalH - span) / 2;
-    return start + index * rowH;
-  }
+  const nodeY = (index: number, count: number) => layoutY(index, count, svgH, rowH);
 
-  function bezier(x1: number, y1: number, x2: number, y2: number): string {
-    const mx = (x1 + x2) / 2;
-    return `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
-  }
+  // Edge endpoints resolved once per data/layout change instead of per render pass.
+  let sourceEdges = $derived.by(() => {
+    const cellIndex = new Map(cells.map((c, i) => [cellKey(c), i]));
+    return sourceNodes.flatMap((src, si) =>
+      src.members.map((id) => ({
+        key: `${src.cidr}|${id}`,
+        cell: id,
+        d: bezier(210, nodeY(si, sourceNodes.length), 330, nodeY(cellIndex.get(id) ?? 0, cells.length)),
+      })),
+    );
+  });
 
-  function truncate(s: string, max: number): string {
-    return s.length > max ? s.slice(0, max - 1) + '…' : s;
-  }
+  let networkEdges = $derived.by(() => {
+    const netIndex = new Map(networkNodes.map((n, i) => [n.id, i]));
+    return cells.map((cell, ci) => ({
+      cell,
+      d: bezier(580, nodeY(ci, cells.length), 690, nodeY(netIndex.get(networkId(cell)) ?? 0, networkNodes.length)),
+    }));
+  });
 </script>
 
 <!-- Desktop Interactive Fleet Topology -->
@@ -112,49 +102,38 @@
       </text>
 
       <!-- Left edges: Source CIDRs -> Cells -->
-      {#each sourceNodes as src, si (src.cidr)}
-        {@const sy = nodeY(si, sourceNodes.length, svgH)}
-        {#each cells as cell, ci (cell.name)}
-          {#if src.cells.includes(cell.name)}
-            {@const cy = nodeY(ci, cells.length, svgH)}
-            {@const active = hoveredCell ? hoveredCell === cell.name : true}
-            <path
-              d={bezier(210, sy, 330, cy)}
-              fill="none"
-              stroke-width={active ? 1.85 : 1}
-              class={active
-                ? 'stroke-sky-600/65 transition-all dark:stroke-sky-400/65'
-                : 'stroke-slate-300/50 transition-all dark:stroke-zinc-700/50'}
-            />
-          {/if}
-        {/each}
+      {#each sourceEdges as edge (edge.key)}
+        {@const active = hoveredCell ? hoveredCell === edge.cell : true}
+        <path
+          d={edge.d}
+          fill="none"
+          stroke-width={active ? 1.85 : 1}
+          class={active
+            ? 'stroke-sky-600/65 transition-all dark:stroke-sky-400/65'
+            : 'stroke-slate-300/50 transition-all dark:stroke-zinc-700/50'}
+        />
       {/each}
 
       <!-- Right edges: Cells -> Overlay Networks -->
-      {#each cells as cell, ci (cell.name)}
-        {@const cy = nodeY(ci, cells.length, svgH)}
-        {@const netId = cell.overlayNetwork || cell.driver || 'overlay'}
-        {@const ni = networkNodes.findIndex((n) => n.id === netId)}
-        {#if ni >= 0}
-          {@const ny = nodeY(ni, networkNodes.length, svgH)}
-          {@const isHighlighted = hoveredCell === cell.name || selectedCell === cell.name}
-          <path
-            d={bezier(580, cy, 690, ny)}
-            fill="none"
-            stroke-width={isHighlighted ? 2.5 : cell.up ? 1.85 : 1.25}
-            stroke-dasharray={cell.up ? undefined : '5 5'}
-            class={cell.up
-              ? isHighlighted
-                ? 'stroke-emerald-500 transition-all dark:stroke-emerald-400'
-                : 'stroke-sky-600/75 transition-all dark:stroke-sky-400/75'
-              : 'stroke-red-400/70 transition-all dark:stroke-red-500/60'}
-          />
-        {/if}
+      {#each networkEdges as { cell, d } (cellKey(cell))}
+        {@const cid = cellKey(cell)}
+        {@const isHighlighted = hoveredCell === cid || selectedCell === cid}
+        <path
+          {d}
+          fill="none"
+          stroke-width={isHighlighted ? 2.5 : cell.up ? 1.85 : 1.25}
+          stroke-dasharray={cell.up ? undefined : '5 5'}
+          class={cell.up
+            ? isHighlighted
+              ? 'stroke-emerald-500 transition-all dark:stroke-emerald-400'
+              : 'stroke-sky-600/75 transition-all dark:stroke-sky-400/75'
+            : 'stroke-red-400/70 transition-all dark:stroke-red-500/60'}
+        />
       {/each}
 
       <!-- Left Column: Source CIDR Nodes -->
       {#each sourceNodes as src, i (src.cidr)}
-        {@const sy = nodeY(i, sourceNodes.length, svgH)}
+        {@const sy = nodeY(i, sourceNodes.length)}
         <g transform="translate(20, {sy - 24})">
           <rect
             width="190"
@@ -168,30 +147,26 @@
             {truncate(src.cidr, 20)}
           </text>
           <text x="32" y="36" class="fill-slate-500 text-[10px] dark:fill-zinc-400">
-            {src.cells.length} {src.cells.length === 1 ? 'cell' : 'cells'}
+            {src.members.length} {src.members.length === 1 ? 'cell' : 'cells'}
           </text>
         </g>
       {/each}
 
       <!-- Center Column: Interactive Cell Nodes -->
-      {#each cells as cell, i (cell.name)}
-        {@const cy = nodeY(i, cells.length, svgH)}
-        {@const isSelected = selectedCell === cell.name}
+      {#each cells as cell, i (cellKey(cell))}
+        {@const cid = cellKey(cell)}
+        {@const cy = nodeY(i, cells.length)}
+        {@const isSelected = selectedCell === cid}
         <g
           transform="translate(330, {cy - 28})"
           class="cursor-pointer outline-none focus-visible:outline-2 focus-visible:outline-sky-500"
           role="button"
           tabindex="0"
           aria-label="Inspect cell {cell.name}"
-          onmouseenter={() => (hoveredCell = cell.name)}
+          onmouseenter={() => (hoveredCell = cid)}
           onmouseleave={() => (hoveredCell = null)}
           onclick={() => onselect(cell)}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onselect(cell);
-            }
-          }}
+          onkeydown={onActivateKey(() => onselect(cell))}
         >
           <rect
             width="250"
@@ -233,7 +208,7 @@
 
       <!-- Right Column: Overlay Network Nodes -->
       {#each networkNodes as net, i (net.id)}
-        {@const ny = nodeY(i, networkNodes.length, svgH)}
+        {@const ny = nodeY(i, networkNodes.length)}
         <g transform="translate(690, {ny - 26})">
           <rect
             width="230"
@@ -272,7 +247,7 @@
 
 <!-- Mobile Vertical Fleet Stack -->
 <div class="space-y-3 md:hidden">
-  {#each cells as cell (cell.name)}
+  {#each cells as cell (cellKey(cell))}
     <button
       type="button"
       onclick={() => onselect(cell)}
