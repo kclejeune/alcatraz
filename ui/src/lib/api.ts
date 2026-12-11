@@ -1,6 +1,7 @@
 export type UIMode = 'off' | 'toggle' | 'routes' | 'networks' | 'admin';
 
 export interface CellStatusResponse {
+  mode?: 'cell' | 'fleet';
   cell: string;
   role: string;
   driver: string;
@@ -13,6 +14,59 @@ export interface CellStatusResponse {
   aclsEnabled?: boolean;
   canCreateRoute?: boolean;
   canReload?: boolean;
+}
+
+export interface FleetRouteBrief {
+  name: string;
+  protocol: string;
+  port: number;
+  upstream: string;
+  enabled: boolean;
+  authMode?: string;
+  hosts?: string[];
+  paths?: string[];
+  crowdsec?: boolean;
+  reachable?: boolean;
+  probeError?: string;
+}
+
+export interface FleetCellSummary {
+  name: string;
+  namespace?: string;
+  driver: string;
+  role: string;
+  overlayNetwork?: string;
+  uiUrl?: string;
+  up: boolean;
+  nodeName?: string;
+  peers: number;
+  routesTotal: number;
+  routesActive: number;
+  reachableRoutes: number;
+  unreachableRoutes: number;
+  totalConns: number;
+  totalErrors: number;
+  sourceCidrs?: string[];
+  routes?: FleetRouteBrief[];
+  lastChecked: string;
+  error?: string;
+}
+
+export interface FleetTotals {
+  cells: number;
+  cellsUp: number;
+  routesActive: number;
+  routesTotal: number;
+  peers: number;
+  totalConns: number;
+  totalErrors: number;
+}
+
+export interface FleetSnapshot {
+  mode: 'fleet';
+  cells: FleetCellSummary[];
+  totals: FleetTotals;
+  generatedAt: string;
 }
 
 export interface RouteStats {
@@ -132,6 +186,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   status: () => request<CellStatusResponse>('/api/status'),
+  fleet: () => request<FleetSnapshot>('/api/fleet'),
   routes: () => request<{ routes: RouteSummary[] }>('/api/routes'),
   peers: () => request<{ peers: PeerInfo[] }>('/api/peers'),
   audit: (filter?: AuditFilter) => {

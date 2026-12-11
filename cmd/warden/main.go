@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -12,6 +14,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/fleet"
+	"github.com/kclejeune/alcatraz/internal/secrets"
 	"github.com/kclejeune/alcatraz/internal/warden"
 )
 
@@ -103,10 +107,11 @@ func main() {
 		BoolVar(&deregister, "deregister-job", false, "Render the persistent-cell deregister Job")
 
 	var (
-		kubeconfig string
-		namespaces []string
-		runImage   string
-		resync     time.Duration
+		kubeconfig  string
+		namespaces  []string
+		runImage    string
+		resync      time.Duration
+		fleetListen string
 	)
 	runCmd := &cobra.Command{
 		Use:   "run",
@@ -125,6 +130,20 @@ func main() {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 			defer stop()
+
+			if fleetListen != "" {
+				fleetSrv := fleet.NewServer(ctrl, nil, nil, nil, logger)
+				serveFleet, stopFleet, err := fleetSrv.Start(ctx, fleetListen, nil)
+				if err != nil {
+					return err
+				}
+				defer stopFleet()
+				go func() {
+					if err := serveFleet(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+						logger.Warn("fleet dashboard error", "error", err)
+					}
+				}()
+			}
 			return ctrl.Run(ctx)
 		},
 	}
@@ -134,8 +153,49 @@ func main() {
 		StringSliceVar(&namespaces, "namespaces", nil, "Namespaces to watch (empty watches all namespaces)")
 	runCmd.Flags().StringVar(&runImage, "image", warden.DefaultCellImage, "Cell container image")
 	runCmd.Flags().DurationVar(&resync, "resync", 30*time.Second, "Reconciliation resync interval")
+	runCmd.Flags().
+		StringVar(&fleetListen, "fleet-listen", "", "Optional address:port to serve the read-only Fleet Dashboard over watched Cell CRs")
 
-	root.AddCommand(runCmd, renderCmd, &cobra.Command{
+	var (
+		fleetConfigPath string
+		fleetSecretsDir string
+	)
+	fleetCmd := &cobra.Command{
+		Use:   "fleet",
+		Short: "Run the standalone read-only multi-cell Fleet Dashboard",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if fleetConfigPath == "" {
+				return fmt.Errorf("--config is required")
+			}
+			cfg, err := fleet.LoadConfig(fleetConfigPath)
+			if err != nil {
+				return err
+			}
+			logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+			resolver := secrets.NewFileResolver(fleetSecretsDir)
+			src := fleet.NewPollingSource(cfg.Cells, resolver, nil)
+			srv := fleet.NewServer(src, cfg.Sources, cfg.Auth, cfg.TLS, logger)
+
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
+			serveFleet, stopFleet, err := srv.Start(ctx, cfg.ListenAddr(), resolver)
+			if err != nil {
+				return err
+			}
+			go func() {
+				<-ctx.Done()
+				stopFleet()
+			}()
+			if err := serveFleet(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return err
+			}
+			return nil
+		},
+	}
+	fleetCmd.Flags().StringVarP(&fleetConfigPath, "config", "c", "", "Path to fleet YAML config")
+	fleetCmd.Flags().StringVar(&fleetSecretsDir, "secrets-dir", "", "Directory for secret files")
+
+	root.AddCommand(runCmd, renderCmd, fleetCmd, &cobra.Command{
 		Use:   "version",
 		Short: "Print warden version",
 		Run:   func(_ *cobra.Command, _ []string) { fmt.Println(version) },

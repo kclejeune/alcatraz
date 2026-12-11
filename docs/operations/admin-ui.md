@@ -137,3 +137,51 @@ with filters by route, HTTP status code, source IP, and authenticated identity (
 
 ![Alcatraz Admin UI audit log](../images/ui/audit-log-light.png#gh-light-mode-only)
 ![Alcatraz Admin UI audit log](../images/ui/audit-log-dark.png#gh-dark-mode-only)
+
+## Multi-cell Fleet Dashboard
+
+When running multiple isolated cells across different overlay networks (Tailscale, WireGuard,
+NetBird), `warden` can serve a read-only **Fleet Dashboard** using the same embedded UI. Each cell
+keeps its own Admin UI, ACLs, and permission ceiling — the fleet view aggregates status and routes
+and links directly into each cell's UI.
+
+### Kubernetes (`warden run --fleet-listen`)
+
+Pass `--fleet-listen` to `warden run` to serve the read-only Fleet Dashboard over all watched
+`Cell` resources:
+
+```bash
+warden run --namespaces alcatraz-cells --fleet-listen 127.0.0.1:9090
+```
+
+Set the optional `alcatraz.kclj.io/ui-url` annotation on a `Cell` resource to enable direct
+**Open Cell Admin UI** links from the fleet view.
+
+### Standalone (`warden fleet --config`)
+
+For NixOS, Docker Compose, or multi-host deployments, run `warden fleet` with a YAML config listing
+each cell's Admin UI endpoint:
+
+```yaml
+listen:
+  address: 127.0.0.1
+  port: 9090
+sources:
+  cidrs: ["192.168.10.0/24"]
+cells:
+  - name: partner-dmz
+    network: partner.ts.net
+    apiURL: https://192.168.50.10:9091
+    uiURL: https://partner-dmz.home.arpa:9091
+    tokenRef: { name: partner-ui-token }
+  - name: homelab-nb
+    network: homelab.netbird.selfhosted
+    apiURL: https://192.168.50.11:9091
+    uiURL: https://homelab-nb.home.arpa:9091
+```
+
+![Alcatraz Fleet Topology view](../images/ui/fleet-topology-light.png#gh-light-mode-only)
+![Alcatraz Fleet Topology view](../images/ui/fleet-topology-dark.png#gh-dark-mode-only)
+
+![Alcatraz Fleet Cells table](../images/ui/fleet-cells-light.png#gh-light-mode-only)
+![Alcatraz Fleet Cells table](../images/ui/fleet-cells-dark.png#gh-dark-mode-only)
