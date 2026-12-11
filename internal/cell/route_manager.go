@@ -81,10 +81,11 @@ type routeManager struct {
 	prober       *upstreamProber
 	logger       *slog.Logger
 
-	mu       sync.Mutex
-	stopped  bool
-	groups   map[routeGroupKey]*activeGroup
-	bouncers map[string]*source.CrowdSecBouncer
+	mu           sync.Mutex
+	stopped      bool
+	groups       map[routeGroupKey]*activeGroup
+	bouncers     map[string]*source.CrowdSecBouncer
+	groupBouncer map[routeGroupKey][]string
 }
 
 // ReloadConfig hot-reloads the declarative Cell configuration (routes and source policies) and
@@ -270,13 +271,14 @@ func (rm *routeManager) reconcileStateLocked(
 					rm.logger.Error("rollback group failed", "port", rk.port, "error", rbErr)
 				}
 			}
+			rm.pruneUnusedBouncersLocked()
 			return err
 		}
 		rm.groups[k] = ag
 		started = append(started, k)
 	}
 	rm.cfg = candCfg
-	rm.pruneUnusedBouncersLocked(desired, candCfg.Spec.Sources)
+	rm.pruneUnusedBouncersLocked()
 	if rm.prober != nil {
 		var probeRoutes []v1alpha1.RouteSpec
 		for _, k := range order {
@@ -291,32 +293,28 @@ func (rm *routeManager) reconcileStateLocked(
 	return nil
 }
 
-func crowdsecBouncerKey(cs *v1alpha1.CrowdSecConfig) string {
+func crowdsecBouncerKey(lapiURL string, apiKey []byte) string {
+	sum := sha256.Sum256(apiKey)
 	return fmt.Sprintf(
-		"%s|%s|%s",
-		strings.TrimRight(strings.TrimSpace(cs.LAPIURL), "/"),
-		cs.APIKeyRef.Name,
-		cs.APIKeyRef.Key,
+		"%s|%s",
+		strings.TrimRight(strings.TrimSpace(lapiURL), "/"),
+		hex.EncodeToString(sum[:]),
 	)
 }
 
-func (rm *routeManager) pruneUnusedBouncersLocked(
-	desired map[routeGroupKey][]groupEntry,
-	cellSources *v1alpha1.SourcePolicy,
-) {
+func (rm *routeManager) pruneUnusedBouncersLocked() {
 	if len(rm.bouncers) == 0 {
 		return
 	}
 	activeKeys := make(map[string]struct{})
-	for _, entries := range desired {
-		for _, e := range entries {
-			if !e.Enabled {
-				continue
-			}
-			eff := e.Route.EffectiveSources(cellSources)
-			if eff != nil && eff.CrowdSec != nil && eff.CrowdSec.Enabled {
-				activeKeys[crowdsecBouncerKey(eff.CrowdSec)] = struct{}{}
-			}
+	for k := range rm.groups {
+		for _, bk := range rm.groupBouncer[k] {
+			activeKeys[bk] = struct{}{}
+		}
+	}
+	for k := range rm.groupBouncer {
+		if _, ok := rm.groups[k]; !ok {
+			delete(rm.groupBouncer, k)
 		}
 	}
 	for k, b := range rm.bouncers {
@@ -328,6 +326,7 @@ func (rm *routeManager) pruneUnusedBouncersLocked(
 }
 
 func (rm *routeManager) getOrCreateBouncerLocked(
+	groupKey routeGroupKey,
 	cs *v1alpha1.CrowdSecConfig,
 ) (*source.CrowdSecBouncer, error) {
 	if cs == nil || !cs.Enabled {
@@ -336,13 +335,17 @@ func (rm *routeManager) getOrCreateBouncerLocked(
 	if rm.bouncers == nil {
 		rm.bouncers = make(map[string]*source.CrowdSecBouncer)
 	}
-	key := crowdsecBouncerKey(cs)
-	if existing, ok := rm.bouncers[key]; ok {
-		return existing, nil
+	if rm.groupBouncer == nil {
+		rm.groupBouncer = make(map[routeGroupKey][]string)
 	}
 	apiKeyBytes, err := rm.resolver.Resolve(cs.APIKeyRef)
 	if err != nil {
 		return nil, fmt.Errorf("crowdsec apiKeyRef: %w", err)
+	}
+	key := crowdsecBouncerKey(cs.LAPIURL, apiKeyBytes)
+	rm.groupBouncer[groupKey] = append(rm.groupBouncer[groupKey], key)
+	if existing, ok := rm.bouncers[key]; ok {
+		return existing, nil
 	}
 	b, err := source.NewCrowdSecBouncer(cs, string(apiKeyBytes), nil, rm.logger)
 	if err != nil {
@@ -365,13 +368,17 @@ func (rm *routeManager) startGroupLocked(
 		entries:     entries,
 		cancel:      cancel,
 	}
+	if rm.groupBouncer != nil {
+		delete(rm.groupBouncer, key)
+	}
 	var err error
 	if len(entries) == 1 {
-		err = rm.startSingleLocked(groupCtx, cfg, ag, entries[0].Route)
+		err = rm.startSingleLocked(groupCtx, cfg, ag, key, entries[0].Route)
 	} else {
 		err = rm.startSharedGroupLocked(groupCtx, cfg, ag, key, entries)
 	}
 	if err != nil {
+		delete(rm.groupBouncer, key)
 		ag.stop()
 		return nil, err
 	}
@@ -447,6 +454,7 @@ func (rm *routeManager) startSingleLocked(
 	runCtx context.Context,
 	cfg *v1alpha1.Cell,
 	ag *activeGroup,
+	key routeGroupKey,
 	r v1alpha1.RouteSpec,
 ) error {
 	effSources := r.EffectiveSources(cfg.Spec.Sources)
@@ -562,7 +570,7 @@ func (rm *routeManager) startSingleLocked(
 			return err
 		}
 		if effSources != nil && effSources.CrowdSec != nil && effSources.CrowdSec.Enabled {
-			b, err := rm.getOrCreateBouncerLocked(effSources.CrowdSec)
+			b, err := rm.getOrCreateBouncerLocked(key, effSources.CrowdSec)
 			if err != nil {
 				_ = l7Route.Close()
 				return fmt.Errorf("route %q: %w", r.Name, err)
@@ -824,7 +832,7 @@ func (rm *routeManager) startSharedL7Locked(
 			return err
 		}
 		if effSources != nil && effSources.CrowdSec != nil && effSources.CrowdSec.Enabled {
-			b, err := rm.getOrCreateBouncerLocked(effSources.CrowdSec)
+			b, err := rm.getOrCreateBouncerLocked(key, effSources.CrowdSec)
 			if err != nil {
 				_ = l7.Close()
 				cleanupAll()

@@ -150,11 +150,17 @@ func hostsOverlap(a, b []string) bool {
 	if len(a) == 0 || len(b) == 0 {
 		return true
 	}
+	norm := func(h string) string {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if host, _, err := net.SplitHostPort(h); err == nil {
+			h = host
+		}
+		return strings.TrimSuffix(h, ".")
+	}
 	for _, ha := range a {
-		na := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ha)), ".")
+		na := norm(ha)
 		for _, hb := range b {
-			nb := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hb)), ".")
-			if na == nb {
+			if na == norm(hb) {
 				return true
 			}
 		}

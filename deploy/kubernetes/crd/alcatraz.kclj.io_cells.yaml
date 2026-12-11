@@ -92,7 +92,30 @@ spec:
                   x-kubernetes-preserve-unknown-fields: true
                 sources:
                   type: object
-                  x-kubernetes-preserve-unknown-fields: true
+                  properties:
+                    cidrs:
+                      type: array
+                      items: { type: string }
+                    proxyProtocol:
+                      type: object
+                      properties:
+                        version: { type: string }
+                        trustedProxies:
+                          type: array
+                          items: { type: string }
+                    crowdsec:
+                      type: object
+                      properties:
+                        enabled: { type: boolean }
+                        lapiURL: { type: string }
+                        apiKeyRef:
+                          type: object
+                          required: [name]
+                          properties:
+                            name: { type: string }
+                            key: { type: string }
+                        pollInterval: { type: string }
+                        failClosed: { type: boolean }
                 exposure:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
@@ -132,10 +155,38 @@ spec:
                   items:
                     type: object
                     required: [name, listen, upstream, auth]
-                    x-kubernetes-preserve-unknown-fields: true
                     properties:
                       name: { type: string }
                       enabled: { type: boolean }
+                      sources:
+                        type: object
+                        properties:
+                          cidrs:
+                            type: array
+                            items: { type: string }
+                          proxyProtocol:
+                            type: object
+                            properties:
+                              version: { type: string }
+                              trustedProxies:
+                                type: array
+                                items: { type: string }
+                          crowdsec:
+                            type: object
+                            properties:
+                              enabled: { type: boolean }
+                              lapiURL: { type: string }
+                              apiKeyRef:
+                                type: object
+                                required: [name]
+                                properties:
+                                  name: { type: string }
+                                  key: { type: string }
+                              pollInterval: { type: string }
+                              failClosed: { type: boolean }
+                      limits:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
                       listen:
                         type: object
                         required: [port, protocol]

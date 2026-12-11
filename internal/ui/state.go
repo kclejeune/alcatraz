@@ -189,16 +189,32 @@ func (s *Store) Snapshot() State {
 
 // ToggleRoute flips the enabled state of routeName, reconciles it live, and persists atomically.
 func (s *Store) ToggleRoute(routeName string, defaultEnabled bool) (bool, error) {
+	return s.ToggleRouteValidated(routeName, func(State) (bool, error) {
+		return defaultEnabled, nil
+	})
+}
+
+// ToggleRouteValidated authorizes/resolves defaultEnabled under the mutation lock, flips the
+// enabled state of routeName, reconciles it live, and persists atomically.
+func (s *Store) ToggleRouteValidated(
+	routeName string,
+	prepare func(snap State) (defaultEnabled bool, err error),
+) (bool, error) {
 	s.mutateMu.Lock()
 	defer s.mutateMu.Unlock()
 
 	s.mu.RLock()
 	prev := s.cloneLocked()
+	s.mu.RUnlock()
+
+	defaultEnabled, err := prepare(prev)
+	if err != nil {
+		return false, err
+	}
 	cur := defaultEnabled
-	if v, ok := s.state.RouteToggles[routeName]; ok {
+	if v, ok := prev.RouteToggles[routeName]; ok {
 		cur = v
 	}
-	s.mu.RUnlock()
 
 	next := !cur
 	cand := cloneState(prev)
@@ -263,8 +279,23 @@ func (s *Store) UpsertDynamicRouteValidated(
 
 // DeleteDynamicRoute removes a UI-managed route by name atomically. Returns false if not found.
 func (s *Store) DeleteDynamicRoute(name string) (bool, error) {
+	return s.DeleteDynamicRouteValidated(name, nil)
+}
+
+// DeleteDynamicRouteValidated checks authorize under the mutation lock, then removes a UI-managed
+// route by name atomically. Returns false if not found.
+func (s *Store) DeleteDynamicRouteValidated(
+	name string,
+	authorize func() error,
+) (bool, error) {
 	s.mutateMu.Lock()
 	defer s.mutateMu.Unlock()
+
+	if authorize != nil {
+		if err := authorize(); err != nil {
+			return false, err
+		}
+	}
 
 	s.mu.RLock()
 	prev := s.cloneLocked()
