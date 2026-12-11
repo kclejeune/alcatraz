@@ -26,7 +26,6 @@ const (
 type ProbeResult struct {
 	Reachable bool
 	Error     string
-	CheckedAt time.Time
 }
 
 // upstreamProber periodically dials routes with upstream.healthCheck.enabled: true through the
@@ -85,8 +84,7 @@ func (p *upstreamProber) Update(parentCtx context.Context, routes []v1alpha1.Rou
 	p.cancel = cancel
 	p.mu.Unlock()
 
-	for _, rt := range targets {
-		route := rt
+	for _, route := range targets {
 		p.wg.Add(1)
 		go func() {
 			defer p.wg.Done()
@@ -134,10 +132,7 @@ func (p *upstreamProber) runRouteLoop(ctx context.Context, r v1alpha1.RouteSpec)
 		err := p.probeRoute(pCtx, r, hc.Path)
 		cancel()
 
-		res := ProbeResult{
-			Reachable: err == nil,
-			CheckedAt: time.Now().UTC(),
-		}
+		res := ProbeResult{Reachable: err == nil}
 		if err != nil {
 			res.Error = err.Error()
 		}
@@ -177,6 +172,10 @@ func (p *upstreamProber) probeRoute(
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
+	// Unblock in-flight I/O as soon as the probe is cancelled (e.g. on reconcile), not only at
+	// the deadline, so Stop does not stall route reconciliation.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
 	hostHeader := net.JoinHostPort(r.Upstream.Host, strconv.Itoa(r.Upstream.Port))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+hostHeader+httpPath, nil)
 	if err != nil {

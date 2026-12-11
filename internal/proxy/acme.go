@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -87,21 +88,11 @@ func NewACMETLSConfig(
 
 	tlsCfg := magic.TLSConfig()
 	tlsCfg.MinVersion = tls.VersionTLS12
-	hasH2, hasHTTP11 := false, false
-	for _, p := range tlsCfg.NextProtos {
-		if p == "h2" {
-			hasH2 = true
-		}
-		if p == "http/1.1" {
-			hasHTTP11 = true
-		}
-	}
 	var protos []string
-	if !hasH2 {
-		protos = append(protos, "h2")
-	}
-	if !hasHTTP11 {
-		protos = append(protos, "http/1.1")
+	for _, p := range []string{"h2", "http/1.1"} {
+		if !slices.Contains(tlsCfg.NextProtos, p) {
+			protos = append(protos, p)
+		}
 	}
 	tlsCfg.NextProtos = append(protos, tlsCfg.NextProtos...)
 	return tlsCfg, stop, nil

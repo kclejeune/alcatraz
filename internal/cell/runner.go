@@ -185,19 +185,11 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		return fmt.Errorf("driver up: %w", err)
 	}
 	if runCtx.Err() != nil {
-		if mode == v1alpha1.LifecycleEphemeral && drv.Capabilities().Deregister {
-			dCtx, dCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = drv.Deregister(dCtx)
-			dCancel()
-		}
-		_ = drv.Close(context.Background())
+		shutdownDriver(drv, mode, mode == v1alpha1.LifecycleEphemeral, logger)
 		return nil
 	}
 
-	cellBindAddr := ""
-	if cfg.Spec.Listen != nil {
-		cellBindAddr = cfg.Spec.Listen.Address
-	}
+	cellBindAddr := cellListenAddress(cfg)
 
 	dialer := driver.NewDialer(drv)
 	collector := metrics.NewCollector(cfg.Metadata.Name, drv)
@@ -215,20 +207,25 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		return err
 	}
 
+	// spawn runs a background HTTP server until stop is called at shutdown.
+	spawn := func(name string, serve func() error, stop func()) {
+		listeners = append(listeners, stop)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Warn(name+" server error", "error", err)
+			}
+		}()
+	}
+
 	// Start optional health listener.
 	if cfg.Spec.Health != nil {
 		hSrv, hStop, err := startHealthServer(runCtx, cfg.Spec.Health, cellBindAddr, drv, logger)
 		if err != nil {
 			return abortStartup(err)
 		}
-		listeners = append(listeners, hStop)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := hSrv(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				logger.Warn("health server error", "error", err)
-			}
-		}()
+		spawn("health", hSrv, hStop)
 	}
 
 	// Start optional dedicated /metrics listener (unset means disabled).
@@ -237,14 +234,7 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		if err != nil {
 			return abortStartup(err)
 		}
-		listeners = append(listeners, mStop)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := mSrv(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				logger.Warn("metrics server error", "error", err)
-			}
-		}()
+		spawn("metrics", mSrv, mStop)
 	}
 
 	var overlayLn driver.OverlayListener
@@ -342,14 +332,7 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		if err != nil {
 			return abortStartup(err)
 		}
-		listeners = append(listeners, stopUI)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := serveUI(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				logger.Warn("admin UI server error", "error", err)
-			}
-		}()
+		spawn("admin UI", serveUI, stopUI)
 	}
 
 	// Watch SIGHUP for live TLS cert reload + declarative route/source/ACL hot-reload.
@@ -382,6 +365,14 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	return nil
 }
 
+// cellListenAddress returns the cell's default listen address, or "" when unset.
+func cellListenAddress(cfg *v1alpha1.Cell) string {
+	if cfg.Spec.Listen == nil {
+		return ""
+	}
+	return cfg.Spec.Listen.Address
+}
+
 func restartOnlyCellEqual(a, b *v1alpha1.Cell) bool {
 	if a.Spec.EffectiveRole() != b.Spec.EffectiveRole() {
 		return false
@@ -389,14 +380,7 @@ func restartOnlyCellEqual(a, b *v1alpha1.Cell) bool {
 	if !restartOnlyUIEqual(a.Spec.UI, b.Spec.UI) {
 		return false
 	}
-	addrA, addrB := "", ""
-	if a.Spec.Listen != nil {
-		addrA = a.Spec.Listen.Address
-	}
-	if b.Spec.Listen != nil {
-		addrB = b.Spec.Listen.Address
-	}
-	if addrA != addrB {
+	if cellListenAddress(a) != cellListenAddress(b) {
 		return false
 	}
 	ovA, _ := json.Marshal(a.Spec.Overlay)

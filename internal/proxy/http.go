@@ -51,8 +51,10 @@ type L7Route struct {
 	cellName           string
 	route              v1alpha1.RouteSpec
 	bindAddr           string
+	upstream           string // host:port
 	sources            *v1alpha1.SourcePolicy
 	dialer             *driver.Dialer
+	limits             routeLimits
 	inboundAuth        auth.InboundAuthenticator
 	oidcAuth           *auth.OIDCAuthenticator
 	passwordAuth       *auth.PasswordAuthenticator
@@ -163,7 +165,7 @@ func NewL7Route(
 	if len(route.Listen.Hosts) > 0 {
 		allowedHosts = make(map[string]struct{}, len(route.Listen.Hosts))
 		for _, h := range route.Listen.Hosts {
-			if nh := normalizeHost(h); nh != "" {
+			if nh := NormalizeHost(h); nh != "" {
 				allowedHosts[nh] = struct{}{}
 			}
 		}
@@ -208,8 +210,10 @@ func NewL7Route(
 		cellName:       cellName,
 		route:          route,
 		bindAddr:       bindAddr,
+		upstream:       upstreamAddr(route),
 		sources:        sources,
 		dialer:         dialer,
+		limits:         resolveLimits(route.Limits, defaultIdleTimeout),
 		inboundAuth:    inAuth,
 		oidcAuth:       oidcAuth,
 		passwordAuth:   passwordAuth,
@@ -245,11 +249,9 @@ func (r *L7Route) getCrowdSec() (*source.CrowdSecBouncer, bool) {
 }
 
 func (r *L7Route) Listen(ctx context.Context) (net.Addr, error) {
-	addr := net.JoinHostPort(r.bindAddr, strconv.Itoa(r.route.Listen.Port))
-	var lc net.ListenConfig
-	rawLn, err := lc.Listen(ctx, "tcp", addr)
+	rawLn, err := ListenRoute(ctx, r.bindAddr, r.route)
 	if err != nil {
-		return nil, fmt.Errorf("listen %s for route %q: %w", addr, r.route.Name, err)
+		return nil, err
 	}
 	return r.ListenWith(ctx, rawLn)
 }
@@ -336,47 +338,23 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 		go rel.Watch(ctx)
 	}
 
-	dialTimeout := defaultDialTimeout
-	idleTimeout := defaultIdleTimeout
-	respHeaderTimeout := defaultResponseHeaderTimeout
-	maxHeaderBytes := defaultMaxHeaderBytes
-	maxConns := defaultMaxConns
-	if r.route.Limits != nil {
-		if r.route.Limits.DialTimeout.Duration > 0 {
-			dialTimeout = r.route.Limits.DialTimeout.Duration
-		}
-		if r.route.Limits.IdleTimeout.Duration > 0 {
-			idleTimeout = r.route.Limits.IdleTimeout.Duration
-		}
-		if r.route.Limits.ResponseHeaderTimeout.Duration > 0 {
-			respHeaderTimeout = r.route.Limits.ResponseHeaderTimeout.Duration
-		}
-		if r.route.Limits.MaxHeaderBytes > 0 {
-			maxHeaderBytes = r.route.Limits.MaxHeaderBytes
-		}
-		if r.route.Limits.MaxConns > 0 {
-			maxConns = r.route.Limits.MaxConns
-		}
-	}
-
 	scheme := "http"
 	if r.upstreamCA != nil {
 		scheme = "https"
 	}
-	upstreamHostPort := net.JoinHostPort(r.route.Upstream.Host, strconv.Itoa(r.route.Upstream.Port))
-	targetURL := &url.URL{Scheme: scheme, Host: upstreamHostPort}
+	targetURL := &url.URL{Scheme: scheme, Host: r.upstream}
 
 	tr := &http.Transport{
 		DialContext: func(dCtx context.Context, _, _ string) (net.Conn, error) {
-			tCtx, cancel := context.WithTimeout(dCtx, dialTimeout)
+			tCtx, cancel := context.WithTimeout(dCtx, r.limits.dial)
 			defer cancel()
 			return r.dialer.DialTarget(tCtx, "tcp", r.route.Upstream.Host, r.route.Upstream.Port)
 		},
 		TLSClientConfig:        r.upstreamCA,
 		TLSHandshakeTimeout:    10 * time.Second,
-		ResponseHeaderTimeout:  respHeaderTimeout,
-		IdleConnTimeout:        idleTimeout,
-		MaxResponseHeaderBytes: int64(maxHeaderBytes),
+		ResponseHeaderTimeout:  r.limits.respHeader,
+		IdleConnTimeout:        r.limits.idle,
+		MaxResponseHeaderBytes: int64(r.limits.maxHeaderBytes),
 		ForceAttemptHTTP2: r.route.Listen.Protocol == v1alpha1.ProtocolGRPC ||
 			r.upstreamCA != nil,
 	}
@@ -427,6 +405,11 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 		},
 	}
 
+	var altSvc string
+	if altSvcPort > 0 {
+		altSvc = fmt.Sprintf(`h3=":%d"; ma=2592000`, altSvcPort)
+	}
+
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		start := time.Now()
 		proxyIP, _ := req.Context().Value(proxyIPCtxKey{}).(string)
@@ -449,9 +432,9 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 		req = req.WithContext(spanCtx)
 
 		if len(r.allowedHosts) > 0 {
-			reqHost := normalizeHost(req.Host)
+			reqHost := NormalizeHost(req.Host)
 			if req.TLS != nil && req.TLS.ServerName != "" &&
-				normalizeHost(req.TLS.ServerName) != reqHost {
+				NormalizeHost(req.TLS.ServerName) != reqHost {
 				http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 				return
 			}
@@ -499,7 +482,6 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 				start,
 				req,
 				proxyIP,
-				upstreamHostPort,
 				0,
 				0,
 				http.StatusUnauthorized,
@@ -532,53 +514,30 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 		req = req.WithContext(context.WithValue(spanCtx, inboundStripCtxKey{}, stripHeaders))
 
 		cw := &countingResponseWriter{ResponseWriter: w, status: http.StatusOK}
-		if altSvcPort > 0 && req.ProtoMajor < 3 {
-			cw.Header().Set("Alt-Svc", fmt.Sprintf(`h3=":%d"; ma=2592000`, altSvcPort))
+		if altSvc != "" && req.ProtoMajor < 3 {
+			cw.Header().Set("Alt-Svc", altSvc)
 		}
-		reason := "ok"
 		defer func() {
-			if rec := recover(); rec != nil {
+			reason := "ok"
+			rec := recover()
+			if rec != nil {
 				reason = "aborted"
 				span.SetStatus(codes.Error, "aborted")
-				span.SetAttributes(
-					attribute.Int("http.response.status_code", cw.status),
-					attribute.Int64("alcatraz.bytes_in", bodyCounter.n),
-					attribute.Int64("alcatraz.bytes_out", cw.bytesWritten),
-				)
-				r.recordAudit(
-					spanCtx,
-					start,
-					req,
-					proxyIP,
-					upstreamHostPort,
-					bodyCounter.n,
-					cw.bytesWritten,
-					cw.status,
-					reason,
-					identity,
-				)
-				panic(rec)
+			} else if cw.status >= 500 {
+				span.SetStatus(codes.Error, http.StatusText(cw.status))
 			}
 			span.SetAttributes(
 				attribute.Int("http.response.status_code", cw.status),
 				attribute.Int64("alcatraz.bytes_in", bodyCounter.n),
 				attribute.Int64("alcatraz.bytes_out", cw.bytesWritten),
 			)
-			if cw.status >= 500 {
-				span.SetStatus(codes.Error, http.StatusText(cw.status))
-			}
 			r.recordAudit(
-				spanCtx,
-				start,
-				req,
-				proxyIP,
-				upstreamHostPort,
-				bodyCounter.n,
-				cw.bytesWritten,
-				cw.status,
-				reason,
-				identity,
+				spanCtx, start, req, proxyIP,
+				bodyCounter.n, cw.bytesWritten, cw.status, reason, identity,
 			)
+			if rec != nil {
+				panic(rec)
+			}
 		}()
 
 		rp.ServeHTTP(cw, req)
@@ -593,7 +552,7 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 	}
 	// Enforce CrowdSec LAPI bans, per-IP rate limiting, and concurrency caps OUTSIDE
 	// password/OIDC middleware so banned IPs and login floods cannot bypass configured limits.
-	sem := make(chan struct{}, maxConns)
+	sem := make(chan struct{}, r.limits.maxConns)
 	inner := rootHandler
 	rootHandler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if cs, failClosed := r.getCrowdSec(); cs != nil {
@@ -633,17 +592,6 @@ func (r *L7Route) Serve(ctx context.Context) error {
 	serveCtx, cancelServe := context.WithCancel(ctx)
 	defer cancelServe()
 
-	idleTimeout := defaultIdleTimeout
-	maxHeaderBytes := defaultMaxHeaderBytes
-	if r.route.Limits != nil {
-		if r.route.Limits.IdleTimeout.Duration > 0 {
-			idleTimeout = r.route.Limits.IdleTimeout.Duration
-		}
-		if r.route.Limits.MaxHeaderBytes > 0 {
-			maxHeaderBytes = r.route.Limits.MaxHeaderBytes
-		}
-	}
-
 	altSvcPort := 0
 	if udpPC != nil {
 		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
@@ -653,17 +601,7 @@ func (r *L7Route) Serve(ctx context.Context) error {
 	rootHandler, closeIdle := r.BuildHandler(serveCtx, altSvcPort)
 	defer closeIdle()
 
-	// Never set http.Server.WriteTimeout so streaming gRPC, SSE, and WebSockets are not killed.
-	srv := &http.Server{
-		Handler:           rootHandler,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       idleTimeout,
-		MaxHeaderBytes:    maxHeaderBytes,
-		BaseContext: func(net.Listener) context.Context {
-			return serveCtx
-		},
-		ConnContext: EnrichConnContext,
-	}
+	srv := NewHTTPServer(serveCtx, rootHandler, r.limits.idle, r.limits.maxHeaderBytes)
 	if r.route.Listen.Protocol == v1alpha1.ProtocolGRPC && !r.route.Listen.HasTLS() {
 		var p http.Protocols
 		p.SetHTTP1(true)
@@ -678,8 +616,8 @@ func (r *L7Route) Serve(ctx context.Context) error {
 		h3Srv = &http3.Server{
 			Handler:        rootHandler,
 			TLSConfig:      h3TLS,
-			MaxHeaderBytes: maxHeaderBytes,
-			QUICConfig:     &quic.Config{MaxIdleTimeout: idleTimeout},
+			MaxHeaderBytes: r.limits.maxHeaderBytes,
+			QUICConfig:     &quic.Config{MaxIdleTimeout: r.limits.idle},
 		}
 	}
 
@@ -719,6 +657,26 @@ func (r *L7Route) Serve(ctx context.Context) error {
 		return nil
 	}
 	return err
+}
+
+// NewHTTPServer returns an http.Server for proxying L7 traffic on a route listener: requests use
+// ctx as their base context and carry PROXY/overlay identity from EnrichConnContext. WriteTimeout
+// is deliberately never set so streaming gRPC, SSE, and WebSockets are not killed. A zero
+// maxHeaderBytes uses net/http's default.
+func NewHTTPServer(
+	ctx context.Context,
+	h http.Handler,
+	idleTimeout time.Duration,
+	maxHeaderBytes int,
+) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ConnContext:       EnrichConnContext,
+	}
 }
 
 // ReloadTLS triggers an immediate TLS certificate reload if this route uses file-backed TLS.
@@ -790,42 +748,27 @@ func (r *L7Route) recordAudit(
 	ctx context.Context,
 	start time.Time,
 	req *http.Request,
-	proxyIP, upstream string,
+	proxyIP string,
 	bytesIn, bytesOut int64,
 	status int,
 	reason, identity string,
 ) {
-	if r.metrics != nil {
-		r.metrics.RecordConnection(
-			r.cellName,
-			r.route.Name,
-			string(r.route.Listen.Protocol),
-			strconv.Itoa(status),
-			bytesIn,
-			bytesOut,
-		)
-	}
-	if r.auditor != nil {
-		traceID, spanID := telemetry.TraceIDs(ctx)
-		r.auditor.Log(audit.Event{
-			Timestamp:   time.Now().UTC(),
-			Cell:        r.cellName,
-			Route:       r.route.Name,
-			Source:      req.RemoteAddr,
-			Proxy:       proxyIP,
-			Upstream:    upstream,
-			BytesIn:     bytesIn,
-			BytesOut:    bytesOut,
-			DurationMs:  time.Since(start).Milliseconds(),
-			CloseReason: reason,
-			Identity:    identity,
-			Method:      req.Method,
-			Path:        req.URL.Path,
-			Status:      status,
-			TraceID:     traceID,
-			SpanID:      spanID,
-		})
-	}
+	protocol := string(r.route.Listen.Protocol)
+	recordConnEvent(ctx, r.metrics, r.auditor, protocol, strconv.Itoa(status), audit.Event{
+		Cell:        r.cellName,
+		Route:       r.route.Name,
+		Source:      req.RemoteAddr,
+		Proxy:       proxyIP,
+		Upstream:    r.upstream,
+		BytesIn:     bytesIn,
+		BytesOut:    bytesOut,
+		DurationMs:  time.Since(start).Milliseconds(),
+		CloseReason: reason,
+		Identity:    identity,
+		Method:      req.Method,
+		Path:        req.URL.Path,
+		Status:      status,
+	})
 }
 
 type countingResponseWriter struct {
@@ -879,57 +822,57 @@ func EnrichConnContext(cCtx context.Context, c net.Conn) context.Context {
 	if ip := extractProxyIP(c); ip != "" {
 		cCtx = context.WithValue(cCtx, proxyIPCtxKey{}, ip)
 	}
-	if ident, peer := extractOverlayIdentity(c); ident != "" || peer != nil {
-		if peer != nil {
-			cCtx = auth.WithOverlayPeer(cCtx, peer)
+	if oc, ok := findConn[*auth.OverlayIdentityConn](c); ok {
+		if oc.Peer != nil {
+			cCtx = auth.WithOverlayPeer(cCtx, oc.Peer)
 		}
-		if ident != "" {
-			var groups []string
-			if peer != nil {
-				groups = append([]string(nil), peer.Tags...)
-			}
-			cCtx = auth.WithPrincipal(cCtx, auth.Principal{
-				User:   ident,
-				Groups: groups,
-			})
+		if oc.Identity != "" {
+			cCtx = auth.WithPrincipal(cCtx, OverlayPrincipal(oc.Identity, oc.Peer))
 		}
 	}
 	return cCtx
 }
 
-func extractOverlayIdentity(c net.Conn) (string, *driver.PeerIdentity) {
-	type netConnUnwrapper interface {
-		NetConn() net.Conn
+// OverlayPrincipal builds the principal for an authorized overlay identity, carrying the peer's
+// tags as groups.
+func OverlayPrincipal(identity string, peer *driver.PeerIdentity) auth.Principal {
+	var groups []string
+	if peer != nil {
+		groups = append([]string(nil), peer.Tags...)
 	}
-	for c != nil {
-		if oc, ok := c.(*auth.OverlayIdentityConn); ok {
-			return oc.Identity, oc.Peer
-		}
-		if u, ok := c.(netConnUnwrapper); ok {
-			c = u.NetConn()
-			continue
-		}
-		break
+	return auth.Principal{User: identity, Groups: groups}
+}
+
+// OverlayPeerFromConn returns the verified overlay peer attached to c by an overlay-identity
+// listener, unwrapping any NetConn() wrappers, or nil if there is none.
+func OverlayPeerFromConn(c net.Conn) *driver.PeerIdentity {
+	if oc, ok := findConn[*auth.OverlayIdentityConn](c); ok {
+		return oc.Peer
 	}
-	return "", nil
+	return nil
 }
 
 func extractProxyIP(c net.Conn) string {
-	type netConnUnwrapper interface {
-		NetConn() net.Conn
-	}
-	for c != nil {
-		if cc, ok := c.(*source.ClientConn); ok {
-			if ip := cc.ProxyIP(); ip.IsValid() {
-				return ip.String()
-			}
-			return ""
+	if cc, ok := findConn[*source.ClientConn](c); ok {
+		if ip := cc.ProxyIP(); ip.IsValid() {
+			return ip.String()
 		}
-		if u, ok := c.(netConnUnwrapper); ok {
-			c = u.NetConn()
-			continue
-		}
-		break
 	}
 	return ""
+}
+
+// findConn walks c's NetConn() wrapper chain and returns the first conn of type T.
+func findConn[T net.Conn](c net.Conn) (T, bool) {
+	for c != nil {
+		if t, ok := c.(T); ok {
+			return t, true
+		}
+		u, ok := c.(interface{ NetConn() net.Conn })
+		if !ok {
+			break
+		}
+		c = u.NetConn()
+	}
+	var zero T
+	return zero, false
 }

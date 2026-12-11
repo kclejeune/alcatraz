@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -100,56 +101,67 @@ func newDoctorCmd() *cobra.Command {
 					}
 				}
 			}
+			// Validate every target first, then dial the valid ones concurrently (a blocked
+			// target, the passing case, costs the full timeout) and report in input order.
+			type canaryResult struct {
+				ok     bool
+				detail string
+			}
+			results := make([]canaryResult, len(targets))
 			dialer := &net.Dialer{Timeout: 1500 * time.Millisecond}
-			for _, target := range targets {
+			var dialWG sync.WaitGroup
+			for i, target := range targets {
 				host, portStr, err := net.SplitHostPort(target)
 				if err != nil || portStr == "" {
-					report(
-						false,
-						"egress-canary",
-						fmt.Sprintf("invalid canary target %q (expected ip:port)", target),
+					results[i].detail = fmt.Sprintf(
+						"invalid canary target %q (expected ip:port)",
+						target,
 					)
 					continue
 				}
 				portNum, err := strconv.Atoi(portStr)
 				if err != nil || portNum < 1 || portNum > 65535 {
-					report(
-						false,
-						"egress-canary",
-						fmt.Sprintf("invalid canary port %q (expected 1-65535)", portStr),
+					results[i].detail = fmt.Sprintf(
+						"invalid canary port %q (expected 1-65535)",
+						portStr,
 					)
 					continue
 				}
 				if _, err := netip.ParseAddr(host); err != nil {
-					report(
-						false,
-						"egress-canary",
-						fmt.Sprintf("invalid canary IP %q (expected ip:port)", target),
+					results[i].detail = fmt.Sprintf(
+						"invalid canary IP %q (expected ip:port)",
+						target,
 					)
 					continue
 				}
-				pCtx, cancel := context.WithTimeout(cmd.Context(), 1500*time.Millisecond)
-				conn, err := dialer.DialContext(pCtx, "tcp", target)
-				cancel()
-				if err == nil {
-					_ = conn.Close()
-					report(
-						false,
-						"egress-canary",
-						fmt.Sprintf(
+				dialWG.Add(1)
+				go func() {
+					defer dialWG.Done()
+					pCtx, cancel := context.WithTimeout(cmd.Context(), 1500*time.Millisecond)
+					conn, err := dialer.DialContext(pCtx, "tcp", target)
+					cancel()
+					switch {
+					case err == nil:
+						_ = conn.Close()
+						results[i].detail = fmt.Sprintf(
 							"%s is REACHABLE (DMZ egress firewall missing or misconfigured)",
 							target,
-						),
-					)
-				} else if cmd.Context().Err() != nil {
-					report(
-						false,
-						"egress-canary",
-						fmt.Sprintf("%s check canceled (%v)", target, cmd.Context().Err()),
-					)
-				} else {
-					report(true, "egress-canary", fmt.Sprintf("%s blocked (%v)", target, err))
-				}
+						)
+					case cmd.Context().Err() != nil:
+						results[i].detail = fmt.Sprintf(
+							"%s check canceled (%v)", target, cmd.Context().Err(),
+						)
+					default:
+						results[i] = canaryResult{
+							ok:     true,
+							detail: fmt.Sprintf("%s blocked (%v)", target, err),
+						}
+					}
+				}()
+			}
+			dialWG.Wait()
+			for _, res := range results {
+				report(res.ok, "egress-canary", res.detail)
 			}
 
 			if failed {

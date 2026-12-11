@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -29,6 +31,7 @@ const (
 )
 
 type udpSession struct {
+	key        string // clientAddr.String(), the sessions map key
 	clientAddr net.Addr
 	upstream   net.Conn
 	startedAt  time.Time
@@ -47,19 +50,17 @@ func (s *udpSession) touch() {
 // UDPRoute forwards datagrams between allowed consumer CIDRs and a single declared overlay UDP
 // upstream.
 type UDPRoute struct {
-	cellName    string
-	route       v1alpha1.RouteSpec
-	bindAddr    string
-	sources     *v1alpha1.SourcePolicy
-	allowlist   *source.Allowlist
-	dialer      *driver.Dialer
-	maxConns    int
-	dialTimeout time.Duration
-	idleTimeout time.Duration
-	auditor     *audit.Logger
-	metrics     *metrics.Collector
-	telemetry   *telemetry.Provider
-	logger      *slog.Logger
+	cellName  string
+	route     v1alpha1.RouteSpec
+	bindAddr  string
+	upstream  string // host:port, for audit
+	allowlist *source.Allowlist
+	dialer    *driver.Dialer
+	limits    routeLimits
+	auditor   *audit.Logger
+	metrics   *metrics.Collector
+	telemetry *telemetry.Provider
+	logger    *slog.Logger
 
 	mu       sync.Mutex
 	pc       net.PacketConn
@@ -82,20 +83,6 @@ func NewUDPRoute(
 	if err != nil {
 		return nil, err
 	}
-	maxConns := defaultMaxConns
-	dialTimeout := defaultDialTimeout
-	idleTimeout := defaultUDPIdleTimeout
-	if route.Limits != nil {
-		if route.Limits.MaxConns > 0 {
-			maxConns = route.Limits.MaxConns
-		}
-		if route.Limits.DialTimeout.Duration > 0 {
-			dialTimeout = route.Limits.DialTimeout.Duration
-		}
-		if route.Limits.IdleTimeout.Duration > 0 {
-			idleTimeout = route.Limits.IdleTimeout.Duration
-		}
-	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -103,20 +90,18 @@ func NewUDPRoute(
 		tp = telemetry.NewNoop()
 	}
 	return &UDPRoute{
-		cellName:    cellName,
-		route:       route,
-		bindAddr:    bindAddr,
-		sources:     sources,
-		allowlist:   allow,
-		dialer:      dialer,
-		maxConns:    maxConns,
-		dialTimeout: dialTimeout,
-		idleTimeout: idleTimeout,
-		auditor:     auditor,
-		metrics:     m,
-		telemetry:   tp,
-		logger:      logger.With("route", route.Name, "protocol", "udp"),
-		sessions:    make(map[string]*udpSession),
+		cellName:  cellName,
+		route:     route,
+		bindAddr:  bindAddr,
+		upstream:  upstreamAddr(route),
+		allowlist: allow,
+		dialer:    dialer,
+		limits:    resolveLimits(route.Limits, defaultUDPIdleTimeout),
+		auditor:   auditor,
+		metrics:   m,
+		telemetry: tp,
+		logger:    logger.With("route", route.Name, "protocol", "udp"),
+		sessions:  make(map[string]*udpSession),
 	}, nil
 }
 
@@ -207,9 +192,9 @@ func (u *UDPRoute) getOrCreateSession(
 		u.mu.Unlock()
 		return s, nil
 	}
-	if len(u.sessions) >= u.maxConns {
+	if len(u.sessions) >= u.limits.maxConns {
 		u.mu.Unlock()
-		return nil, fmt.Errorf("maxConns (%d) reached", u.maxConns)
+		return nil, fmt.Errorf("maxConns (%d) reached", u.limits.maxConns)
 	}
 	u.mu.Unlock()
 
@@ -224,7 +209,7 @@ func (u *UDPRoute) getOrCreateSession(
 		),
 	)
 
-	dialCtx, cancel := context.WithTimeout(spanCtx, u.dialTimeout)
+	dialCtx, cancel := context.WithTimeout(spanCtx, u.limits.dial)
 	upstream, err := u.dialer.DialTarget(
 		dialCtx,
 		"udp",
@@ -239,6 +224,7 @@ func (u *UDPRoute) getOrCreateSession(
 	}
 
 	s := &udpSession{
+		key:        key,
 		clientAddr: clientAddr,
 		upstream:   upstream,
 		startedAt:  time.Now(),
@@ -257,12 +243,12 @@ func (u *UDPRoute) getOrCreateSession(
 	u.sessions[key] = s
 	u.mu.Unlock()
 
-	go u.readUpstream(key, pc, s)
+	go u.readUpstream(pc, s)
 	return s, nil
 }
 
-func (u *UDPRoute) readUpstream(key string, pc net.PacketConn, s *udpSession) {
-	defer u.removeAndCloseSession(key, s, "closed")
+func (u *UDPRoute) readUpstream(pc net.PacketConn, s *udpSession) {
+	defer u.removeAndCloseSession(s, "closed")
 	buf := make([]byte, maxUDPDatagramBytes)
 	for {
 		n, err := s.upstream.Read(buf)
@@ -277,10 +263,7 @@ func (u *UDPRoute) readUpstream(key string, pc net.PacketConn, s *udpSession) {
 }
 
 func (u *UDPRoute) reapLoop(ctx context.Context) {
-	interval := u.idleTimeout / 2
-	if interval < time.Second {
-		interval = time.Second
-	}
+	interval := max(u.limits.idle/2, time.Second)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -289,32 +272,26 @@ func (u *UDPRoute) reapLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cutoff := time.Now().Add(-u.idleTimeout).UnixNano()
-			var expired []struct {
-				key string
-				s   *udpSession
-			}
+			cutoff := time.Now().Add(-u.limits.idle).UnixNano()
+			var expired []*udpSession
 			u.mu.Lock()
-			for k, s := range u.sessions {
+			for _, s := range u.sessions {
 				if s.lastActive.Load() < cutoff {
-					expired = append(expired, struct {
-						key string
-						s   *udpSession
-					}{k, s})
+					expired = append(expired, s)
 				}
 			}
 			u.mu.Unlock()
-			for _, item := range expired {
-				u.removeAndCloseSession(item.key, item.s, "idle_timeout")
+			for _, s := range expired {
+				u.removeAndCloseSession(s, "idle_timeout")
 			}
 		}
 	}
 }
 
-func (u *UDPRoute) removeAndCloseSession(key string, s *udpSession, reason string) {
+func (u *UDPRoute) removeAndCloseSession(s *udpSession, reason string) {
 	u.mu.Lock()
-	if cur, ok := u.sessions[key]; ok && cur == s {
-		delete(u.sessions, key)
+	if cur, ok := u.sessions[s.key]; ok && cur == s {
+		delete(u.sessions, s.key)
 	}
 	u.mu.Unlock()
 
@@ -329,43 +306,24 @@ func (u *UDPRoute) removeAndCloseSession(key string, s *udpSession, reason strin
 		)
 		s.span.End()
 
-		upstreamAddr := net.JoinHostPort(u.route.Upstream.Host, strconv.Itoa(u.route.Upstream.Port))
-		if u.metrics != nil {
-			u.metrics.RecordConnection(u.cellName, u.route.Name, "udp", reason, bIn, bOut)
-		}
-		if u.auditor != nil {
-			traceID, spanID := telemetry.TraceIDs(s.spanCtx)
-			u.auditor.Log(audit.Event{
-				Timestamp:   time.Now().UTC(),
-				Cell:        u.cellName,
-				Route:       u.route.Name,
-				Source:      s.clientAddr.String(),
-				Upstream:    upstreamAddr,
-				BytesIn:     bIn,
-				BytesOut:    bOut,
-				DurationMs:  time.Since(s.startedAt).Milliseconds(),
-				CloseReason: reason,
-				TraceID:     traceID,
-				SpanID:      spanID,
-			})
-		}
+		recordConnEvent(s.spanCtx, u.metrics, u.auditor, "udp", reason, audit.Event{
+			Cell:        u.cellName,
+			Route:       u.route.Name,
+			Source:      s.key,
+			Upstream:    u.upstream,
+			BytesIn:     bIn,
+			BytesOut:    bOut,
+			DurationMs:  time.Since(s.startedAt).Milliseconds(),
+			CloseReason: reason,
+		})
 	})
 }
 
 func (u *UDPRoute) closeAllSessions(reason string) {
 	u.mu.Lock()
-	all := make([]struct {
-		key string
-		s   *udpSession
-	}, 0, len(u.sessions))
-	for k, s := range u.sessions {
-		all = append(all, struct {
-			key string
-			s   *udpSession
-		}{k, s})
-	}
+	all := slices.Collect(maps.Values(u.sessions))
 	u.mu.Unlock()
-	for _, item := range all {
-		u.removeAndCloseSession(item.key, item.s, reason)
+	for _, s := range all {
+		u.removeAndCloseSession(s, reason)
 	}
 }
