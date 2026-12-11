@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -182,7 +183,7 @@ func (p *upstreamProber) probeRoute(
 	if err := req.Write(conn); err != nil {
 		return fmt.Errorf("write probe request: %w", err)
 	}
-	resp, err := http.ReadResponse(bufio.NewReaderSize(conn, 16<<10), req)
+	resp, err := http.ReadResponse(bufio.NewReaderSize(io.LimitReader(conn, 16<<10), 4096), req)
 	if err != nil {
 		return fmt.Errorf("read probe response: %w", err)
 	}

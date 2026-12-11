@@ -349,12 +349,13 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 					)
 					continue
 				}
-				if err := rm.ReloadConfig(runCtx, newCfg); err != nil {
+				if err := rm.ReloadConfig(runCtx, newCfg, func() {
+					if uiSrv != nil {
+						uiSrv.UpdateConfig(newCfg)
+					}
+				}); err != nil {
 					logger.Warn("sighup route reconcile failed", "error", err)
 					continue
-				}
-				if uiSrv != nil {
-					uiSrv.UpdateConfig(newCfg)
 				}
 				logger.Info("sighup: hot-reloaded declarative routes and policies")
 			}

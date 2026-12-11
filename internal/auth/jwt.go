@@ -214,10 +214,10 @@ func (a *jwtAuth) AuthenticatePrincipal(r *http.Request) (Principal, []string, e
 		return Principal{}, strip, fmt.Errorf("%w: token not yet valid", ErrUnauthorized)
 	}
 
-	sub := strings.TrimSpace(claims.Sub)
-	if sub == "" {
+	if strings.TrimSpace(claims.Sub) == "" {
 		return Principal{}, strip, fmt.Errorf("%w: empty subject", ErrUnauthorized)
 	}
+	sub := claims.Sub
 	groups := extractJWTGroups(claimsBytes, a.groupsClaim)
 	if !matchesExactUserOrGroupAllowlist(sub, groups, a.allowedUsers, a.allowedGroups) {
 		return Principal{}, strip, fmt.Errorf(

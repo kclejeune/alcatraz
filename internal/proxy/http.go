@@ -48,27 +48,28 @@ type (
 // L7Route serves http, https, and grpc (h2c or TLS) routes with inbound/upstream auth,
 // per-route limits, audit logging, and Prometheus metrics.
 type L7Route struct {
-	cellName       string
-	route          v1alpha1.RouteSpec
-	bindAddr       string
-	sources        *v1alpha1.SourcePolicy
-	dialer         *driver.Dialer
-	inboundAuth    auth.InboundAuthenticator
-	oidcAuth       *auth.OIDCAuthenticator
-	passwordAuth   *auth.PasswordAuthenticator
-	upstreamPolicy *auth.UpstreamPolicy
-	certReloader   *tlsutil.CertReloader
-	acmeTLS        *tls.Config
-	acmeStop       func()
-	allowedHosts   map[string]struct{}
-	allowedPaths   []string
-	rateLimiter    *ipRateLimiter
-	crowdsec       *source.CrowdSecBouncer
-	upstreamCA     *tls.Config
-	auditor        *audit.Logger
-	metrics        *metrics.Collector
-	telemetry      *telemetry.Provider
-	logger         *slog.Logger
+	cellName           string
+	route              v1alpha1.RouteSpec
+	bindAddr           string
+	sources            *v1alpha1.SourcePolicy
+	dialer             *driver.Dialer
+	inboundAuth        auth.InboundAuthenticator
+	oidcAuth           *auth.OIDCAuthenticator
+	passwordAuth       *auth.PasswordAuthenticator
+	upstreamPolicy     *auth.UpstreamPolicy
+	certReloader       *tlsutil.CertReloader
+	acmeTLS            *tls.Config
+	acmeStop           func()
+	allowedHosts       map[string]struct{}
+	allowedPaths       []string
+	rateLimiter        *ipRateLimiter
+	crowdsec           *source.CrowdSecBouncer
+	crowdsecFailClosed bool
+	upstreamCA         *tls.Config
+	auditor            *audit.Logger
+	metrics            *metrics.Collector
+	telemetry          *telemetry.Provider
+	logger             *slog.Logger
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -227,12 +228,20 @@ func NewL7Route(
 	}, nil
 }
 
-// SetCrowdSecBouncer attaches a shared CrowdSec LAPI bouncer to this route.
-// The caller owns the bouncer lifecycle so sibling routes share one LAPI stream cursor.
-func (r *L7Route) SetCrowdSecBouncer(b *source.CrowdSecBouncer) {
+// SetCrowdSecBouncer attaches a shared CrowdSec LAPI bouncer to this route with the route's
+// effective failClosed policy. The caller owns the bouncer lifecycle so sibling routes share one
+// LAPI stream cursor.
+func (r *L7Route) SetCrowdSecBouncer(b *source.CrowdSecBouncer, failClosed bool) {
 	r.mu.Lock()
 	r.crowdsec = b
+	r.crowdsecFailClosed = failClosed
 	r.mu.Unlock()
+}
+
+func (r *L7Route) getCrowdSec() (*source.CrowdSecBouncer, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.crowdsec, r.crowdsecFailClosed
 }
 
 func (r *L7Route) Listen(ctx context.Context) (net.Addr, error) {
@@ -587,8 +596,9 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 	sem := make(chan struct{}, maxConns)
 	inner := rootHandler
 	rootHandler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if r.crowdsec != nil {
-			if ip, ok := source.AddrStringIP(req.RemoteAddr); ok && r.crowdsec.IsBanned(ip) {
+		if cs, failClosed := r.getCrowdSec(); cs != nil {
+			if ip, ok := source.AddrStringIP(req.RemoteAddr); ok &&
+				cs.IsBannedWithPolicy(ip, failClosed) {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}

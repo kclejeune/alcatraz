@@ -75,7 +75,7 @@ func ValidateDynamicRoutePolicy(r v1alpha1.RouteSpec) error {
 	if r.Upstream.TLS != nil && r.Upstream.TLS.CARef != nil {
 		return errors.New("dynamic routes cannot reference upstream TLS CA secrets")
 	}
-	if r.Upstream.HealthCheck != nil {
+	if r.Upstream.HealthCheck != nil && r.Upstream.HealthCheck.Enabled {
 		return errors.New("dynamic routes cannot configure upstream health checks")
 	}
 	return nil
@@ -289,6 +289,17 @@ func (s *Store) DeleteDynamicRoute(name string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// WithMutationLock serializes external reconcilers (such as SIGHUP hot-reload) with UI route
+// mutations so a reload never restores a concurrently deleted or disabled route.
+func (s *Store) WithMutationLock(fn func(snap State) error) error {
+	s.mutateMu.Lock()
+	defer s.mutateMu.Unlock()
+	s.mu.RLock()
+	snap := s.cloneLocked()
+	s.mu.RUnlock()
+	return fn(snap)
 }
 
 func (s *Store) cloneLocked() State {

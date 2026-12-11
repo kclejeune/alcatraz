@@ -117,10 +117,20 @@ func (b *CrowdSecBouncer) IsBanned(addr netip.Addr) bool {
 		return false
 	}
 	addr = addr.Unmap()
+	return b.IsBannedWithPolicy(addr, b.failClosed)
+}
+
+// IsBannedWithPolicy checks whether addr is banned using the caller's failClosed override
+// while sharing a single LAPI stream cache across routes using the same bouncer credential.
+func (b *CrowdSecBouncer) IsBannedWithPolicy(addr netip.Addr, failClosed bool) bool {
+	if b == nil || !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if !b.synced {
-		return b.failClosed
+		return failClosed
 	}
 	if _, banned := b.ips[addr]; banned {
 		return true
@@ -142,6 +152,12 @@ func (b *CrowdSecBouncer) Close() {
 		b.cancel()
 	}
 	b.wg.Wait()
+}
+
+func (b *CrowdSecBouncer) markNeedsResync() {
+	b.mu.Lock()
+	b.synced = false
+	b.mu.Unlock()
 }
 
 func (b *CrowdSecBouncer) pollLoop(ctx context.Context) {
@@ -182,12 +198,18 @@ func (b *CrowdSecBouncer) pollOnce(ctx context.Context, startup bool) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("crowdsec LAPI returned status %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCrowdSecStreamBytes))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCrowdSecStreamBytes+1))
 	if err != nil {
+		b.markNeedsResync()
 		return err
+	}
+	if int64(len(raw)) > maxCrowdSecStreamBytes {
+		b.markNeedsResync()
+		return fmt.Errorf("crowdsec stream exceeded %d bytes", maxCrowdSecStreamBytes)
 	}
 	var stream crowdSecStreamResponse
 	if err := json.Unmarshal(raw, &stream); err != nil {
+		b.markNeedsResync()
 		return fmt.Errorf("decode crowdsec stream: %w", err)
 	}
 
