@@ -1,6 +1,7 @@
 package warden
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,7 +35,6 @@ type ReconcilePlan struct {
 	Deployment     map[string]any
 	Service        map[string]any
 	NetworkPolicy  map[string]any
-	DeregisterJob  map[string]any // non-nil only during persistent cell teardown
 }
 
 // BuildPlan generates hardened Kubernetes resources for a Cell following the Alcatraz isolation
@@ -50,23 +50,8 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 		)
 	}
 
-	ns := cfg.Namespace
-	if ns == "" {
-		ns = cell.Metadata.Namespace
-	}
-	if ns == "" {
-		ns = "default"
-	}
-	image := cfg.CellImage
-	if image == "" {
-		image = DefaultCellImage
-	}
-
-	labels := map[string]string{
-		"app.kubernetes.io/name":       "alcatraz-cell",
-		"app.kubernetes.io/instance":   cell.Metadata.Name,
-		"app.kubernetes.io/managed-by": "warden",
-	}
+	ns, image := cfg.resolve(cell)
+	labels := cellLabels(cell.Metadata.Name)
 
 	replicas := 1
 	if !cell.Spec.IsEnabled() {
@@ -99,7 +84,7 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 			continue
 		}
 		eff := r.EffectiveSources(cell.Spec.Sources)
-		addPort := func(proto, _ string) {
+		addPort := func(proto string) {
 			pk := portKey{port: r.Listen.Port, proto: proto}
 			if _, dup := seenPorts[pk]; !dup {
 				seenPorts[pk] = struct{}{}
@@ -123,12 +108,12 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 		}
 		switch {
 		case r.Listen.Protocol == v1alpha1.ProtocolUDP:
-			addPort("UDP", "")
+			addPort("UDP")
 		case r.Listen.Protocol == v1alpha1.ProtocolHTTPS && r.Listen.HTTP3:
-			addPort("TCP", "")
-			addPort("UDP", "-h3")
+			addPort("TCP")
+			addPort("UDP") // HTTP/3 over QUIC
 		default:
-			addPort("TCP", "")
+			addPort("TCP")
 		}
 	}
 
@@ -182,7 +167,7 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 		}
 	}
 
-	saName := "alcatraz-" + cell.Metadata.Name
+	saName := cellResourceName(cell.Metadata.Name)
 	runtimeCell := *cell
 	runtimeCell.Status = v1alpha1.CellStatus{}
 	cellYAML, err := yaml.Marshal(&runtimeCell)
@@ -214,27 +199,8 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 		"automountServiceAccountToken": false,
 	}
 
-	container := map[string]any{
-		"name":  "cell",
-		"image": image,
-		"args":  args,
-		"ports": containerPorts,
-		"securityContext": map[string]any{
-			"runAsNonRoot":             true,
-			"runAsUser":                NonRootUID,
-			"runAsGroup":               NonRootUID,
-			"readOnlyRootFilesystem":   true,
-			"allowPrivilegeEscalation": false,
-			"capabilities":             map[string]any{"drop": []string{"ALL"}},
-			"seccompProfile":           map[string]any{"type": "RuntimeDefault"},
-		},
-		"volumeMounts": []map[string]any{
-			{"name": "config", "mountPath": "/etc/alcatraz", "readOnly": true},
-			{"name": "state", "mountPath": "/var/lib/alcatraz"},
-			{"name": "tmp", "mountPath": "/tmp"},
-			{"name": "credentials", "mountPath": "/run/secrets", "readOnly": true},
-		},
-	}
+	container := hardenedContainer("cell", image, args)
+	container["ports"] = containerPorts
 	if readinessProbe != nil {
 		container["readinessProbe"] = readinessProbe
 		container["livenessProbe"] = livenessProbe
@@ -360,23 +326,9 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 // BuildDeregisterJob constructs the one-shot Job run by the finalizer when tearing down a
 // persistent Cell.
 func BuildDeregisterJob(cell *v1alpha1.Cell, cfg RenderConfig) map[string]any {
-	ns := cfg.Namespace
-	if ns == "" {
-		ns = cell.Metadata.Namespace
-	}
-	if ns == "" {
-		ns = "default"
-	}
-	image := cfg.CellImage
-	if image == "" {
-		image = DefaultCellImage
-	}
-	saName := "alcatraz-" + cell.Metadata.Name
-	jobLabels := map[string]string{
-		"app.kubernetes.io/name":       "alcatraz-cell",
-		"app.kubernetes.io/instance":   cell.Metadata.Name,
-		"app.kubernetes.io/managed-by": "warden",
-	}
+	ns, image := cfg.resolve(cell)
+	saName := cellResourceName(cell.Metadata.Name)
+	jobLabels := cellLabels(cell.Metadata.Name)
 	return map[string]any{
 		"apiVersion": "batch/v1",
 		"kind":       "Job",
@@ -397,41 +349,64 @@ func BuildDeregisterJob(cell *v1alpha1.Cell, cfg RenderConfig) map[string]any {
 					"serviceAccountName":           saName,
 					"automountServiceAccountToken": false,
 					"containers": []map[string]any{
-						{
-							"name":  "deregister",
-							"image": image,
-							"args": []string{
-								"deregister",
-								"--config", "/etc/alcatraz/cell.yaml",
-								"--state-dir", "/var/lib/alcatraz",
-								"--secrets-dir", "/run/secrets",
-							},
-							"securityContext": map[string]any{
-								"runAsNonRoot":             true,
-								"runAsUser":                NonRootUID,
-								"runAsGroup":               NonRootUID,
-								"readOnlyRootFilesystem":   true,
-								"allowPrivilegeEscalation": false,
-								"capabilities":             map[string]any{"drop": []string{"ALL"}},
-								"seccompProfile": map[string]any{
-									"type": "RuntimeDefault",
-								},
-							},
-							"volumeMounts": []map[string]any{
-								{"name": "config", "mountPath": "/etc/alcatraz", "readOnly": true},
-								{"name": "state", "mountPath": "/var/lib/alcatraz"},
-								{"name": "tmp", "mountPath": "/tmp"},
-								{
-									"name":      "credentials",
-									"mountPath": "/run/secrets",
-									"readOnly":  true,
-								},
-							},
-						},
+						hardenedContainer("deregister", image, []string{
+							"deregister",
+							"--config", "/etc/alcatraz/cell.yaml",
+							"--state-dir", "/var/lib/alcatraz",
+							"--secrets-dir", "/run/secrets",
+						}),
 					},
 					"volumes": buildCellVolumes(cell, saName),
 				},
 			},
+		},
+	}
+}
+
+// resolve returns the effective target namespace and Cell image for cell.
+func (cfg RenderConfig) resolve(cell *v1alpha1.Cell) (ns, image string) {
+	ns = cmp.Or(cfg.Namespace, cell.Metadata.Namespace, "default")
+	image = cmp.Or(cfg.CellImage, DefaultCellImage)
+	return ns, image
+}
+
+// cellResourceName returns the name shared by a Cell's ServiceAccount, Deployment, and Service
+// (and the prefix of its ConfigMap, NetworkPolicy, and deregister Job).
+func cellResourceName(cellName string) string {
+	return "alcatraz-" + cellName
+}
+
+// cellLabels returns the labels applied to (and selecting) every warden-managed Cell resource.
+func cellLabels(cellName string) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":       "alcatraz-cell",
+		"app.kubernetes.io/instance":   cellName,
+		"app.kubernetes.io/managed-by": "warden",
+	}
+}
+
+// hardenedContainer returns a non-root, read-only, capability-free container spec with the
+// standard Cell volume mounts. Shared by the Cell Deployment and the deregister Job so both pods
+// always carry identical hardening.
+func hardenedContainer(name, image string, args []string) map[string]any {
+	return map[string]any{
+		"name":  name,
+		"image": image,
+		"args":  args,
+		"securityContext": map[string]any{
+			"runAsNonRoot":             true,
+			"runAsUser":                NonRootUID,
+			"runAsGroup":               NonRootUID,
+			"readOnlyRootFilesystem":   true,
+			"allowPrivilegeEscalation": false,
+			"capabilities":             map[string]any{"drop": []string{"ALL"}},
+			"seccompProfile":           map[string]any{"type": "RuntimeDefault"},
+		},
+		"volumeMounts": []map[string]any{
+			{"name": "config", "mountPath": "/etc/alcatraz", "readOnly": true},
+			{"name": "state", "mountPath": "/var/lib/alcatraz"},
+			{"name": "tmp", "mountPath": "/tmp"},
+			{"name": "credentials", "mountPath": "/run/secrets", "readOnly": true},
 		},
 	}
 }

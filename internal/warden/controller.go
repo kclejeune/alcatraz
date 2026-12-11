@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
@@ -130,7 +131,12 @@ func (c *Controller) Run(ctx context.Context) error {
 	}
 }
 
-func (c *Controller) reconcileAll(ctx context.Context) error {
+// forEachCell lists Cell resources in each watched namespace and calls fn for every item. A list
+// failure aborts the walk; cells already visited in earlier namespaces are unaffected.
+func (c *Controller) forEachCell(
+	ctx context.Context,
+	fn func(u *unstructured.Unstructured),
+) error {
 	targets := c.namespaces
 	if len(targets) == 0 {
 		targets = []string{metav1.NamespaceAll}
@@ -141,101 +147,51 @@ func (c *Controller) reconcileAll(ctx context.Context) error {
 			return fmt.Errorf("list cells in %q: %w", ns, err)
 		}
 		for i := range list.Items {
-			if err := c.reconcileOne(ctx, &list.Items[i]); err != nil {
-				c.logger.Warn(
-					"reconcile cell failed",
-					"namespace", list.Items[i].GetNamespace(),
-					"name", list.Items[i].GetName(),
-					"error", err,
-				)
-			}
+			fn(&list.Items[i])
 		}
 	}
 	return nil
 }
 
+func decodeCell(u *unstructured.Unstructured) (v1alpha1.Cell, error) {
+	var cell v1alpha1.Cell
+	raw, err := json.Marshal(u.Object)
+	if err != nil {
+		return cell, err
+	}
+	if err := json.Unmarshal(raw, &cell); err != nil {
+		return cell, fmt.Errorf("decode cell: %w", err)
+	}
+	return cell, nil
+}
+
+func (c *Controller) reconcileAll(ctx context.Context) error {
+	return c.forEachCell(ctx, func(u *unstructured.Unstructured) {
+		if err := c.reconcileOne(ctx, u); err != nil {
+			c.logger.Warn(
+				"reconcile cell failed",
+				"namespace", u.GetNamespace(),
+				"name", u.GetName(),
+				"error", err,
+			)
+		}
+	})
+}
+
 // Snapshot implements fleet.Source by listing watched Kubernetes Cell resources and summarizing
 // their spec and status into a read-only Fleet Snapshot.
 func (c *Controller) Snapshot(ctx context.Context) (fleet.Snapshot, error) {
-	targets := c.namespaces
-	if len(targets) == 0 {
-		targets = []string{metav1.NamespaceAll}
-	}
 	now := time.Now().UTC()
 	var summaries []fleet.CellSummary
-	for _, ns := range targets {
-		list, err := c.client.Resource(cellGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+	err := c.forEachCell(ctx, func(u *unstructured.Unstructured) {
+		cell, err := decodeCell(u)
 		if err != nil {
-			return fleet.Snapshot{}, fmt.Errorf("list cells in %q: %w", ns, err)
+			return
 		}
-		for i := range list.Items {
-			u := &list.Items[i]
-			raw, err := json.Marshal(u.Object)
-			if err != nil {
-				continue
-			}
-			var cellObj v1alpha1.Cell
-			if err := json.Unmarshal(raw, &cellObj); err != nil {
-				continue
-			}
-			ready := isCellReady(u)
-			uiURL := ""
-			if ann := u.GetAnnotations(); ann != nil {
-				uiURL = ann["alcatraz.kclj.io/ui-url"]
-			}
-			cidrSet := make(map[string]struct{})
-			if cellObj.Spec.Sources != nil {
-				for _, cidr := range cellObj.Spec.Sources.CIDRs {
-					cidrSet[cidr] = struct{}{}
-				}
-			}
-			routes := make([]fleet.RouteBrief, 0, len(cellObj.Spec.Routes))
-			activeCount := 0
-			for _, rt := range cellObj.Spec.Routes {
-				enabled := rt.IsEnabled()
-				if enabled {
-					activeCount++
-				}
-				eff := rt.EffectiveSources(cellObj.Spec.Sources)
-				var hasCrowdSec bool
-				if eff != nil {
-					for _, cidr := range eff.CIDRs {
-						cidrSet[cidr] = struct{}{}
-					}
-					hasCrowdSec = eff.CrowdSec != nil && eff.CrowdSec.Enabled
-				}
-				routes = append(routes, fleet.RouteBrief{
-					Name:     rt.Name,
-					Protocol: string(rt.Listen.Protocol),
-					Port:     rt.Listen.Port,
-					Upstream: net.JoinHostPort(rt.Upstream.Host, strconv.Itoa(rt.Upstream.Port)),
-					Enabled:  enabled,
-					AuthMode: string(rt.Auth.Inbound.Mode),
-					Hosts:    rt.Listen.Hosts,
-					Paths:    rt.Listen.Paths,
-					CrowdSec: hasCrowdSec,
-				})
-			}
-			var cidrs []string
-			for cidr := range cidrSet {
-				cidrs = append(cidrs, cidr)
-			}
-			sort.Strings(cidrs)
-			summaries = append(summaries, fleet.CellSummary{
-				Name:           cellObj.Metadata.Name,
-				Namespace:      u.GetNamespace(),
-				Driver:         cellObj.Spec.Overlay.Driver,
-				Role:           string(cellObj.Spec.EffectiveRole()),
-				OverlayNetwork: cellObj.Spec.Overlay.Driver,
-				UIURL:          uiURL,
-				Up:             ready,
-				RoutesTotal:    len(routes),
-				RoutesActive:   activeCount,
-				SourceCIDRs:    cidrs,
-				Routes:         routes,
-				LastChecked:    now,
-			})
-		}
+		summaries = append(summaries, summarizeCell(u, &cell, now))
+	})
+	if err != nil {
+		return fleet.Snapshot{}, err
 	}
 	sort.Slice(summaries, func(i, j int) bool {
 		if summaries[i].Namespace != summaries[j].Namespace {
@@ -249,6 +205,59 @@ func (c *Controller) Snapshot(ctx context.Context) (fleet.Snapshot, error) {
 		Totals:      fleet.ComputeTotals(summaries),
 		GeneratedAt: now,
 	}, nil
+}
+
+func summarizeCell(
+	u *unstructured.Unstructured,
+	cell *v1alpha1.Cell,
+	now time.Time,
+) fleet.CellSummary {
+	cidrSet := make(map[string]struct{})
+	if cell.Spec.Sources != nil {
+		for _, cidr := range cell.Spec.Sources.CIDRs {
+			cidrSet[cidr] = struct{}{}
+		}
+	}
+	routes := make([]fleet.RouteBrief, 0, len(cell.Spec.Routes))
+	activeCount := 0
+	for _, rt := range cell.Spec.Routes {
+		enabled := rt.IsEnabled()
+		if enabled {
+			activeCount++
+		}
+		var hasCrowdSec bool
+		if eff := rt.EffectiveSources(cell.Spec.Sources); eff != nil {
+			for _, cidr := range eff.CIDRs {
+				cidrSet[cidr] = struct{}{}
+			}
+			hasCrowdSec = eff.CrowdSec != nil && eff.CrowdSec.Enabled
+		}
+		routes = append(routes, fleet.RouteBrief{
+			Name:     rt.Name,
+			Protocol: string(rt.Listen.Protocol),
+			Port:     rt.Listen.Port,
+			Upstream: net.JoinHostPort(rt.Upstream.Host, strconv.Itoa(rt.Upstream.Port)),
+			Enabled:  enabled,
+			AuthMode: string(rt.Auth.Inbound.Mode),
+			Hosts:    rt.Listen.Hosts,
+			Paths:    rt.Listen.Paths,
+			CrowdSec: hasCrowdSec,
+		})
+	}
+	return fleet.CellSummary{
+		Name:           cell.Metadata.Name,
+		Namespace:      u.GetNamespace(),
+		Driver:         cell.Spec.Overlay.Driver,
+		Role:           string(cell.Spec.EffectiveRole()),
+		OverlayNetwork: cell.Spec.Overlay.Driver,
+		UIURL:          u.GetAnnotations()["alcatraz.kclj.io/ui-url"],
+		Up:             isCellReady(u),
+		RoutesTotal:    len(routes),
+		RoutesActive:   activeCount,
+		SourceCIDRs:    fleet.SortedKeys(cidrSet),
+		Routes:         routes,
+		LastChecked:    now,
+	}
 }
 
 func isCellReady(u *unstructured.Unstructured) bool {
@@ -269,13 +278,9 @@ func isCellReady(u *unstructured.Unstructured) bool {
 }
 
 func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstructured) error {
-	raw, err := json.Marshal(obj.Object)
+	cell, err := decodeCell(obj)
 	if err != nil {
 		return err
-	}
-	var cell v1alpha1.Cell
-	if err := json.Unmarshal(raw, &cell); err != nil {
-		return fmt.Errorf("decode cell: %w", err)
 	}
 	ns := obj.GetNamespace()
 	cell.Metadata.Namespace = ns
@@ -299,12 +304,9 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 		}
 	}
 
-	saName := "alcatraz-" + cell.Metadata.Name
+	saName := cellResourceName(cell.Metadata.Name)
 	if !cell.Spec.IsEnabled() {
-		scalePatch := []byte(`{"spec":{"replicas":0}}`)
-		if _, err := c.client.Resource(deployGVR).Namespace(ns).Patch(
-			ctx, saName, types.MergePatchType, scalePatch, metav1.PatchOptions{},
-		); err != nil && !apierrors.IsNotFound(err) {
+		if _, err := c.scaleToZero(ctx, ns, saName); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("scale down disabled deployment: %w", err)
 		}
 	}
@@ -328,10 +330,7 @@ func (c *Controller) reconcileOne(ctx context.Context, obj *unstructured.Unstruc
 	if expired {
 		// Ensure a TTL expiry scales down an existing Deployment even if subsequent Service or
 		// manifest reconciliation encounters an error.
-		scalePatch := []byte(`{"spec":{"replicas":0}}`)
-		if _, err := c.client.Resource(deployGVR).Namespace(ns).Patch(
-			ctx, saName, types.MergePatchType, scalePatch, metav1.PatchOptions{},
-		); err != nil && !apierrors.IsNotFound(err) {
+		if _, err := c.scaleToZero(ctx, ns, saName); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("scale down expired deployment: %w", err)
 		}
 	}
@@ -376,14 +375,11 @@ func (c *Controller) handleDelete(
 	cell *v1alpha1.Cell,
 ) error {
 	ns := obj.GetNamespace()
-	saName := "alcatraz-" + cell.Metadata.Name
+	saName := cellResourceName(cell.Metadata.Name)
 
 	// Scale Deployment down to 0 and fail closed on transient errors so pods stop before
 	// deregistration or NetworkPolicy removal.
-	scalePatch := []byte(`{"spec":{"replicas":0}}`)
-	if dep, err := c.client.Resource(deployGVR).Namespace(ns).Patch(
-		ctx, saName, types.MergePatchType, scalePatch, metav1.PatchOptions{},
-	); err != nil {
+	if dep, err := c.scaleToZero(ctx, ns, saName); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return fmt.Errorf("scale down deployment for delete: %w", err)
 		}
@@ -405,12 +401,8 @@ func (c *Controller) handleDelete(
 
 	// Wait until all non-deregister Cell pods have terminated before starting persistent
 	// deregistration or removing the Cell's NetworkPolicy.
-	selector := fmt.Sprintf(
-		"app.kubernetes.io/name=alcatraz-cell,app.kubernetes.io/instance=%s,app.kubernetes.io/managed-by=warden",
-		cell.Metadata.Name,
-	)
 	podList, err := c.client.Resource(podGVR).Namespace(ns).List(ctx, metav1.ListOptions{
-		LabelSelector: selector,
+		LabelSelector: labels.SelectorFromSet(cellLabels(cell.Metadata.Name)).String(),
 	})
 	if err != nil {
 		return fmt.Errorf("list cell pods before teardown: %w", err)
@@ -477,51 +469,34 @@ func (c *Controller) handleDelete(
 		}
 	}
 
-	deleteOrIgnoreNotFound := func(gvr schema.GroupVersionResource, name string, opts metav1.DeleteOptions) error {
-		if err := c.client.Resource(gvr).Namespace(ns).Delete(ctx, name, opts); err != nil &&
-			!apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete %s/%s: %w", gvr.Resource, name, err)
-		}
-		return nil
+	// Tear down in order. The completed deregister Job is deleted LAST, right before releasing the
+	// finalizer, so a retry on any earlier delete step preserves proof that deregistration already
+	// succeeded.
+	type target struct {
+		gvr  schema.GroupVersionResource
+		name string
 	}
-
-	if err := deleteOrIgnoreNotFound(deployGVR, saName, metav1.DeleteOptions{}); err != nil {
-		return err
+	targets := []target{
+		{deployGVR, saName},
+		{serviceGVR, saName},
+		{netpolGVR, saName + "-isolation"},
+		{cmGVR, saName + "-config"},
+		{saGVR, saName},
 	}
-	if err := deleteOrIgnoreNotFound(serviceGVR, saName, metav1.DeleteOptions{}); err != nil {
-		return err
-	}
-	if err := deleteOrIgnoreNotFound(
-		netpolGVR,
-		saName+"-isolation",
-		metav1.DeleteOptions{},
-	); err != nil {
-		return err
-	}
-	if err := deleteOrIgnoreNotFound(cmGVR, saName+"-config", metav1.DeleteOptions{}); err != nil {
-		return err
-	}
-	if err := deleteOrIgnoreNotFound(saGVR, saName, metav1.DeleteOptions{}); err != nil {
-		return err
-	}
-
 	if cell.Spec.Lifecycle.DeleteCredentials && cell.Spec.Overlay.CredentialsRef != nil {
-		if err := deleteOrIgnoreNotFound(
-			secretGVR,
-			cell.Spec.Overlay.CredentialsRef.Name,
-			metav1.DeleteOptions{},
-		); err != nil {
-			return err
-		}
+		targets = append(targets, target{secretGVR, cell.Spec.Overlay.CredentialsRef.Name})
 	}
-
-	// Delete the completed deregister Job LAST right before releasing the finalizer so a retry on
-	// any earlier delete step preserves proof that deregistration already succeeded.
+	targets = append(targets, target{jobGVR, jobName})
 	bg := metav1.DeletePropagationBackground
-	if err := deleteOrIgnoreNotFound(jobGVR, saName+"-deregister", metav1.DeleteOptions{
-		PropagationPolicy: &bg,
-	}); err != nil {
-		return err
+	for _, t := range targets {
+		var opts metav1.DeleteOptions
+		if t.gvr == jobGVR {
+			opts.PropagationPolicy = &bg
+		}
+		if err := c.client.Resource(t.gvr).Namespace(ns).Delete(ctx, t.name, opts); err != nil &&
+			!apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete %s/%s: %w", t.gvr.Resource, t.name, err)
+		}
 	}
 
 	// Remove finalizer.
@@ -538,6 +513,16 @@ func (c *Controller) handleDelete(
 		ctx, obj.GetName(), types.MergePatchType, patch, metav1.PatchOptions{},
 	)
 	return err
+}
+
+// scaleToZero merge-patches the named Deployment to zero replicas and returns the patched object.
+func (c *Controller) scaleToZero(
+	ctx context.Context,
+	ns, name string,
+) (*unstructured.Unstructured, error) {
+	return c.client.Resource(deployGVR).Namespace(ns).Patch(
+		ctx, name, types.MergePatchType, []byte(`{"spec":{"replicas":0}}`), metav1.PatchOptions{},
+	)
 }
 
 func (c *Controller) apply(

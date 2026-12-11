@@ -31,7 +31,7 @@ func (e *ACLEvaluator) Enabled() bool {
 
 // CanViewProvider reports whether p has any rule permitting access to the given overlay provider.
 func (e *ACLEvaluator) CanViewProvider(p auth.Principal, provider string) bool {
-	if ModeRank(e.ceiling) == 0 {
+	if !e.ceilingAllows(v1alpha1.UIActionView) {
 		return false
 	}
 	if !e.Enabled() {
@@ -145,12 +145,9 @@ func matchSubject(subj v1alpha1.UIACLSubject, p auth.Principal) bool {
 }
 
 func hasGlobalRoutePattern(patterns []string) bool {
-	for _, pat := range patterns {
-		if strings.TrimSpace(pat) == "*" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(patterns, func(pat string) bool {
+		return strings.TrimSpace(pat) == "*"
+	})
 }
 
 func matchProvider(providers []string, provider string) bool {
