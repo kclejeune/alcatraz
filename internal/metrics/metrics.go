@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -17,12 +19,23 @@ import (
 	"github.com/kclejeune/alcatraz/internal/source"
 )
 
+// RouteStats holds live traffic counters for a single route.
+type RouteStats struct {
+	TotalConns int64 `json:"totalConns"`
+	BytesIn    int64 `json:"bytesIn"`
+	BytesOut   int64 `json:"bytesOut"`
+	Errors     int64 `json:"errors"`
+}
+
 // Collector holds Alcatraz Prometheus metrics on a dedicated registry.
 type Collector struct {
 	registry  *prometheus.Registry
 	conns     *prometheus.CounterVec
 	bytes     *prometheus.CounterVec
 	reachable *prometheus.GaugeVec
+
+	statsMu    sync.RWMutex
+	routeStats map[string]*RouteStats
 }
 
 // NewCollector creates a Collector and registers route and driver metrics.
@@ -71,10 +84,11 @@ func NewCollector(cellName string, drv driver.Driver) *Collector {
 		})
 	}
 	return &Collector{
-		registry:  reg,
-		conns:     conns,
-		bytes:     bytesCounter,
-		reachable: reachable,
+		registry:   reg,
+		conns:      conns,
+		bytes:      bytesCounter,
+		reachable:  reachable,
+		routeStats: make(map[string]*RouteStats),
 	}
 }
 
@@ -105,6 +119,48 @@ func (c *Collector) RecordConnection(
 	if bytesOut > 0 {
 		c.bytes.WithLabelValues(cell, route, "out").Add(float64(bytesOut))
 	}
+	c.statsMu.Lock()
+	st := c.routeStats[route]
+	if st == nil {
+		st = &RouteStats{}
+		c.routeStats[route] = st
+	}
+	st.TotalConns++
+	if bytesIn > 0 {
+		st.BytesIn += bytesIn
+	}
+	if bytesOut > 0 {
+		st.BytesOut += bytesOut
+	}
+	if isErrorStatus(status) {
+		st.Errors++
+	}
+	c.statsMu.Unlock()
+}
+
+// RouteStats returns a snapshot of live traffic counters for route.
+func (c *Collector) RouteStats(route string) (RouteStats, bool) {
+	if c == nil {
+		return RouteStats{}, false
+	}
+	c.statsMu.RLock()
+	defer c.statsMu.RUnlock()
+	st, ok := c.routeStats[route]
+	if !ok {
+		return RouteStats{}, false
+	}
+	return *st, true
+}
+
+func isErrorStatus(status string) bool {
+	s := strings.ToLower(strings.TrimSpace(status))
+	if s == "" || s == "ok" || s == "200" {
+		return false
+	}
+	if code, err := strconv.Atoi(s); err == nil {
+		return code >= 400
+	}
+	return s != "eof" && s != "closed"
 }
 
 // Handler returns the HTTP handler serving Prometheus metrics.

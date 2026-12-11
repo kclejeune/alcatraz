@@ -296,12 +296,46 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	listeners = append(listeners, rm.StopAll)
 
 	var uiSrv *ui.Server
+	reloadAll := func() error {
+		tlsErr := rm.ReloadTLS()
+		if opts.ConfigPath == "" {
+			return tlsErr
+		}
+		newCfg, err := v1alpha1.LoadFile(opts.ConfigPath)
+		if err != nil {
+			return errors.Join(tlsErr, fmt.Errorf("reload config: %w", err))
+		}
+		if err := ValidateWithDriver(newCfg); err != nil {
+			return errors.Join(tlsErr, fmt.Errorf("validate reloaded config: %w", err))
+		}
+		if newCfg.Spec.Overlay.Driver != cfg.Spec.Overlay.Driver ||
+			newCfg.Spec.EffectiveRole() != cfg.Spec.EffectiveRole() ||
+			!restartOnlyUIEqual(cfg.Spec.UI, newCfg.Spec.UI) {
+			return errors.Join(
+				tlsErr,
+				errors.New(
+					"overlay driver, role, or Admin UI listener/auth/TLS change requires full restart",
+				),
+			)
+		}
+		if err := rm.ReloadConfig(runCtx, newCfg, func() {
+			if uiSrv != nil {
+				uiSrv.UpdateConfig(newCfg)
+			}
+		}); err != nil {
+			return errors.Join(tlsErr, fmt.Errorf("reconcile reloaded routes: %w", err))
+		}
+		logger.Info("hot-reloaded declarative routes and policies")
+		return tlsErr
+	}
 	if uiStore != nil {
 		uiStore.SetOnApply(func(cand ui.State) error {
 			return rm.ReconcileState(runCtx, cand)
 		})
-		uiSrv = ui.NewServer(cfg, drv, uiStore, auditor, rm.ReloadTLS, logger)
+		uiSrv = ui.NewServer(cfg, drv, uiStore, auditor, reloadAll, logger)
 		uiSrv.SetProbeStatus(prober.Status)
+		uiSrv.SetRouteStats(collector.RouteStats)
+		uiSrv.SetCertInfo(rm.CertInfo)
 		serveUI, stopUI, err := uiSrv.Start(runCtx, cellBindAddr, opts.StateDir, resolver)
 		if err != nil {
 			return abortStartup(err)
@@ -326,38 +360,9 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 			case <-runCtx.Done():
 				return
 			case <-sighup:
-				if err := rm.ReloadTLS(); err != nil {
-					logger.Warn("sighup tls reload failed", "error", err)
+				if err := reloadAll(); err != nil {
+					logger.Warn("sighup reload failed", "error", err)
 				}
-				if opts.ConfigPath == "" {
-					continue
-				}
-				newCfg, err := v1alpha1.LoadFile(opts.ConfigPath)
-				if err != nil {
-					logger.Warn("sighup reload config failed", "error", err)
-					continue
-				}
-				if err := ValidateWithDriver(newCfg); err != nil {
-					logger.Warn("sighup config validation failed", "error", err)
-					continue
-				}
-				if newCfg.Spec.Overlay.Driver != cfg.Spec.Overlay.Driver ||
-					newCfg.Spec.EffectiveRole() != cfg.Spec.EffectiveRole() ||
-					!restartOnlyUIEqual(cfg.Spec.UI, newCfg.Spec.UI) {
-					logger.Warn(
-						"sighup: overlay driver, role, or Admin UI listener/auth/TLS change requires full restart",
-					)
-					continue
-				}
-				if err := rm.ReloadConfig(runCtx, newCfg, func() {
-					if uiSrv != nil {
-						uiSrv.UpdateConfig(newCfg)
-					}
-				}); err != nil {
-					logger.Warn("sighup route reconcile failed", "error", err)
-					continue
-				}
-				logger.Info("sighup: hot-reloaded declarative routes and policies")
 			}
 		}
 	}()

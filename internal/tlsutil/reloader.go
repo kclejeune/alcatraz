@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"os"
@@ -16,6 +17,14 @@ import (
 	"github.com/kclejeune/alcatraz/internal/secrets"
 )
 
+// CertInfo summarizes the leaf X.509 certificate currently loaded by a CertReloader.
+type CertInfo struct {
+	Subject  string    `json:"subject,omitempty"`
+	Issuer   string    `json:"issuer,omitempty"`
+	NotAfter time.Time `json:"notAfter"`
+	DNSNames []string  `json:"dnsNames,omitempty"`
+}
+
 // CertReloader caches a TLS certificate loaded from certRef + keyRef and reloads it
 // automatically on SIGHUP or when the underlying secret bytes change.
 type CertReloader struct {
@@ -27,6 +36,7 @@ type CertReloader struct {
 	reloadMu sync.Mutex
 	mu       sync.RWMutex
 	cert     *tls.Certificate
+	info     *CertInfo
 	certHash [sha256.Size]byte
 	keyHash  [sha256.Size]byte
 }
@@ -80,13 +90,40 @@ func (r *CertReloader) Reload() error {
 	if err != nil {
 		return fmt.Errorf("parse TLS keypair (%q, %q): %w", r.certRef.Name, r.keyRef.Name, err)
 	}
+	var info *CertInfo
+	if len(pair.Certificate) > 0 {
+		if leaf, pErr := x509.ParseCertificate(pair.Certificate[0]); pErr == nil {
+			info = &CertInfo{
+				Subject:  leaf.Subject.CommonName,
+				Issuer:   leaf.Issuer.CommonName,
+				NotAfter: leaf.NotAfter,
+				DNSNames: append([]string(nil), leaf.DNSNames...),
+			}
+		}
+	}
 
 	r.mu.Lock()
 	r.cert = &pair
+	r.info = info
 	r.certHash = cHash
 	r.keyHash = kHash
 	r.mu.Unlock()
 	return nil
+}
+
+// CertInfo returns metadata about the currently loaded leaf certificate, if available.
+func (r *CertReloader) CertInfo() *CertInfo {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.info == nil {
+		return nil
+	}
+	cp := *r.info
+	cp.DNSNames = append([]string(nil), r.info.DNSNames...)
+	return &cp
 }
 
 // GetCertificate satisfies tls.Config.GetCertificate.

@@ -6,6 +6,7 @@
     type AuditEvent,
     type CellStatusResponse,
     type NewRouteInput,
+    type PeerInfo,
     type RouteSummary,
   } from '$lib/api';
   import AddRouteModal from '$lib/components/AddRouteModal.svelte';
@@ -21,6 +22,7 @@
 
   let status = $state<CellStatusResponse | null>(null);
   let routes = $state<RouteSummary[]>([]);
+  let peers = $state<PeerInfo[]>([]);
   let events = $state<AuditEvent[]>([]);
   let errorMsg = $state<string | null>(null);
   let noticeMsg = $state<string | null>(null);
@@ -28,8 +30,11 @@
 
   let routeFilter = $state('');
   let auditFilter = $state('');
+  let auditRouteFilter = $state('');
+  let auditStatusFilter = $state('');
   let selectedRouteName = $state<string | null>(null);
   let showAddModal = $state(false);
+  let editingRoute = $state<RouteSummary | null>(null);
 
   let canToggle = $derived(hasCeiling(status?.uiMode, 'toggle'));
   let canManageRoutes = $derived(
@@ -56,15 +61,17 @@
 
   let filteredEvents = $derived.by(() => {
     const q = auditFilter.trim().toLowerCase();
-    const reversed = [...events].reverse();
-    if (!q) return reversed;
-    return reversed.filter(
-      (ev) =>
+    return [...events].reverse().filter((ev) => {
+      if (auditRouteFilter && ev.route !== auditRouteFilter) return false;
+      if (auditStatusFilter && String(ev.status || '') !== auditStatusFilter) return false;
+      if (!q) return true;
+      return (
         ev.route?.toLowerCase().includes(q) ||
         ev.source?.toLowerCase().includes(q) ||
         ev.identity?.toLowerCase().includes(q) ||
-        ev.closeReason?.toLowerCase().includes(q),
-    );
+        ev.closeReason?.toLowerCase().includes(q)
+      );
+    });
   });
 
   function applyTheme(pref: ThemePref) {
@@ -91,11 +98,17 @@
   async function refresh() {
     const seq = ++refreshSeq;
     try {
-      const [st, rt, au] = await Promise.all([api.status(), api.routes(), api.audit()]);
+      const [st, rt, au, pr] = await Promise.all([
+        api.status(),
+        api.routes(),
+        api.audit(),
+        api.peers().catch(() => ({ peers: [] })),
+      ]);
       if (seq !== refreshSeq) return;
       status = st;
       routes = rt.routes ?? [];
       events = au.events ?? [];
+      peers = pr.peers ?? [];
       errorMsg = null;
     } catch (err) {
       if (seq !== refreshSeq) return;
@@ -104,6 +117,7 @@
       if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('unauthorized')) {
         status = null;
         routes = [];
+        peers = [];
         events = [];
         selectedRouteName = null;
       }
@@ -129,16 +143,27 @@
     }
   }
 
-  async function handleAddRoute(input: NewRouteInput) {
+  async function handleSaveRoute(input: NewRouteInput, isEdit: boolean) {
     noticeMsg = null;
     try {
-      await api.addRoute(input);
-      noticeMsg = `Added dynamic route "${input.name}".`;
+      if (isEdit) {
+        await api.updateRoute(input.name, input);
+        noticeMsg = `Updated dynamic route "${input.name}".`;
+      } else {
+        await api.addRoute(input);
+        noticeMsg = `Added dynamic route "${input.name}".`;
+      }
+      editingRoute = null;
       await refresh();
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : String(err);
       throw err;
     }
+  }
+
+  function handleEditRoute(route: RouteSummary) {
+    editingRoute = route;
+    showAddModal = true;
   }
 
   async function handleDeleteRoute(name: string) {
@@ -157,7 +182,7 @@
     noticeMsg = null;
     try {
       await api.reloadTLS();
-      noticeMsg = 'Triggered TLS certificate reload.';
+      noticeMsg = 'Reloaded declarative config and TLS certificates.';
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : String(err);
     }
@@ -405,10 +430,31 @@
                   }}
                   class="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-zinc-800/50"
                 >
-                  <td class="px-4 py-3 font-mono text-xs font-semibold">{route.name}</td>
+                  <td class="px-4 py-3 font-mono text-xs font-semibold">
+                    <span class="inline-flex items-center gap-1.5">
+                      {#if route.reachable === true}
+                        <span class="h-2 w-2 rounded-full bg-emerald-500" title="Upstream reachable"></span>
+                      {:else if route.reachable === false}
+                        <span class="h-2 w-2 rounded-full bg-red-500" title={route.probeError || 'Upstream unreachable'}></span>
+                      {/if}
+                      {route.name}
+                    </span>
+                  </td>
                   <td class="px-4 py-3 font-mono text-xs">{route.protocol}:{route.port}</td>
-                  <td class="px-4 py-3 font-mono text-xs text-slate-600 dark:text-zinc-300">{route.upstream}</td>
-                  <td class="px-4 py-3 font-mono text-xs text-slate-500 dark:text-zinc-400">{route.authMode || 'none'}</td>
+                  <td class="px-4 py-3 font-mono text-xs text-slate-600 dark:text-zinc-300">
+                    <div>{route.upstream}</div>
+                    {#if route.stats}
+                      <div class="text-[10px] text-slate-400 dark:text-zinc-500">
+                        {route.stats.totalConns} reqs · {route.stats.errors} err
+                      </div>
+                    {/if}
+                  </td>
+                  <td class="px-4 py-3 font-mono text-xs text-slate-500 dark:text-zinc-400">
+                    {route.authMode || 'none'}
+                    {#if route.crowdsec}
+                      <span class="chip chip-sky ml-1 text-[10px]">crowdsec</span>
+                    {/if}
+                  </td>
                   <td class="px-4 py-3 text-xs">
                     <span class="chip chip-neutral rounded-full text-[10px]">
                       {route.source}
@@ -484,11 +530,28 @@
           <h2 class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
             Audit Log
           </h2>
-          <input
-            bind:value={auditFilter}
-            placeholder="Filter by route, source, identity..."
-            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-sky-600 focus:outline-none sm:w-64 dark:border-zinc-700 dark:bg-zinc-950"
-          />
+          <div class="flex flex-wrap items-center gap-2">
+            <select
+              bind:value={auditRouteFilter}
+              aria-label="Filter by route"
+              class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+            >
+              <option value="">All routes</option>
+              {#each routes as r (r.name)}
+                <option value={r.name}>{r.name}</option>
+              {/each}
+            </select>
+            <input
+              bind:value={auditStatusFilter}
+              placeholder="Status (e.g. 403)"
+              class="w-32 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-sky-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+            />
+            <input
+              bind:value={auditFilter}
+              placeholder="Filter by source, identity..."
+              class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-sky-600 focus:outline-none sm:w-56 dark:border-zinc-700 dark:bg-zinc-950"
+            />
+          </div>
         </div>
 
         <!-- Desktop Audit Table -->
@@ -565,11 +628,17 @@
   {canManageRoutes}
   onclose={() => (selectedRouteName = null)}
   ontoggle={handleToggle}
+  onedit={handleEditRoute}
   ondelete={handleDeleteRoute}
 />
 
 <AddRouteModal
   open={showAddModal}
-  onclose={() => (showAddModal = false)}
-  onsubmit={handleAddRoute}
+  editRoute={editingRoute}
+  {peers}
+  onclose={() => {
+    showAddModal = false;
+    editingRoute = null;
+  }}
+  onsubmit={handleSaveRoute}
 />
