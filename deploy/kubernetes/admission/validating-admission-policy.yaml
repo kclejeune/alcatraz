@@ -26,6 +26,10 @@ spec:
           p.allowedIPs.all(ip, !ip.endsWith('/0') && !ip.endsWith('/1'))
         )
       message: "WireGuard peer allowedIPs must not contain default or split-default routes (/0 or /1)"
+    - expression: >-
+        (!has(object.spec.sources) || !has(object.spec.sources.crowdsec)) &&
+        object.spec.routes.all(r, !has(r.sources) || !has(r.sources.crowdsec))
+      message: "CrowdSec LAPI bouncers are blocked by default admission policy to prevent arbitrary secret exfiltration to untrusted LAPI URLs; customize this policy to allowlist your LAPI URL and secret name if needed"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

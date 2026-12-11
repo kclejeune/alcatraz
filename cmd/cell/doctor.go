@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -101,12 +102,21 @@ func newDoctorCmd() *cobra.Command {
 			}
 			dialer := &net.Dialer{Timeout: 1500 * time.Millisecond}
 			for _, target := range targets {
-				host, port, err := net.SplitHostPort(target)
-				if err != nil || port == "" {
+				host, portStr, err := net.SplitHostPort(target)
+				if err != nil || portStr == "" {
 					report(
 						false,
 						"egress-canary",
 						fmt.Sprintf("invalid canary target %q (expected ip:port)", target),
+					)
+					continue
+				}
+				portNum, err := strconv.Atoi(portStr)
+				if err != nil || portNum < 1 || portNum > 65535 {
+					report(
+						false,
+						"egress-canary",
+						fmt.Sprintf("invalid canary port %q (expected 1-65535)", portStr),
 					)
 					continue
 				}
@@ -130,6 +140,12 @@ func newDoctorCmd() *cobra.Command {
 							"%s is REACHABLE (DMZ egress firewall missing or misconfigured)",
 							target,
 						),
+					)
+				} else if cmd.Context().Err() != nil {
+					report(
+						false,
+						"egress-canary",
+						fmt.Sprintf("%s check canceled (%v)", target, cmd.Context().Err()),
 					)
 				} else {
 					report(true, "egress-canary", fmt.Sprintf("%s blocked (%v)", target, err))

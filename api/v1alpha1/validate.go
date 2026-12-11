@@ -109,7 +109,75 @@ func (c *Cell) Validate() error {
 		}
 	}
 
+	// Prevent HTTP Basic credentials cached by browsers for an origin (RFC 7617 §2.2) from being
+	// sent to an unauthenticated sibling route sharing the same listener and hostname.
+	cellAddr := ""
+	if c.Spec.Listen != nil {
+		cellAddr = c.Spec.Listen.Address
+	}
+	for i := range c.Spec.Routes {
+		ri := c.Spec.Routes[i]
+		if ri.Auth.Inbound.Mode != InboundAuthBasic {
+			continue
+		}
+		for j := range c.Spec.Routes {
+			if i == j {
+				continue
+			}
+			rj := c.Spec.Routes[j]
+			if rj.Auth.Inbound.Mode != "" && rj.Auth.Inbound.Mode != InboundAuthNone {
+				continue
+			}
+			if ri.Listen.Port == rj.Listen.Port &&
+				ri.EffectiveAddress(cellAddr) == rj.EffectiveAddress(cellAddr) &&
+				hostsOverlap(ri.Listen.Hosts, rj.Listen.Hosts) {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"spec.routes[%q]: inbound basic auth cannot share host/port with unauthenticated route %q (prevents browser Basic credential leakage)",
+						ri.Name,
+						rj.Name,
+					),
+				)
+			}
+		}
+	}
+
 	return errors.Join(errs...)
+}
+
+func hostsOverlap(a, b []string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return true
+	}
+	for _, ha := range a {
+		na := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ha)), ".")
+		for _, hb := range b {
+			nb := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hb)), ".")
+			if na == nb {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasControlOrSpace(s string) bool {
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validateNonBlankList(field string, items []string) error {
+	for i, item := range items {
+		if strings.TrimSpace(item) == "" {
+			return fmt.Errorf("%s[%d] must not be blank", field, i)
+		}
+	}
+	return nil
 }
 
 func validateDNSLabel(name string) error {
@@ -793,8 +861,7 @@ func validateRoute(
 			)
 		}
 		if p := r.Upstream.HealthCheck.Path; p != "" {
-			if !strings.HasPrefix(p, "/") ||
-				strings.ContainsAny(p, " \t\r\n") {
+			if !strings.HasPrefix(p, "/") || hasControlOrSpace(p) {
 				errs = append(
 					errs,
 					fmt.Errorf(
@@ -978,6 +1045,18 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 					}
 				}
 			}
+			if err := validateNonBlankList(
+				path+".inbound.trustedHeader.allowedUsers",
+				in.TrustedHeader.AllowedUsers,
+			); err != nil {
+				errs = append(errs, err)
+			}
+			if err := validateNonBlankList(
+				path+".inbound.trustedHeader.allowedGroups",
+				in.TrustedHeader.AllowedGroups,
+			); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	case InboundAuthJWT:
 		if !isL7 {
@@ -1019,6 +1098,18 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 					errs,
 					fmt.Errorf("%s.inbound.jwt.jwks.url must use https://", path),
 				)
+			}
+			if err := validateNonBlankList(
+				path+".inbound.jwt.allowedUsers",
+				in.JWT.AllowedUsers,
+			); err != nil {
+				errs = append(errs, err)
+			}
+			if err := validateNonBlankList(
+				path+".inbound.jwt.allowedGroups",
+				in.JWT.AllowedGroups,
+			); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	case InboundAuthMTLS:

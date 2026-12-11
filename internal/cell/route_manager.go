@@ -88,16 +88,28 @@ type routeManager struct {
 }
 
 // ReloadConfig hot-reloads the declarative Cell configuration (routes and source policies) and
-// incrementally reconciles only changed listener groups. If reconciliation fails, the previous
-// configuration is preserved.
-func (rm *routeManager) ReloadConfig(parentCtx context.Context, newCfg *v1alpha1.Cell) error {
-	var snap ui.State
-	if rm.uiStore != nil {
-		snap = rm.uiStore.Snapshot()
+// incrementally reconciles only changed listener groups. When a UI store is present, the reload
+// is serialized under the store mutation lock so concurrent UI deletes/toggles cannot be undone.
+func (rm *routeManager) ReloadConfig(
+	parentCtx context.Context,
+	newCfg *v1alpha1.Cell,
+	onCommit func(),
+) error {
+	apply := func(snap ui.State) error {
+		rm.mu.Lock()
+		defer rm.mu.Unlock()
+		if err := rm.reconcileStateLocked(parentCtx, newCfg, snap); err != nil {
+			return err
+		}
+		if onCommit != nil {
+			onCommit()
+		}
+		return nil
 	}
-	rm.mu.Lock()
-	defer rm.mu.Unlock()
-	return rm.reconcileStateLocked(parentCtx, newCfg, snap)
+	if rm.uiStore != nil {
+		return rm.uiStore.WithMutationLock(apply)
+	}
+	return apply(ui.State{})
 }
 
 // Reconcile reconciles route listeners to match the current uiStore snapshot.
@@ -264,6 +276,7 @@ func (rm *routeManager) reconcileStateLocked(
 		started = append(started, k)
 	}
 	rm.cfg = candCfg
+	rm.pruneUnusedBouncersLocked(desired, candCfg.Spec.Sources)
 	if rm.prober != nil {
 		var probeRoutes []v1alpha1.RouteSpec
 		for _, k := range order {
@@ -278,6 +291,42 @@ func (rm *routeManager) reconcileStateLocked(
 	return nil
 }
 
+func crowdsecBouncerKey(cs *v1alpha1.CrowdSecConfig) string {
+	return fmt.Sprintf(
+		"%s|%s|%s",
+		strings.TrimRight(strings.TrimSpace(cs.LAPIURL), "/"),
+		cs.APIKeyRef.Name,
+		cs.APIKeyRef.Key,
+	)
+}
+
+func (rm *routeManager) pruneUnusedBouncersLocked(
+	desired map[routeGroupKey][]groupEntry,
+	cellSources *v1alpha1.SourcePolicy,
+) {
+	if len(rm.bouncers) == 0 {
+		return
+	}
+	activeKeys := make(map[string]struct{})
+	for _, entries := range desired {
+		for _, e := range entries {
+			if !e.Enabled {
+				continue
+			}
+			eff := e.Route.EffectiveSources(cellSources)
+			if eff != nil && eff.CrowdSec != nil && eff.CrowdSec.Enabled {
+				activeKeys[crowdsecBouncerKey(eff.CrowdSec)] = struct{}{}
+			}
+		}
+	}
+	for k, b := range rm.bouncers {
+		if _, keep := activeKeys[k]; !keep {
+			b.Close()
+			delete(rm.bouncers, k)
+		}
+	}
+}
+
 func (rm *routeManager) getOrCreateBouncerLocked(
 	cs *v1alpha1.CrowdSecConfig,
 ) (*source.CrowdSecBouncer, error) {
@@ -287,14 +336,7 @@ func (rm *routeManager) getOrCreateBouncerLocked(
 	if rm.bouncers == nil {
 		rm.bouncers = make(map[string]*source.CrowdSecBouncer)
 	}
-	key := fmt.Sprintf(
-		"%s|%s|%s|%s|%t",
-		strings.TrimRight(strings.TrimSpace(cs.LAPIURL), "/"),
-		cs.APIKeyRef.Name,
-		cs.APIKeyRef.Key,
-		cs.PollInterval.Duration,
-		cs.FailClosed,
-	)
+	key := crowdsecBouncerKey(cs)
 	if existing, ok := rm.bouncers[key]; ok {
 		return existing, nil
 	}
@@ -525,7 +567,7 @@ func (rm *routeManager) startSingleLocked(
 				_ = l7Route.Close()
 				return fmt.Errorf("route %q: %w", r.Name, err)
 			}
-			l7Route.SetCrowdSecBouncer(b)
+			l7Route.SetCrowdSecBouncer(b, effSources.CrowdSec.FailClosed)
 		}
 		if rm.overlayLn != nil {
 			ovLn, err := rm.bindOverlay(r)
@@ -788,7 +830,7 @@ func (rm *routeManager) startSharedL7Locked(
 				cleanupAll()
 				return fmt.Errorf("route %q: %w", r.Name, err)
 			}
-			l7.SetCrowdSecBouncer(b)
+			l7.SetCrowdSecBouncer(b, effSources.CrowdSec.FailClosed)
 		}
 		built = append(built, l7)
 		h, closeIdle := l7.BuildHandler(runCtx, 0)

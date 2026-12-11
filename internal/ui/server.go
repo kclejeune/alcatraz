@@ -560,7 +560,6 @@ func (s *Server) handleToggleRoute(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
-	cfg, uiCfg, acl := s.configSnapshot()
 	var route v1alpha1.RouteSpec
 	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
 	dec.DisallowUnknownFields()
@@ -581,31 +580,39 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	if uiCfg != nil && len(uiCfg.AllowedUpstreams) > 0 {
-		if err := ValidateAllowedUpstream(
-			route.Upstream.Host,
-			uiCfg.AllowedUpstreams,
-		); err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
-			return
-		}
-	}
 	p, _ := auth.PrincipalFromContext(r.Context())
-	provider := cfg.Spec.Overlay.Driver
-	if !acl.CanAction(p, provider, route.Name, v1alpha1.UIActionEdit) {
-		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
-		return
-	}
-	for _, decl := range cfg.Spec.Routes {
-		if decl.Name == route.Name {
-			http.Error(w, "cannot overwrite declarative route", http.StatusConflict)
-			return
-		}
-	}
 
+	var forbiddenErr error
+	var conflictErr error
 	var validationErr error
-	var hijackErr error
+	var aclEnabled bool
 	err := s.store.UpsertDynamicRouteValidated(route, func(existing []v1alpha1.RouteSpec) error {
+		// Re-read the live config/ACL snapshot under the store mutation lock so a concurrent
+		// SIGHUP reload that revokes edit permissions or tightens allowedUpstreams takes effect
+		// before this route can commit.
+		cfg, uiCfg, acl := s.configSnapshot()
+		aclEnabled = acl.Enabled()
+		provider := cfg.Spec.Overlay.Driver
+		if !acl.CanAction(p, provider, route.Name, v1alpha1.UIActionEdit) {
+			forbiddenErr = errors.New("forbidden by ui acl")
+			return forbiddenErr
+		}
+		if uiCfg != nil && len(uiCfg.AllowedUpstreams) > 0 {
+			if err := ValidateAllowedUpstream(
+				route.Upstream.Host,
+				uiCfg.AllowedUpstreams,
+			); err != nil {
+				forbiddenErr = err
+				return forbiddenErr
+			}
+		}
+		for _, decl := range cfg.Spec.Routes {
+			if decl.Name == route.Name {
+				conflictErr = errors.New("cannot overwrite declarative route")
+				return conflictErr
+			}
+		}
+
 		allExisting := make([]v1alpha1.RouteSpec, 0, len(cfg.Spec.Routes)+len(existing))
 		allExisting = append(allExisting, cfg.Spec.Routes...)
 		allExisting = append(allExisting, existing...)
@@ -619,8 +626,10 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 		for _, other := range allExisting {
 			if !acl.CanAction(p, provider, other.Name, v1alpha1.UIActionEdit) &&
 				routesShareListenerAndHost(cellAddr, route, other) {
-				hijackErr = errors.New("cannot share host/port with a route outside your ACL scope")
-				return hijackErr
+				forbiddenErr = errors.New(
+					"cannot share host/port with a route outside your ACL scope",
+				)
+				return forbiddenErr
 			}
 		}
 
@@ -638,12 +647,16 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "dynamic route already exists", http.StatusConflict)
 		return
 	}
-	if hijackErr != nil {
-		http.Error(w, hijackErr.Error(), http.StatusForbidden)
+	if conflictErr != nil {
+		http.Error(w, conflictErr.Error(), http.StatusConflict)
+		return
+	}
+	if forbiddenErr != nil {
+		http.Error(w, forbiddenErr.Error(), http.StatusForbidden)
 		return
 	}
 	if validationErr != nil {
-		if acl.Enabled() {
+		if aclEnabled {
 			http.Error(w, "invalid or conflicting route configuration", http.StatusBadRequest)
 			return
 		}
