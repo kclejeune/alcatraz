@@ -1,0 +1,33 @@
+apiVersion: alcatraz.kclj.io/v1alpha1
+kind: Cell
+metadata:
+  name: partner-ts
+spec:
+  listen:
+    address: 127.0.0.1
+  health:
+    port: 8081
+    sources:
+      cidrs: [127.0.0.1/32]
+  overlay:
+    driver: tailscale
+    credentialsRef:
+      name: partner-ts-authkey
+    tailscale:
+      hostname: alcatraz-local
+  lifecycle:
+    mode: ephemeral
+    ttl: 2h
+  sources:
+    cidrs: [127.0.0.1/32]
+  routes:
+    - name: status-page
+      listen:
+        port: 8080
+        protocol: http
+      upstream:
+        host: status.tail1234.ts.net
+        port: 80
+      auth:
+        inbound:
+          mode: none

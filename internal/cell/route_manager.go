@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
@@ -44,6 +45,7 @@ type groupEntry struct {
 }
 
 type activeGroup struct {
+	failed      atomic.Bool
 	fingerprint string
 	entries     []groupEntry
 	cancel      context.CancelFunc
@@ -87,6 +89,7 @@ type routeManager struct {
 	logger       *slog.Logger
 
 	mu           sync.Mutex
+	degraded     bool
 	stopped      bool
 	groups       map[routeGroupKey]*activeGroup
 	bouncers     map[string]*source.CrowdSecBouncer
@@ -101,30 +104,33 @@ func (rm *routeManager) ReloadConfig(
 	newCfg *v1alpha1.Cell,
 	onCommit func(),
 ) error {
+	var previous *v1alpha1.Cell
 	apply := func(snap ui.State) error {
 		rm.mu.Lock()
 		defer rm.mu.Unlock()
-		if err := rm.reconcileStateLocked(parentCtx, newCfg, snap); err != nil {
-			return err
-		}
-		if onCommit != nil {
-			onCommit()
-		}
-		return nil
+		previous = rm.cfg
+		return rm.reconcileStateLocked(parentCtx, newCfg, snap)
 	}
 	if rm.uiStore != nil {
-		return rm.uiStore.WithMutationLock(apply)
+		restore := func(snap ui.State) error {
+			rm.mu.Lock()
+			defer rm.mu.Unlock()
+			return rm.reconcileStateLocked(parentCtx, previous, snap)
+		}
+		return rm.uiStore.Transition(newCfg, apply, restore, onCommit)
 	}
-	return apply(ui.State{})
+	if err := apply(ui.State{}); err != nil {
+		return err
+	}
+	if onCommit != nil {
+		onCommit()
+	}
+	return nil
 }
 
 // Reconcile reconciles route listeners to match the current uiStore snapshot.
 func (rm *routeManager) Reconcile(parentCtx context.Context) error {
-	var snap ui.State
-	if rm.uiStore != nil {
-		snap = rm.uiStore.Snapshot()
-	}
-	return rm.ReconcileState(parentCtx, snap)
+	return rm.ReloadConfig(parentCtx, rm.cfg, nil)
 }
 
 // ReconcileState validates snap before touching any live listener, then incrementally reconciles
@@ -149,73 +155,36 @@ func (rm *routeManager) reconcileStateLocked(
 	}
 	prevCfg := rm.cfg
 
-	if candCfg.Spec.UI != nil && len(candCfg.Spec.UI.AllowedUpstreams) > 0 {
-		for _, dr := range snap.DynamicRoutes {
-			if err := ui.ValidateAllowedUpstream(
-				dr.Upstream.Host,
-				candCfg.Spec.UI.AllowedUpstreams,
-			); err != nil {
-				return fmt.Errorf("dynamic route %q: %w", dr.Name, err)
-			}
-		}
-	}
-
-	effectiveRoutes := append([]v1alpha1.RouteSpec(nil), candCfg.Spec.Routes...)
-	routeToggles := snap.RouteToggles
-	effectiveRoutes = append(effectiveRoutes, snap.DynamicRoutes...)
-
-	// Validate the full merged route set BEFORE touching any live listeners.
-	mergedCell := *candCfg
-	mergedCell.Spec.Routes = effectiveRoutes
-	if err := mergedCell.Validate(); err != nil {
+	mergedCell, err := snap.Merged(candCfg)
+	if err != nil {
 		return fmt.Errorf("validate merged routes: %w", err)
 	}
-
 	var order []routeGroupKey
-	allGroups := make(map[routeGroupKey][]groupEntry)
-	enabledCounts := make(map[routeGroupKey]int)
-	for _, r := range effectiveRoutes {
-		enabled := r.IsEnabled()
-		if v, ok := routeToggles[r.Name]; ok {
-			enabled = v
-		}
-		if enabled && rm.overlayLn != nil &&
-			(r.Listen.Protocol == v1alpha1.ProtocolUDP || r.Listen.HTTP3) {
-			return fmt.Errorf(
-				"route %q: UDP/HTTP3 cannot bind on overlay-listener cells",
-				r.Name,
-			)
-		}
-		k := routeGroupKey{
-			bindAddr: r.EffectiveAddress(rm.cellBindAddr),
-			port:     r.Listen.Port,
-			protocol: r.Listen.Protocol,
-		}
-		if _, seen := allGroups[k]; !seen {
-			order = append(order, k)
-		}
-		allGroups[k] = append(allGroups[k], groupEntry{Route: r, Enabled: enabled})
-		if enabled {
-			enabledCounts[k]++
-		}
-	}
-
-	// Build desired active groups (groups with >= 1 enabled route). Disabled siblings on a shared
-	// port remain in the group as explicit deny handlers so traffic never falls through to a
-	// broader catch-all route.
 	desired := make(map[routeGroupKey][]groupEntry)
 	desiredFP := make(map[routeGroupKey]string)
-	for _, k := range order {
-		if enabledCounts[k] == 0 {
-			for _, e := range allGroups[k] {
-				rm.logger.Info("skipping disabled route", "route", e.Route.Name)
-			}
+	for _, g := range mergedCell.ListenerGroups() {
+		if !g.Active {
 			continue
 		}
-		desired[k] = allGroups[k]
-		desiredFP[k] = groupFingerprint(allGroups[k], candCfg.Spec.Sources)
+		addr := g.Address
+		if addr == "" {
+			addr = rm.cellBindAddr
+		}
+		k := routeGroupKey{bindAddr: addr, port: g.Port, protocol: g.Protocol}
+		order = append(order, k)
+		for _, p := range g.Entries {
+			r := p.Route
+			if r.IsEnabled() && rm.overlayLn != nil &&
+				(g.Protocol == v1alpha1.ProtocolUDP || r.Listen.HTTP3) {
+				return fmt.Errorf(
+					"route %q: UDP/HTTP3 cannot bind on overlay-listener cells",
+					r.Name,
+				)
+			}
+			desired[k] = append(desired[k], groupEntry{Route: r, Enabled: r.IsEnabled()})
+		}
+		desiredFP[k] = groupFingerprint(desired[k])
 	}
-
 	// Pre-validate shared listener source/PROXY policies for every desired group BEFORE stopping
 	// any live listener so a rejected update never interrupts existing traffic.
 	for _, k := range order {
@@ -231,7 +200,7 @@ func (rm *routeManager) reconcileStateLocked(
 	// Track previous state of modified/removed groups for per-group rollback on failure.
 	removedEntries := make(map[routeGroupKey][]groupEntry)
 	for k, existing := range rm.groups {
-		if fp, ok := desiredFP[k]; !ok || fp != existing.fingerprint {
+		if fp, ok := desiredFP[k]; !ok || fp != existing.fingerprint || existing.failed.Load() {
 			removedEntries[k] = existing.entries
 			existing.stop()
 			delete(rm.groups, k)
@@ -257,7 +226,7 @@ func (rm *routeManager) reconcileStateLocked(
 				}
 			}
 			for rk, prevEntries := range removedEntries {
-				prevFP := groupFingerprint(prevEntries, prevCfg.Spec.Sources)
+				prevFP := groupFingerprint(prevEntries)
 				if prevAG, rbErr := rm.startGroupLocked(
 					parentCtx,
 					prevCfg,
@@ -267,6 +236,8 @@ func (rm *routeManager) reconcileStateLocked(
 				); rbErr == nil {
 					rm.groups[rk] = prevAG
 				} else {
+					rm.degraded = true
+					err = errors.Join(err, fmt.Errorf("restore port %d: %w", rk.port, rbErr))
 					rm.logger.Error("rollback group failed", "port", rk.port, "error", rbErr)
 				}
 			}
@@ -276,6 +247,7 @@ func (rm *routeManager) reconcileStateLocked(
 		rm.groups[k] = ag
 		started = append(started, k)
 	}
+	rm.degraded = false
 	rm.cfg = candCfg
 	rm.pruneUnusedBouncersLocked()
 	if rm.prober != nil {
@@ -389,11 +361,10 @@ func enabledRoutes(entries []groupEntry) []v1alpha1.RouteSpec {
 	return out
 }
 
-func groupFingerprint(entries []groupEntry, cellSources *v1alpha1.SourcePolicy) string {
-	raw, _ := json.Marshal(struct {
-		Entries []groupEntry           `json:"entries"`
-		Sources *v1alpha1.SourcePolicy `json:"sources,omitempty"`
-	}{Entries: entries, Sources: cellSources})
+// Entries already contain effective policies. A changed cell default should
+// leave listeners with explicit, unchanged policies running.
+func groupFingerprint(entries []groupEntry) string {
+	raw, _ := json.Marshal(entries)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -425,6 +396,21 @@ func (rm *routeManager) CertInfo(routeName string) *tlsutil.CertInfo {
 		}
 	}
 	return nil
+}
+
+// Ready reflects listener lifecycle independently of optional upstream probes.
+func (rm *routeManager) Ready() bool {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	if rm.stopped || rm.degraded || (rm.uiStore != nil && rm.uiStore.Degraded()) {
+		return false
+	}
+	for _, g := range rm.groups {
+		if g.failed.Load() {
+			return false
+		}
+	}
+	return true
 }
 
 // StopAll tears down all active route listeners and waits for their goroutines to exit.
@@ -484,6 +470,7 @@ func (ag *activeGroup) run(
 	ag.wg.Add(1)
 	go func() {
 		defer ag.wg.Done()
+		defer ag.failed.Store(true)
 		if err := srv.Serve(ctx); err != nil {
 			logger.Warn("route error", "route", r.Name, "protocol", r.Listen.Protocol, "error", err)
 		}
@@ -747,6 +734,7 @@ func (rm *routeManager) startSharedSNILocked(
 	ag.wg.Add(1)
 	go func() {
 		defer ag.wg.Done()
+		defer ag.failed.Store(true)
 		proxy.ServeConns(runCtx, ln, sharedSNIMaxConns, logger, sniMux.Dispatch)
 	}()
 	return nil
@@ -774,12 +762,22 @@ func (rm *routeManager) startSharedL7Locked(
 		}
 	}
 
-	disabledHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "route disabled", http.StatusServiceUnavailable)
-	})
-
 	for _, entry := range entries {
 		r := entry.Route
+		reject := func(w http.ResponseWriter, req *http.Request, reason string, status int) {
+			rm.auditor.Log(
+				audit.Event{
+					Cell:        cfg.Metadata.Name,
+					Route:       r.Name,
+					Source:      req.RemoteAddr,
+					Method:      req.Method,
+					Path:        req.URL.Path,
+					Status:      status,
+					CloseReason: reason,
+				},
+			)
+			http.Error(w, reason, status)
+		}
 		paths := r.Listen.Paths
 		if len(paths) == 0 {
 			paths = []string{"/"}
@@ -798,7 +796,9 @@ func (rm *routeManager) startSharedL7Locked(
 		if !entry.Enabled {
 			// Keep disabled routes registered as explicit deny handlers so disabling a protected
 			// sub-path never falls through to a broader catch-all sibling route.
-			addRoutes(disabledHandler)
+			addRoutes(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				reject(w, req, "route disabled", http.StatusServiceUnavailable)
+			}))
 			continue
 		}
 		effSources := r.EffectiveSources(cfg.Spec.Sources)
@@ -820,14 +820,14 @@ func (rm *routeManager) startSharedL7Locked(
 		addRoutes(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			ip, ok := source.AddrStringIP(req.RemoteAddr)
 			if !ok || !allow.Contains(ip) {
-				http.Error(w, "forbidden", http.StatusForbidden)
+				reject(w, req, "forbidden", http.StatusForbidden)
 				return
 			}
 			if overlayAuthz != nil {
 				peer := auth.OverlayPeerFromContext(req.Context())
 				ident, err := overlayAuthz.Authorize(peer)
 				if err != nil {
-					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					reject(w, req, "unauthorized", http.StatusUnauthorized)
 					return
 				}
 				req = req.WithContext(
@@ -882,6 +882,7 @@ func (rm *routeManager) startSharedL7Locked(
 	ag.wg.Add(1)
 	go func() {
 		defer ag.wg.Done()
+		defer ag.failed.Store(true)
 		if sErr := srv.Serve(ln); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
 			rm.logger.Warn("shared l7 server error", "port", key.port, "error", sErr)
 		}

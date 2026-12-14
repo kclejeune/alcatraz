@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/testutil"
 )
 
 type mapResolver map[string][]byte
@@ -107,4 +108,24 @@ func TestPollingSourceAndFleetServer(t *testing.T) {
 	if rec.Header().Get("X-Frame-Options") != "DENY" {
 		t.Fatalf("expected X-Frame-Options: DENY")
 	}
+}
+
+func TestUIContract(t *testing.T) {
+	cells := []CellSummary{
+		{
+			Name:             "demo",
+			ConfigOnly:       true,
+			RoutesConfigured: 1, Phase: "Unverified",
+			RoutesTotal: 1,
+			Routes: []RouteBrief{
+				{Name: "photos", Protocol: "http", Port: 8080, Enabled: true},
+			},
+		},
+		{Name: "other", Error: "unavailable"},
+	}
+	testutil.CheckContract(
+		t,
+		"FleetSnapshot",
+		Snapshot{Mode: "fleet", Partial: true, Cells: cells, Totals: ComputeTotals(cells)},
+	)
 }

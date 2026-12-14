@@ -11,7 +11,7 @@ const nimbusConfig = defineNimbusConfig({
   site: "https://alcatraz.kclj.io",
   title: "Alcatraz",
   description:
-    "Single-direction userspace overlay proxy for Tailscale, Headscale, WireGuard, and NetBird.",
+    "Reach selected services on Tailscale, Headscale, WireGuard and NetBird without joining application hosts to partner networks.",
   locale: "en",
   github: "https://github.com/kclejeune/alcatraz",
   socialImageAlt:

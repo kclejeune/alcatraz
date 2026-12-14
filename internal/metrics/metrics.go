@@ -104,6 +104,12 @@ func (c *Collector) SetUpstreamReachable(cell, route string, up bool) {
 	c.reachable.WithLabelValues(cell, route).Set(v)
 }
 
+func (c *Collector) RemoveProbe(cell, route string) {
+	if c != nil && c.reachable != nil {
+		c.reachable.DeleteLabelValues(cell, route)
+	}
+}
+
 // RecordConnection increments connection and byte counters for a route.
 func (c *Collector) RecordConnection(
 	cell, route, protocol, status string,

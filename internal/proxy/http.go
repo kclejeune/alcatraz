@@ -410,7 +410,11 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 		altSvc = fmt.Sprintf(`h3=":%d"; ma=2592000`, altSvcPort)
 	}
 
+	// The outer recorder handles responses that never reach forwarding (limits,
+	// authentication middleware or dispatch). The inner path owns traced records.
+	type recordedKey struct{}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		recorded, _ := req.Context().Value(recordedKey{}).(*bool)
 		start := time.Now()
 		proxyIP, _ := req.Context().Value(proxyIPCtxKey{}).(string)
 
@@ -477,6 +481,7 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Basic realm=%q`, br.BasicRealm()))
 			}
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			*recorded = true
 			r.recordAudit(
 				spanCtx,
 				start,
@@ -531,6 +536,7 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 				attribute.Int64("alcatraz.bytes_in", bodyCounter.n),
 				attribute.Int64("alcatraz.bytes_out", cw.bytesWritten),
 			)
+			*recorded = true
 			r.recordAudit(
 				spanCtx, start, req, proxyIP,
 				bodyCounter.n, cw.bytesWritten, cw.status, reason, identity,
@@ -576,7 +582,29 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 		}
 		inner.ServeHTTP(w, req)
 	})
-	return rootHandler, tr.CloseIdleConnections
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		start := time.Now()
+		recorded := false
+		cw := &countingResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		rootHandler.ServeHTTP(
+			cw,
+			req.WithContext(context.WithValue(req.Context(), recordedKey{}, &recorded)),
+		)
+		if !recorded {
+			proxyIP, _ := req.Context().Value(proxyIPCtxKey{}).(string)
+			r.recordAudit(
+				req.Context(),
+				start,
+				req,
+				proxyIP,
+				0,
+				cw.bytesWritten,
+				cw.status,
+				"middleware",
+				"",
+			)
+		}
+	}), tr.CloseIdleConnections
 }
 
 func (r *L7Route) Serve(ctx context.Context) error {

@@ -31,7 +31,7 @@
       let entry = map.get(id);
       if (!entry) map.set(id, (entry = { id, cells: [], routesActive: 0, routesTotal: 0 }));
       entry.cells.push(c.name);
-      entry.routesActive += c.routesActive;
+      entry.routesActive += c.routesConfigured ?? c.routesActive;
       entry.routesTotal += c.routesTotal;
     }
     return Array.from(map.values());
@@ -201,7 +201,7 @@
             {truncate(cell.driver || 'unknown', 9)}
           </text>
           <text x="28" y="44" class="fill-slate-500 font-mono text-[10px] dark:fill-zinc-400">
-            {cell.routesActive}/{cell.routesTotal} routes · {cell.peers} peers
+            {cell.routesConfigured ?? cell.routesActive}/{cell.routesTotal} routes · {cell.configOnly ? 'configured' : cell.peers + ' peers'}
           </text>
         </g>
       {/each}
@@ -260,7 +260,7 @@
           <span class="chip chip-neutral">{cell.driver}</span>
         </div>
         <div class="mt-1 font-mono text-[11px] text-slate-500 dark:text-zinc-400">
-          {cell.overlayNetwork || cell.driver} · {cell.routesActive}/{cell.routesTotal} routes · {cell.peers} peers
+          {cell.overlayNetwork || cell.driver} · {cell.routesConfigured ?? cell.routesActive}/{cell.routesTotal} routes · {cell.configOnly ? 'configured' : cell.peers + ' peers'}
         </div>
       </div>
       <svg class="h-4 w-4 shrink-0 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

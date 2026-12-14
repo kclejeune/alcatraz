@@ -19,7 +19,9 @@ Configure `routes[].auth.inbound`:
 | Mode | Protocols | Summary |
 | --- | --- | --- |
 | `none` | All | Source CIDR allowlist only. |
-| `token` | `http`, `https`, `grpc` | Constant-time bearer or header token match from a `SecretRef`. |
+| `basic` | HTTPS or TLS gRPC | Browser or client Basic auth with `basic.users[].username` and `passwordRef`. |
+| `password` | HTTP or HTTPS | Browser password form using `password.secretRef` and `cookieSecretRef`. Use TLS for clients. |
+| `token` | HTTPS or TLS gRPC | Constant-time bearer or header token match from a `SecretRef`. |
 | `trustedHeader` | `http`, `https`, `grpc` | Reads caller identity from a forward-auth proxy header (`Remote-User`, etc.). |
 | `jwt` | `http`, `https`, `grpc` | Verifies JWT signatures via JWKS, `issuer`, and `audience`. |
 | `mtls` | `https`, `grpc` | Verifies client TLS certificates against `caRef` and a SAN allowlist. |
@@ -86,13 +88,13 @@ Configure `routes[].auth.upstream`:
 - **`passthrough`** (default): forwards the request after stripping Alcatraz inbound credentials.
 - **`injectHeader`**: injects a static header (for example, an upstream API key from a `SecretRef`)
   inside `httputil.ReverseProxy.Rewrite` after hop-by-hop header removal.
-- **`mtls`**: presents `upstream.tls.clientCertRef` and `upstream.tls.clientKeyRef` when dialing
+- **`mtls`**: presents `auth.upstream.mtls.certRef` and `auth.upstream.mtls.keyRef` when dialing
   the upstream TLS server.
 
 ### Safety guard on credential injection
 
 If `auth.upstream.mode` injects credentials (`injectHeader` or `mtls`), Alcatraz rejects
-`auth.inbound.mode: none` at validation time unless `auth.upstream.allowUnauthenticated: true` is
+`auth.inbound.mode: none` at validation time unless `auth.inbound.allowUnauthenticated: true` is
 set explicitly.
 
 ## Credential hygiene

@@ -3,6 +3,8 @@
  * Product landing page at `/`. The docs collection has no root index.mdx,
  * so this route owns `/` and shares BaseLayout and Header with docs pages.
  */
+import cellYaml from "../../../examples/quickstart.yaml?raw";
+import composeYaml from "../../../deploy/compose/docker-compose.yaml?raw";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import Header from "../components/Header.astro";
 import Logo from "../components/Logo.astro";
@@ -19,50 +21,26 @@ const href = (path: string) => withBase(path, import.meta.env.BASE_URL);
 const repo = config.github ?? "https://github.com/kclejeune/alcatraz";
 
 const quickstart = {
-  yaml: `apiVersion: alcatraz.kclj.io/v1alpha1
-kind: Cell
-metadata:
-  name: partner-ts
-spec:
-  listen: { address: 192.168.50.10 }
-  sources: { cidrs: [192.168.10.0/24] }
-  overlay:
-    driver: tailscale
-    credentialsRef: { name: partner-ts-authkey, key: authkey }
-  routes:
-    - name: api
-      listen: { port: 8443, protocol: https, http3: true }
-      upstream: { host: api.tail1234.ts.net, port: 443 }
-      auth: { inbound: { mode: mtls, mtls: { caRef: { name: lan-ca }, allowedSANs: { dns: [client.lan] } } } }`,
-  cli: `# Validate a Cell CRD manifest (alcatraz.kclj.io/v1alpha1)
-cell validate --config cell.yaml
-
-# Run the isolated userspace cell process
-cell --config cell.yaml --secrets-dir /run/alcatraz/secrets
-
-# Explicitly tear down a persistent peer identity
-cell deregister --config cell.yaml --state-dir /var/lib/alcatraz`,
-  nixos: `{
-  imports = [ inputs.alcatraz.nixosModules.alcatraz ];
-
-  networking.nftables.enable = true;
-  services.alcatraz = {
-    enable = true;
-    cells.partner-ts = {
-      configFile = ./partner-ts.yaml;
-      listenAddress = "192.168.50.10";
-      secretsDir = "/run/credentials/alcatraz-partner-ts.service";
-    };
+  yaml: cellYaml,
+  cli: `go build -o ./bin/cell ./cmd/cell
+cp examples/quickstart.yaml cell.yaml
+# Edit the peer address and supply secrets/partner-ts-authkey
+./bin/cell validate -c cell.yaml
+./bin/cell doctor --offline -c cell.yaml --secrets-dir ./secrets
+./bin/cell -c cell.yaml --secrets-dir ./secrets --state-dir ./state`,
+  nixos: `# Convert the edited manifest first with yq -o=json cell.yaml > partner-ts.json
+# In a NixOS module with inputs and pkgs in scope
+imports = [ inputs.alcatraz.nixosModules.default ];
+networking.nftables.enable = true;
+services.alcatraz = {
+  enable = true;
+  package = inputs.alcatraz.packages.\${pkgs.stdenv.hostPlatform.system}.default;
+  cells.partner-ts = {
+    settings = (builtins.fromJSON (builtins.readFile ./partner-ts.json)).spec;
+    credentials.partner-ts-authkey = "/run/secrets/partner-ts-authkey";
   };
-}`,
-  compose: `services:
-  partner-ts:
-    image: ghcr.io/kclejeune/alcatraz-cell:latest
-    command: ["--config=/etc/alcatraz/cell.yaml", "--require-egress-filter"]
-    user: "65532:65532"
-    read_only: true
-    cap_drop: ["ALL"]
-    networks: [br-alcatraz-partner-ts]`,
+};`,
+  compose: composeYaml,
   kubernetes: `# Install the cells.alcatraz.kclj.io CRD and ValidatingAdmissionPolicy
 kubectl apply -f deploy/kubernetes/crd/alcatraz.kclj.io_cells.yaml
 kubectl apply -f deploy/kubernetes/admission/validating-admission-policy.yaml
@@ -75,7 +53,7 @@ const layers = [
   {
     step: "01",
     title: "Process",
-    body: "Userspace netstack with zero overlay listeners, overlay-DNS-only resolution, and prefix-checked dialing.",
+    body: "The default dialer accepts clients on your network. The optional overlay listener accepts clients on the same trusted overlay as its targets.",
   },
   {
     step: "02",
@@ -174,15 +152,15 @@ const targets = [
               class="inline-flex items-center gap-2 rounded-full border border-border bg-card/70 px-3 py-1 text-xs font-medium text-muted-foreground no-underline transition-colors hover:border-border-strong hover:text-foreground"
             >
               <span class="size-1.5 rounded-full bg-brand" aria-hidden="true"></span>
-              Open source · Apache-2.0
+              Pre-release · Apache-2.0
             </a>
             <h1 class="az-title mt-6 text-foreground">
-              Reach any network. <span class="az-gradient">Join none of them.</span>
+              Use a partner’s API. <span class="az-gradient">Keep your servers off their VPN.</span>
             </h1>
             <p class="mt-6 max-w-xl text-[1.0625rem] leading-relaxed text-muted-foreground">
-              Alcatraz locks each Tailscale, Headscale, WireGuard, and NetBird proxy in its own
-              isolated userspace cell, so your machines reach declared services without joining the
-              VPN or touching host routes.
+              One isolated cell joins each partner network and forwards the services you choose.
+              Clients use an ordinary URL or SSH port. You provide an isolated segment and
+              off-host firewall rules that prevent new connections back into your network.
             </p>
             <div class="mt-8 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
               <LinkButton
@@ -225,7 +203,7 @@ const targets = [
               </div>
               <span class="font-mono text-[0.6875rem] text-muted-foreground">alcatraz.kclj.io/v1alpha1</span>
             </div>
-            <div class="az-snippets p-3 sm:p-4">
+            <div class="az-snippets max-h-[32rem] overflow-auto p-3 sm:p-4">
               <Tabs syncKey="alcatraz-quickstart">
                 <TabItem label="Cell YAML"><Code code={quickstart.yaml} lang="yaml" /></TabItem>
                 <TabItem label="CLI"><Code code={quickstart.cli} lang="sh" /></TabItem>
@@ -263,7 +241,7 @@ const targets = [
               viewBox="0 0 920 260"
               class="mx-auto hidden h-auto w-full max-w-[920px] md:block"
               role="img"
-              aria-label="Alcatraz one-way architecture: Trusted network initiates connections across a stateful DMZ firewall into isolated userspace cell processes, which dial out to Tailscale, Headscale, WireGuard, or NetBird overlays with no return path."
+              aria-label="Alcatraz one-way architecture: Trusted network initiates connections across a stateful DMZ firewall into isolated userspace cell processes, which dial out to Tailscale, Headscale, WireGuard, or NetBird overlays and return responses to the initiating client."
             >
               {/* Trusted network */}
               <rect x="12" y="42" width="186" height="176" rx="12" fill="var(--nb-muted)" stroke="var(--nb-border-strong)" stroke-width="1.5" />
@@ -298,7 +276,7 @@ const targets = [
               {/* Cell 1 */}
               <rect x="362" y="70" width="240" height="66" rx="9" fill="var(--nb-card)" stroke="var(--nb-border-strong)" stroke-width="1.2" />
               <text x="378" y="93" fill="var(--nb-foreground)" font-size="12.5" font-weight="600" font-family="var(--nb-font-mono)">cell: partner-ts</text>
-              <text x="378" y="112" fill="var(--nb-muted-foreground)" font-size="11" font-family="var(--nb-font-sans)">tsnet netstack · 0 overlay listeners</text>
+              <text x="378" y="112" fill="var(--nb-muted-foreground)" font-size="11" font-family="var(--nb-font-sans)">dialer · 0 overlay listeners</text>
               <text x="378" y="127" fill="var(--nb-brand)" font-size="10.5" font-family="var(--nb-font-mono)">prefix-checked dial only</text>
 
               {/* Cell 2 */}
@@ -332,7 +310,7 @@ const targets = [
               viewBox="0 0 360 548"
               class="mx-auto block h-auto w-full max-w-[360px] md:hidden"
               role="img"
-              aria-label="Alcatraz one-way architecture: Trusted network initiates connections across a stateful DMZ firewall into isolated userspace cell processes, which dial out to Tailscale, Headscale, WireGuard, or NetBird overlays with no return path."
+              aria-label="Alcatraz one-way architecture: Trusted network initiates connections across a stateful DMZ firewall into isolated userspace cell processes, which dial out to Tailscale, Headscale, WireGuard, or NetBird overlays and return responses to the initiating client."
             >
               {/* Trusted network */}
               <rect x="16" y="10" width="328" height="92" rx="12" fill="var(--nb-muted)" stroke="var(--nb-border-strong)" stroke-width="1.5" />
@@ -364,7 +342,7 @@ const targets = [
 
               <rect x="34" y="220" width="292" height="60" rx="9" fill="var(--nb-card)" stroke="var(--nb-border-strong)" stroke-width="1.2" />
               <text x="50" y="241" fill="var(--nb-foreground)" font-size="12.5" font-weight="600" font-family="var(--nb-font-mono)">cell: partner-ts</text>
-              <text x="50" y="258" fill="var(--nb-muted-foreground)" font-size="11" font-family="var(--nb-font-sans)">tsnet netstack · 0 overlay listeners</text>
+              <text x="50" y="258" fill="var(--nb-muted-foreground)" font-size="11" font-family="var(--nb-font-sans)">dialer · 0 overlay listeners</text>
               <text x="50" y="272" fill="var(--nb-brand)" font-size="10.5" font-family="var(--nb-font-mono)">prefix-checked dial only</text>
 
               <rect x="34" y="290" width="292" height="60" rx="9" fill="var(--nb-card)" stroke="var(--nb-border-strong)" stroke-width="1.2" />

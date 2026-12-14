@@ -227,7 +227,7 @@
             cx="16"
             cy="20"
             r="4.5"
-            class={HEALTH_STYLE[routeHealth(route, 'up')].fill}
+            class={HEALTH_STYLE[routeHealth(route)].fill}
           />
           <!-- Route name -->
           <text x="28" y="24" class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100">

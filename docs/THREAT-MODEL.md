@@ -3,6 +3,12 @@
 This document records Alcatraz's trust boundaries, threat scenarios, implemented controls, and
 residual risks as of the MVP implementation.
 
+The baseline below describes the default **dialer**. The advanced **overlay-listener**
+role intentionally accepts connections inside one trusted Tailscale or NetBird network.
+Its clients and upstreams share that network. Its operator must trust the overlay identity
+provider, choose allowed callers and apply the same off-host boundary. See
+[traffic flows](security/networking.md) before choosing a role.
+
 ## Trust boundaries and assets
 
 ```mermaid
@@ -56,7 +62,7 @@ control is owned by the environment's router or cloud firewall, not by the `cell
 - **Controls:**
   - Every overlay runs in userspace netstack with no TUN device, no kernel routes, and no
     `CAP_NET_ADMIN`.
-  - Drivers never open overlay listeners.
+  - Dialer cells do not bind overlay listeners.
   - `tailscale` sets `ShieldsUp=true`, `RouteAll=false`, and clears exit nodes via `EditPrefs`;
     verified by an inbound TCP port scan from a peer in `test/conformance/run-headscale.sh`.
   - `wireguard` runs `wireguard-go` with `tun/netstack` without calling `ListenTCP` and rejects
@@ -111,7 +117,7 @@ control is owned by the environment's router or cloud firewall, not by the `cell
 - **Controls:**
   - **Host or pod layer:** NixOS runs `DynamicUser=yes`, empty `CapabilityBoundingSet`,
     `ProtectSystem=strict`, `IPAddressDeny`, and an `alcatraz.slice` nftables egress chain.
-    Compose runs `cap_drop: [ALL]`, `read_only: true`, UID `65532`, and `DOCKER-USER` nftables
+    Compose runs `cap_drop: [ALL]`, `read_only: true`, UID `65532`, and `alcatraz-docker` nftables
     rules. Kubernetes enforces `restricted` Pod Security, `automountServiceAccountToken: false`,
     `RuntimeDefault` seccomp, and a default-deny `NetworkPolicy`.
   - **Off-host layer (mandatory):** on-host controls fail if the host kernel is compromised, so

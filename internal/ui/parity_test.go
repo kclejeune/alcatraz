@@ -226,7 +226,54 @@ func TestUIParity_UpdatePeersAuditAndLiveSummary(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &auditResp); err != nil {
 		t.Fatalf("unmarshal audit: %v", err)
 	}
-	if len(auditResp.Events) != 1 || auditResp.Events[0].Identity != "bob" {
-		t.Fatalf("expected 1 filtered audit event for bob, got %+v", auditResp.Events)
+	if len(auditResp.Events) != 2 {
+		t.Fatalf(
+			"expected denied traffic and rejected configuration edit, got %+v",
+			auditResp.Events,
+		)
+	}
+	traffic, edit := auditResp.Events[0], auditResp.Events[1]
+	if traffic.Identity != "bob" || traffic.Action != "" ||
+		edit.Action != "PUT /api/routes/{name}" || edit.CloseReason != "configuration" ||
+		edit.Generation != 2 {
+		t.Fatalf("unexpected audit identities or generation: %+v", auditResp.Events)
+	}
+	for _, event := range auditResp.Events {
+		if event.Route != "dyn" || event.Status != 403 {
+			t.Fatalf("unexpected filtered event: %+v", event)
+		}
+	}
+}
+
+func TestRejectedAdminOperations(t *testing.T) {
+	store, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path string
+		failure      error
+		status       int
+	}{
+		{"DELETE", "/api/routes/missing/toggle", nil, 404},
+		{"POST", "/api/cell/reload", ErrManifestRejected, 400},
+		{"POST", "/api/cell/reload", ErrRestartRequired, 409},
+		{"POST", "/api/cell/reload", ErrCertificateRefresh, 500},
+	} {
+		srv := NewServer(
+			testCellWithUI(v1alpha1.UIModeNetworks),
+			nil,
+			store,
+			nil,
+			func() error { return tc.failure },
+			nil,
+		)
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("X-Alcatraz-UI", "1")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.status || srv.Generation() != 0 {
+			t.Fatalf("%s: got %d %s", tc.path, rec.Code, rec.Body)
+		}
 	}
 }

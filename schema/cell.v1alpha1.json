@@ -1,168 +1,2192 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://alcatraz.kclj.io/schema/cell.v1alpha1.json",
-  "title": "Alcatraz Cell (alcatraz.kclj.io/v1alpha1)",
-  "type": "object",
-  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "apiVersion": { "const": "alcatraz.kclj.io/v1alpha1" },
-    "kind": { "const": "Cell" },
+    "apiVersion": {
+      "enum": [
+        "alcatraz.kclj.io/v1alpha1"
+      ],
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "Cell"
+      ],
+      "type": "string"
+    },
     "metadata": {
-      "type": "object",
-      "required": ["name"],
+      "additionalProperties": false,
       "properties": {
-        "name": {
-          "type": "string",
-          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
-          "maxLength": 63
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
         },
-        "namespace": { "type": "string" },
-        "labels": { "type": "object", "additionalProperties": { "type": "string" } },
-        "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
-      }
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "maxLength": 63,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
     },
     "spec": {
-      "type": "object",
-      "required": ["overlay", "routes"],
+      "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean", "default": true },
-        "isolation": { "type": "string", "enum": ["default"], "default": "default" },
-        "listen": {
-          "type": "object",
-          "properties": {
-            "address": { "type": "string" }
-          }
+        "enabled": {
+          "type": "boolean"
         },
-        "health": { "$ref": "#/$defs/endpointConfig" },
-        "metrics": { "$ref": "#/$defs/endpointConfig" },
-        "telemetry": {
-          "type": "object",
+        "exposure": {
+          "additionalProperties": false,
           "properties": {
-            "sampleRate": { "type": "number", "minimum": 0, "maximum": 1 },
-            "propagateToUpstream": { "type": "boolean", "default": false },
-            "otlp": {
-              "type": "object",
-              "required": ["endpoint"],
-              "properties": {
-                "endpoint": { "type": "string" },
-                "protocol": { "type": "string", "enum": ["grpc", "http"], "default": "grpc" },
-                "insecure": { "type": "boolean", "default": false },
-                "caRef": { "$ref": "#/$defs/secretRef" },
-                "headersRef": { "$ref": "#/$defs/secretRef" }
-              }
+            "annotations": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "externalTrafficPolicy": {
+              "type": "string"
+            },
+            "serviceType": {
+              "type": "string"
             }
-          }
+          },
+          "type": "object"
         },
-        "overlay": {
-          "type": "object",
-          "required": ["driver", "credentialsRef"],
+        "health": {
+          "additionalProperties": false,
           "properties": {
-            "driver": { "type": "string", "enum": ["tailscale", "wireguard", "netbird"] },
-            "credentialsRef": { "$ref": "#/$defs/secretRef" },
-            "tailscale": { "type": "object" },
-            "wireguard": { "type": "object" },
-            "netbird": { "type": "object" }
-          }
+            "address": {
+              "type": "string"
+            },
+            "port": {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "sources": {
+              "additionalProperties": false,
+              "properties": {
+                "cidrs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "crowdsec": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "apiKeyRef": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "failClosed": {
+                      "type": "boolean"
+                    },
+                    "lapiURL": {
+                      "type": "string"
+                    },
+                    "pollInterval": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled"
+                  ],
+                  "type": "object"
+                },
+                "proxyProtocol": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "trustedProxies": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "trustedProxies"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "port"
+          ],
+          "type": "object"
+        },
+        "isolation": {
+          "enum": [
+            "default"
+          ],
+          "type": "string"
         },
         "lifecycle": {
-          "type": "object",
+          "additionalProperties": false,
           "properties": {
-            "mode": { "type": "string", "enum": ["persistent", "ephemeral"] },
-            "ttl": { "type": "string" },
-            "deleteCredentials": { "type": "boolean" }
-          }
+            "deleteCredentials": {
+              "type": "boolean"
+            },
+            "mode": {
+              "enum": [
+                "persistent",
+                "ephemeral"
+              ],
+              "type": "string"
+            },
+            "ttl": {
+              "type": "string"
+            }
+          },
+          "type": "object"
         },
-        "sources": { "$ref": "#/$defs/sourcePolicy" },
-        "exposure": { "type": "object" },
-        "routes": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "object",
-            "required": ["name", "listen", "upstream", "auth"],
-            "properties": {
-              "name": { "type": "string" },
-              "enabled": { "type": "boolean", "default": true },
-              "listen": {
-                "type": "object",
-                "required": ["port", "protocol"],
-                "properties": {
-                  "address": { "type": "string" },
-                  "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-                  "protocol": {
-                    "type": "string",
-                    "enum": ["tcp", "udp", "tls-passthrough", "http", "https", "grpc"]
+        "listen": {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "metrics": {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "port": {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "sources": {
+              "additionalProperties": false,
+              "properties": {
+                "cidrs": {
+                  "items": {
+                    "type": "string"
                   },
-                  "http3": { "type": "boolean", "default": false },
-                  "sni": { "type": "array", "items": { "type": "string" } },
-                  "tls": {
-                    "type": "object",
-                    "required": ["certRef", "keyRef"],
-                    "properties": {
-                      "certRef": { "$ref": "#/$defs/secretRef" },
-                      "keyRef": { "$ref": "#/$defs/secretRef" }
+                  "type": "array"
+                },
+                "crowdsec": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "apiKeyRef": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "failClosed": {
+                      "type": "boolean"
+                    },
+                    "lapiURL": {
+                      "type": "string"
+                    },
+                    "pollInterval": {
+                      "type": "string"
                     }
-                  }
+                  },
+                  "required": [
+                    "enabled"
+                  ],
+                  "type": "object"
+                },
+                "proxyProtocol": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "trustedProxies": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "trustedProxies"
+                  ],
+                  "type": "object"
                 }
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "port"
+          ],
+          "type": "object"
+        },
+        "overlay": {
+          "additionalProperties": false,
+          "properties": {
+            "credentialsRef": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "driver": {
+              "enum": [
+                "tailscale",
+                "wireguard",
+                "netbird"
+              ],
+              "type": "string"
+            },
+            "netbird": {
+              "additionalProperties": false,
+              "properties": {
+                "deviceName": {
+                  "type": "string"
+                },
+                "hosts": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "managementURL": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "tailscale": {
+              "additionalProperties": false,
+              "properties": {
+                "controlURL": {
+                  "type": "string"
+                },
+                "hostname": {
+                  "type": "string"
+                },
+                "tags": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "wireguard": {
+              "additionalProperties": false,
+              "properties": {
+                "addresses": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "hosts": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "mtu": {
+                  "type": "integer"
+                },
+                "peers": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allowedIPs": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "endpoint": {
+                        "type": "string"
+                      },
+                      "persistentKeepalive": {
+                        "type": "integer"
+                      },
+                      "presharedKeyRef": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "publicKey": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "publicKey",
+                      "allowedIPs"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "addresses",
+                "peers"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "driver",
+            "credentialsRef"
+          ],
+          "type": "object"
+        },
+        "role": {
+          "enum": [
+            "dialer",
+            "overlay-listener"
+          ],
+          "type": "string"
+        },
+        "routes": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "auth": {
+                "additionalProperties": false,
+                "properties": {
+                  "inbound": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allowUnauthenticated": {
+                        "type": "boolean"
+                      },
+                      "basic": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "realm": {
+                            "type": "string"
+                          },
+                          "users": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "groups": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                },
+                                "passwordRef": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "name"
+                                  ],
+                                  "type": "object"
+                                },
+                                "username": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "username",
+                                "passwordRef"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "users"
+                        ],
+                        "type": "object"
+                      },
+                      "jwt": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "allowedGroups": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "allowedUsers": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "audiences": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "groupsClaim": {
+                            "type": "string"
+                          },
+                          "header": {
+                            "type": "string"
+                          },
+                          "issuer": {
+                            "type": "string"
+                          },
+                          "jwks": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "secretRef": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "key": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "name"
+                                ],
+                                "type": "object"
+                              },
+                              "url": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "issuer",
+                          "audiences",
+                          "jwks"
+                        ],
+                        "type": "object"
+                      },
+                      "mode": {
+                        "enum": [
+                          "none",
+                          "token",
+                          "trustedHeader",
+                          "jwt",
+                          "mtls",
+                          "oidc",
+                          "password",
+                          "basic",
+                          "overlayIdentity"
+                        ],
+                        "type": "string"
+                      },
+                      "mtls": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "allowedSANs": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "dns": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "uri": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "anyFromCA": {
+                            "type": "boolean"
+                          },
+                          "caRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "caRef"
+                        ],
+                        "type": "object"
+                      },
+                      "oidc": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "allowedDomains": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "allowedEmails": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "allowedGroups": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "clientID": {
+                            "type": "string"
+                          },
+                          "clientSecretRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          },
+                          "cookieSecretRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          },
+                          "issuer": {
+                            "type": "string"
+                          },
+                          "redirectURL": {
+                            "type": "string"
+                          },
+                          "scopes": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "sessionTTL": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "issuer",
+                          "clientID",
+                          "clientSecretRef",
+                          "redirectURL",
+                          "cookieSecretRef"
+                        ],
+                        "type": "object"
+                      },
+                      "overlayIdentity": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "allowedNodes": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "allowedTags": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "allowedUsers": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "password": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "cookieSecretRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          },
+                          "loginPath": {
+                            "type": "string"
+                          },
+                          "secretRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          },
+                          "sessionTTL": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "secretRef",
+                          "cookieSecretRef"
+                        ],
+                        "type": "object"
+                      },
+                      "token": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "header": {
+                            "type": "string"
+                          },
+                          "tokens": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "secretRef": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "name"
+                                  ],
+                                  "type": "object"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "secretRef"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "tokens"
+                        ],
+                        "type": "object"
+                      },
+                      "trustedHeader": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "allowedGroups": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "allowedUsers": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "from": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "cidrs": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "mtls": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "allowedSANs": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "dns": {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "uri": {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "anyFromCA": {
+                                    "type": "boolean"
+                                  },
+                                  "caRef": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "key": {
+                                        "type": "string"
+                                      },
+                                      "name": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "type": "object"
+                                  }
+                                },
+                                "required": [
+                                  "caRef"
+                                ],
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "groupsHeader": {
+                            "type": "string"
+                          },
+                          "userHeader": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "userHeader",
+                          "from"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "mode"
+                    ],
+                    "type": "object"
+                  },
+                  "upstream": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "forwardIdentity": {
+                        "type": "boolean"
+                      },
+                      "injectHeader": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "header": {
+                            "type": "string"
+                          },
+                          "prefix": {
+                            "type": "string"
+                          },
+                          "secretRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "header",
+                          "secretRef"
+                        ],
+                        "type": "object"
+                      },
+                      "mode": {
+                        "enum": [
+                          "passthrough",
+                          "injectHeader",
+                          "mtls"
+                        ],
+                        "type": "string"
+                      },
+                      "mtls": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "certRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          },
+                          "keyRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "certRef",
+                          "keyRef"
+                        ],
+                        "type": "object"
+                      },
+                      "stripHeaders": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "mode"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "inbound"
+                ],
+                "type": "object"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "limits": {
+                "additionalProperties": false,
+                "properties": {
+                  "dialTimeout": {
+                    "type": "string"
+                  },
+                  "idleTimeout": {
+                    "type": "string"
+                  },
+                  "maxConns": {
+                    "type": "integer"
+                  },
+                  "maxHeaderBytes": {
+                    "type": "integer"
+                  },
+                  "rateLimit": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "burst": {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "requestsPerSecond": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "requestsPerSecond",
+                      "burst"
+                    ],
+                    "type": "object"
+                  },
+                  "responseHeaderTimeout": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "listen": {
+                "additionalProperties": false,
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "hosts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "http3": {
+                    "type": "boolean"
+                  },
+                  "paths": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "port": {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "protocol": {
+                    "enum": [
+                      "tcp",
+                      "udp",
+                      "tls-passthrough",
+                      "http",
+                      "https",
+                      "grpc"
+                    ],
+                    "type": "string"
+                  },
+                  "sni": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "stripPathPrefix": {
+                    "type": "boolean"
+                  },
+                  "tls": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "acme": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "cacheDir": {
+                            "type": "string"
+                          },
+                          "directoryURL": {
+                            "type": "string"
+                          },
+                          "email": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "hosts": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "enabled"
+                        ],
+                        "type": "object"
+                      },
+                      "certRef": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "keyRef": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "minVersion": {
+                        "enum": [
+                          "1.2",
+                          "1.3"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "port",
+                  "protocol"
+                ],
+                "type": "object"
+              },
+              "name": {
+                "type": "string"
+              },
+              "sources": {
+                "additionalProperties": false,
+                "properties": {
+                  "cidrs": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "crowdsec": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "apiKeyRef": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "failClosed": {
+                        "type": "boolean"
+                      },
+                      "lapiURL": {
+                        "type": "string"
+                      },
+                      "pollInterval": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "enabled"
+                    ],
+                    "type": "object"
+                  },
+                  "proxyProtocol": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "trustedProxies": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "version": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "trustedProxies"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "object"
               },
               "upstream": {
-                "type": "object",
-                "required": ["host", "port"],
+                "additionalProperties": false,
                 "properties": {
-                  "host": { "type": "string" },
-                  "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-                  "hostHeader": { "type": "string", "enum": ["upstream", "consumer"] },
-                  "tls": {
-                    "type": "object",
+                  "healthCheck": {
+                    "additionalProperties": false,
                     "properties": {
-                      "mode": { "type": "string", "enum": ["none", "reoriginate"] },
-                      "serverName": { "type": "string" },
-                      "caRef": { "$ref": "#/$defs/secretRef" }
-                    }
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "interval": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "timeout": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "enabled"
+                    ],
+                    "type": "object"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "hostHeader": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "tls": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "caRef": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "minVersion": {
+                        "enum": [
+                          "1.2",
+                          "1.3"
+                        ],
+                        "type": "string"
+                      },
+                      "mode": {
+                        "type": "string"
+                      },
+                      "serverName": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
                   }
+                },
+                "required": [
+                  "host",
+                  "port"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "name",
+              "listen",
+              "upstream",
+              "auth"
+            ],
+            "type": "object"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "sources": {
+          "additionalProperties": false,
+          "properties": {
+            "cidrs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "crowdsec": {
+              "additionalProperties": false,
+              "properties": {
+                "apiKeyRef": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "failClosed": {
+                  "type": "boolean"
+                },
+                "lapiURL": {
+                  "type": "string"
+                },
+                "pollInterval": {
+                  "type": "string"
                 }
               },
-              "sources": { "$ref": "#/$defs/sourcePolicy" },
-              "auth": { "type": "object" },
-              "limits": { "type": "object" }
+              "required": [
+                "enabled"
+              ],
+              "type": "object"
+            },
+            "proxyProtocol": {
+              "additionalProperties": false,
+              "properties": {
+                "trustedProxies": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "trustedProxies"
+              ],
+              "type": "object"
             }
-          }
+          },
+          "type": "object"
+        },
+        "telemetry": {
+          "additionalProperties": false,
+          "properties": {
+            "otlp": {
+              "additionalProperties": false,
+              "properties": {
+                "caRef": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "endpoint": {
+                  "type": "string"
+                },
+                "headersRef": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "insecure": {
+                  "type": "boolean"
+                },
+                "protocol": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "endpoint"
+              ],
+              "type": "object"
+            },
+            "propagateToUpstream": {
+              "type": "boolean"
+            },
+            "sampleRate": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "ui": {
+          "additionalProperties": false,
+          "properties": {
+            "acls": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "actions": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "providers": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "routes": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "subjects": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "groups": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "users": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "name",
+                  "subjects",
+                  "routes",
+                  "actions"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "address": {
+              "type": "string"
+            },
+            "allowedUpstreams": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "auth": {
+              "additionalProperties": false,
+              "properties": {
+                "allowUnauthenticated": {
+                  "type": "boolean"
+                },
+                "basic": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "realm": {
+                      "type": "string"
+                    },
+                    "users": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "groups": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "passwordRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          },
+                          "username": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "username",
+                          "passwordRef"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "users"
+                  ],
+                  "type": "object"
+                },
+                "jwt": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "allowedGroups": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "allowedUsers": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "audiences": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "groupsClaim": {
+                      "type": "string"
+                    },
+                    "header": {
+                      "type": "string"
+                    },
+                    "issuer": {
+                      "type": "string"
+                    },
+                    "jwks": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "secretRef": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ],
+                          "type": "object"
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "issuer",
+                    "audiences",
+                    "jwks"
+                  ],
+                  "type": "object"
+                },
+                "mode": {
+                  "enum": [
+                    "none",
+                    "token",
+                    "trustedHeader",
+                    "jwt",
+                    "mtls",
+                    "oidc",
+                    "password",
+                    "basic",
+                    "overlayIdentity"
+                  ],
+                  "type": "string"
+                },
+                "mtls": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "allowedSANs": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "dns": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "uri": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "anyFromCA": {
+                      "type": "boolean"
+                    },
+                    "caRef": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "caRef"
+                  ],
+                  "type": "object"
+                },
+                "oidc": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "allowedDomains": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "allowedEmails": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "allowedGroups": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "clientID": {
+                      "type": "string"
+                    },
+                    "clientSecretRef": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "cookieSecretRef": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "issuer": {
+                      "type": "string"
+                    },
+                    "redirectURL": {
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "sessionTTL": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "issuer",
+                    "clientID",
+                    "clientSecretRef",
+                    "redirectURL",
+                    "cookieSecretRef"
+                  ],
+                  "type": "object"
+                },
+                "overlayIdentity": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "allowedNodes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "allowedTags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "allowedUsers": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                "password": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cookieSecretRef": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "loginPath": {
+                      "type": "string"
+                    },
+                    "secretRef": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "sessionTTL": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "secretRef",
+                    "cookieSecretRef"
+                  ],
+                  "type": "object"
+                },
+                "token": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "header": {
+                      "type": "string"
+                    },
+                    "tokens": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "secretRef": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "secretRef"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "tokens"
+                  ],
+                  "type": "object"
+                },
+                "trustedHeader": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "allowedGroups": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "allowedUsers": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "from": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cidrs": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "mtls": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "allowedSANs": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "dns": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                },
+                                "uri": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "anyFromCA": {
+                              "type": "boolean"
+                            },
+                            "caRef": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "key": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "name"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "caRef"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "groupsHeader": {
+                      "type": "string"
+                    },
+                    "userHeader": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "userHeader",
+                    "from"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            "mode": {
+              "enum": [
+                "off",
+                "view",
+                "toggle",
+                "routes",
+                "networks",
+                "admin"
+              ],
+              "type": "string"
+            },
+            "port": {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "sources": {
+              "additionalProperties": false,
+              "properties": {
+                "cidrs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "crowdsec": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "apiKeyRef": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "failClosed": {
+                      "type": "boolean"
+                    },
+                    "lapiURL": {
+                      "type": "string"
+                    },
+                    "pollInterval": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled"
+                  ],
+                  "type": "object"
+                },
+                "proxyProtocol": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "trustedProxies": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "trustedProxies"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "tls": {
+              "additionalProperties": false,
+              "properties": {
+                "acme": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cacheDir": {
+                      "type": "string"
+                    },
+                    "directoryURL": {
+                      "type": "string"
+                    },
+                    "email": {
+                      "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "hosts": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "enabled"
+                  ],
+                  "type": "object"
+                },
+                "certRef": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "keyRef": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "minVersion": {
+                  "enum": [
+                    "1.2",
+                    "1.3"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
         }
-      }
+      },
+      "required": [
+        "overlay",
+        "routes"
+      ],
+      "type": "object"
+    },
+    "status": {
+      "additionalProperties": false,
+      "properties": {
+        "conditions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "lastTransitionTime": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "status"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "deregisteredUID": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "observedGeneration": {
+          "type": "integer"
+        },
+        "overlayNodeName": {
+          "type": "string"
+        }
+      },
+      "type": "object"
     }
   },
-  "$defs": {
-    "secretRef": {
-      "type": "object",
-      "required": ["name"],
-      "properties": {
-        "name": { "type": "string" },
-        "key": { "type": "string" }
-      }
-    },
-    "sourcePolicy": {
-      "type": "object",
-      "properties": {
-        "cidrs": { "type": "array", "items": { "type": "string" } },
-        "proxyProtocol": {
-          "type": "object",
-          "required": ["trustedProxies"],
-          "properties": {
-            "version": { "type": "string", "enum": ["v2"] },
-            "trustedProxies": { "type": "array", "minItems": 1, "items": { "type": "string" } }
-          }
-        }
-      }
-    },
-    "endpointConfig": {
-      "type": "object",
-      "required": ["port", "sources"],
-      "properties": {
-        "address": { "type": "string" },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "sources": { "$ref": "#/$defs/sourcePolicy" }
-      }
-    }
-  }
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "Alcatraz Cell (alcatraz.kclj.io/v1alpha1)",
+  "type": "object"
 }

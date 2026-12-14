@@ -29,7 +29,7 @@ This directory is the single source of truth for both GitHub and the documentati
 ## Deployment
 
 - [NixOS (Homelab VLAN)](deploy/homelab-nixos.md): flake module, `DynamicUser`, and `alcatraz.slice` nftables egress filtering.
-- [Docker Compose](deploy/compose.md): hardened containers, per-cell bridges, and `DOCKER-USER` nftables rules.
+- [Docker Compose](deploy/compose.md): hardened containers, per-cell bridges, and `alcatraz-docker` nftables rules.
 - [Kubernetes](deploy/kubernetes.md): `alcatraz.kclj.io/v1alpha1` CRD, `ValidatingAdmissionPolicy`, `warden`, and Helm.
 - [AWS Transit Gateway](deploy/aws-tgw.md): DMZ VPC topology with AWS Network Firewall or Network Access Analyzer.
 - [Reverse Proxies](deploy/reverse-proxies.md): pairing Alcatraz cells with Caddy, Traefik, nginx, or Kubernetes Gateway API.

@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { AuditEvent, RouteSummary } from '$lib/api';
-  import { auditOk, formatBytes } from '$lib/util';
+  import { auditLabel, auditOk, formatBytes } from '$lib/util';
   import Drawer from './Drawer.svelte';
+  import RouteOverrides from './RouteOverrides.svelte';
   import RouteSwitch from './RouteSwitch.svelte';
 
   interface Props {
@@ -10,12 +11,14 @@
     canToggle: boolean;
     canManageRoutes: boolean;
     onclose: () => void;
+    pending: boolean;
+    onreset: (name: string) => void;
     ontoggle: (name: string) => void;
     onedit: (route: RouteSummary) => void;
     ondelete: (name: string) => void;
   }
 
-  let { route, events, canToggle, canManageRoutes, onclose, ontoggle, onedit, ondelete }: Props = $props();
+  let { route, events, canToggle, canManageRoutes, onclose, ontoggle, onreset, pending, onedit, ondelete }: Props = $props();
 
   // Newest 8 events for this route, scanning backwards instead of copying the whole log.
   let routeEvents = $derived.by(() => {
@@ -68,11 +71,13 @@
       </div>
       <RouteSwitch
         checked={route.enabled}
-        disabled={!(route.canToggle ?? canToggle)}
+        disabled={pending || !(route.canToggle ?? canToggle)}
         label="Toggle route {route.name}"
         ontoggle={() => ontoggle(route.name)}
       />
     </div>
+
+    <RouteOverrides {route} {onreset} {pending} />
 
     <!-- Configuration -->
     <section class="space-y-3">
@@ -193,7 +198,7 @@
           {#each routeEvents as ev}
             <li class="px-3.5 py-2.5">
               <div class="flex items-center justify-between gap-3">
-                <span class="truncate font-mono text-xs font-medium">{ev.source}</span>
+                <span class="truncate font-mono text-xs font-medium">{ev.action ? auditLabel(ev) : ev.source}</span>
                 <span class="chip {auditOk(ev) ? 'chip-emerald' : 'chip-red'}">{ev.status || ev.closeReason || 'ok'}</span>
               </div>
               <div class="mt-1 flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-zinc-400">

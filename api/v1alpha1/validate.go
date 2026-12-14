@@ -3,10 +3,15 @@ package v1alpha1
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
 	"strings"
+
+	"github.com/kclejeune/alcatraz/api/overlay/netbird"
+	"github.com/kclejeune/alcatraz/api/overlay/tailscale"
+	"github.com/kclejeune/alcatraz/api/overlay/wireguard"
 )
 
 // Validate enforces all schema, networking, and authentication invariants on a Cell.
@@ -38,6 +43,9 @@ func (c *Cell) Validate() error {
 		}
 	}
 
+	if c.Spec.Role == CellRoleOverlayListener && c.Spec.Overlay.Driver == "wireguard" {
+		errs = append(errs, errors.New("wireguard does not support overlay-listener"))
+	}
 	if err := validateOverlay(&c.Spec.Overlay); err != nil {
 		errs = append(errs, err)
 	}
@@ -88,9 +96,62 @@ func (c *Cell) Validate() error {
 	}
 
 	seenNames := make(map[string]struct{}, len(c.Spec.Routes))
-	sharedPorts := make(map[int]*sharedPortState)
-	for i := range c.Spec.Routes {
-		r := &c.Spec.Routes[i]
+	// A wildcard overlaps every address. Overlay listeners also bind by port
+	// alone. Keep the administrative endpoints reserved on all addresses.
+	type bindings struct {
+		tcp, udp map[int]string
+		shared   map[int]*sharedPortState
+	}
+	byAddress := map[string]*bindings{}
+	for i, p := range c.PlanRoutes() {
+		route := c.Spec.Routes[i]
+		route.Listen.Address = p.Route.Listen.Address
+		address := route.Listen.Address
+		if ip, err := netip.ParseAddr(address); err == nil {
+			address = ip.Unmap().String()
+			if ip.Unmap().IsUnspecified() {
+				address = ""
+			}
+		}
+		if c.Spec.EffectiveRole() == CellRoleOverlayListener {
+			address = ""
+		}
+		bound := byAddress[address]
+		if bound == nil {
+			bound = &bindings{
+				maps.Clone(usedTCPPorts),
+				maps.Clone(usedUDPPorts),
+				make(map[int]*sharedPortState),
+			}
+			byAddress[address] = bound
+		}
+		for other, b := range byAddress {
+			if other == address || (other != "" && address != "") {
+				continue
+			}
+			for _, transport := range p.Transports {
+				ports, reserved := b.tcp, usedTCPPorts
+				if transport == "UDP" {
+					ports, reserved = b.udp, usedUDPPorts
+				}
+				// Administrative ports are already checked in the current bucket.
+				if _, ok := reserved[route.Listen.Port]; ok {
+					continue
+				}
+				if owner, ok := ports[route.Listen.Port]; ok {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"spec.routes[%q].listen.port %d conflicts with %s",
+							route.Name,
+							route.Listen.Port,
+							owner,
+						),
+					)
+				}
+			}
+		}
+		r := &route
 		prefix := fmt.Sprintf("spec.routes[%d]", i)
 		if r.Name != "" {
 			prefix = fmt.Sprintf("spec.routes[%q]", r.Name)
@@ -101,9 +162,7 @@ func (c *Cell) Validate() error {
 			c.Spec.EffectiveRole(),
 			c.Spec.Sources,
 			seenNames,
-			usedTCPPorts,
-			usedUDPPorts,
-			sharedPorts,
+			bound.tcp, bound.udp, bound.shared,
 		); err != nil {
 			errs = append(errs, err)
 		}
@@ -230,7 +289,12 @@ func validateDNSLabel(name string) error {
 func validateOverlay(o *OverlaySpec) error {
 	var errs []error
 	switch o.Driver {
-	case "tailscale", "wireguard", "netbird":
+	case "tailscale":
+		errs = append(errs, tailscale.Validate(o.Tailscale))
+	case "wireguard":
+		errs = append(errs, wireguard.Validate(o.WireGuard))
+	case "netbird":
+		errs = append(errs, netbird.Validate(o.NetBird))
 	case "":
 		errs = append(errs, errors.New("spec.overlay.driver is required"))
 	default:
@@ -392,7 +456,7 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 	switch ui.Mode {
 	case "", UIModeOff:
 		return nil
-	case UIModeToggle, UIModeRoutes, UIModeNetworks, UIModeAdmin:
+	case UIModeView, UIModeToggle, UIModeRoutes, UIModeNetworks, UIModeAdmin:
 	default:
 		errs = append(errs, fmt.Errorf("%s.mode %q is invalid", path, ui.Mode))
 	}
@@ -858,6 +922,17 @@ func validateRoute(
 			)
 		}
 		if p := r.Upstream.HealthCheck.Path; p != "" {
+			if (r.Listen.Protocol != ProtocolHTTP && r.Listen.Protocol != ProtocolHTTPS) ||
+				r.Upstream.HostHeader == "consumer" ||
+				r.Upstream.TLS != nil && r.Upstream.TLS.Mode == "reoriginate" {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"%s.upstream.healthCheck.path requires a plaintext HTTP backend with upstream Host, omit path for TCP checks",
+						path,
+					),
+				)
+			}
 			if !strings.HasPrefix(p, "/") || hasControlOrSpace(p) {
 				errs = append(
 					errs,

@@ -1,0 +1,37 @@
+apiVersion: alcatraz.kclj.io/v1alpha1
+kind: Cell
+metadata:
+  name: partner-wireguard
+spec:
+  listen:
+    address: 127.0.0.1
+  health:
+    port: 8081
+    sources:
+      cidrs: [127.0.0.1/32]
+  overlay:
+    driver: wireguard
+    credentialsRef:
+      name: partner-wireguard-key
+    wireguard:
+      addresses: [10.44.0.2/24]
+      peers:
+        - publicKey: "oD+gH+NqciRPcLuUt7v5VEeJHKUXlrwcW3t/mFjPAxM="
+          allowedIPs: ["10.44.0.0/24"]
+      hosts: { app.lab: 10.44.0.7 }
+  lifecycle:
+    mode: ephemeral
+    ttl: 2h
+  sources:
+    cidrs: [127.0.0.1/32]
+  routes:
+    - name: status-page
+      listen:
+        port: 8080
+        protocol: http
+      upstream:
+        host: app.lab
+        port: 80
+      auth:
+        inbound:
+          mode: none

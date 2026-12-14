@@ -29,6 +29,9 @@ type RouteBrief struct {
 
 // CellSummary aggregates status, network topology, and route summaries for one cell.
 type CellSummary struct {
+	Phase             string       `json:"phase,omitempty"`
+	ConfigOnly        bool         `json:"configOnly,omitempty"`
+	RoutesConfigured  int          `json:"routesConfigured,omitempty"`
 	Name              string       `json:"name"`
 	Namespace         string       `json:"namespace,omitempty"`
 	Driver            string       `json:"driver"`
@@ -63,6 +66,7 @@ type FleetTotals struct {
 
 // Snapshot is the top-level JSON payload returned by GET /api/fleet.
 type Snapshot struct {
+	Partial     bool          `json:"partial,omitempty"`
 	Mode        string        `json:"mode"`
 	Cells       []CellSummary `json:"cells"`
 	Totals      FleetTotals   `json:"totals"`

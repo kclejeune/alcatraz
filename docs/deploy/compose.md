@@ -11,21 +11,21 @@ runs in its own hardened container attached to a dedicated `br-alcatraz-*` bridg
 - Overlay credentials stored in host files readable only by UID `65532` (or mounted via Docker
   secrets).
 
-## 1. Install `DOCKER-USER` egress filtering
+## 1. Install the nftables rules
 
 ```mermaid
 flowchart TD
     LAN["Trusted LAN"] -->|"DMZ IP:port"| Host["Docker Host (DMZ VLAN)"]
-    Host --> BrA["br-alcatraz-partner-ts (UID 65532, cap_drop ALL)"]
-    Host --> BrB["br-alcatraz-lab-wg (UID 65532, cap_drop ALL)"]
-    BrA --> DU{"DOCKER-USER nftables"}
+    Host --> BrA["br-alcatraz-ts (UID 65532, cap_drop ALL)"]
+    Host --> BrB["br-alcatraz-wg (UID 65532, cap_drop ALL)"]
+    BrA --> DU{"alcatraz-docker nftables"}
     BrB --> DU
     DU -->|"allow WAN"| WAN["Overlay Control Planes & Relays"]
     DU -. "drop RFC1918 / CGNAT / metadata" .-> Priv["Blocked Private & Metadata Ranges"]
 ```
 
 Apply `deploy/compose/docker-user.nft` before starting any cell container. It installs rules in
-the `DOCKER-USER` chain that block containers on `br-alcatraz-*` bridges from initiating
+the `inet alcatraz-docker` table that block containers on `br-alcatraz-*` bridges from initiating
 connections to RFC 1918 private ranges, CGNAT (`100.64.0.0/10`), and cloud metadata
 (`169.254.0.0/16`):
 
@@ -36,7 +36,7 @@ sudo nft -f deploy/compose/docker-user.nft
 Verify the rules are active:
 
 ```sh
-sudo nft list chain inet filter DOCKER-USER
+sudo nft list table inet alcatraz-docker
 ```
 
 ## 2. Configure `docker-compose.yaml`
@@ -50,57 +50,28 @@ The reference stack in `deploy/compose/docker-compose.yaml` runs each cell with:
 - A dedicated bridge network (`br-alcatraz-<cell>`) per overlay so cells cannot talk to each
   other
 
-```yaml
-services:
-  partner-ts:
-    image: ghcr.io/kclejeune/alcatraz-cell:latest
-    command:
-      - "--config=/etc/alcatraz/cell.yaml"
-      - "--state-dir=/var/lib/alcatraz"
-      - "--secrets-dir=/run/secrets"
-      - "--require-egress-filter"
-    user: "65532:65532"
-    read_only: true
-    cap_drop: ["ALL"]
-    security_opt:
-      - "no-new-privileges:true"
-    ports:
-      - "192.168.50.10:8443:8443/tcp"
-      - "192.168.50.10:8443:8443/udp"
-    volumes:
-      - ./cell.yaml:/etc/alcatraz/cell.yaml:ro
-      - ./secrets:/run/secrets:ro
-      - partner-ts-state:/var/lib/alcatraz
-    networks:
-      - br-alcatraz-partner-ts
-
-networks:
-  br-alcatraz-partner-ts:
-    driver: bridge
-    driver_opts:
-      com.docker.network.bridge.name: br-alcatraz-partner-ts
-
-volumes:
-  partner-ts-state:
-```
-
-Always bind published ports to the explicit DMZ interface IP (for example, `192.168.50.10:8443`)
-rather than `0.0.0.0`.
+Use the bundled `deploy/compose/cells/friend-ts.yaml`. Replace the upstream, source CIDRs
+and the Compose host bind address for your environment. Supply the auth key at
+`deploy/compose/secrets/friend-ts-authkey`, readable by the container user. Build from
+source before the first release.
 
 ## 3. Start and verify
 
 ```sh
-docker compose -f deploy/compose/docker-compose.yaml up -d
-docker compose -f deploy/compose/docker-compose.yaml logs -f partner-ts
+docker compose -f deploy/compose/docker-compose.yaml up --build -d
+docker compose -f deploy/compose/docker-compose.yaml logs -f friend-ts
 ```
 
-Confirm isolation from inside the running container:
+Check startup logs and verify readiness from the configured health client:
 
-- Attempts to reach a trusted LAN host or `169.254.169.254` must time out or fail.
-- `curl -fsS http://192.168.50.10:8081/readyz` from an allowed `health.sources.cidrs` host returns
-  `200 OK`.
+- Check the startup logs for an egress filter error.
+- `curl -fsS http://192.168.50.10:8081/readyz` from `192.168.10.1`, the example
+  `health.sources.cidrs` client, returns `ready` with HTTP 200. Omit the port 8081 mapping
+  if you only need health checks inside the bridge network.
 
 ## Teardown
+
+Run the following commands from `deploy/compose`. Retain the volume until teardown succeeds.
 
 - **Ephemeral cell:** `docker compose down` sends `SIGTERM`, triggering `Deregister()` then
   `Close()`.
@@ -108,8 +79,8 @@ Confirm isolation from inside the running container:
   the state volume:
 
   ```sh
-  docker compose stop partner-ts
-  docker compose run --rm partner-ts deregister \
+  docker compose stop friend-ts
+  docker compose run --rm friend-ts deregister \
     --config=/etc/alcatraz/cell.yaml \
     --state-dir=/var/lib/alcatraz \
     --secrets-dir=/run/secrets

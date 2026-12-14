@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 )
@@ -129,12 +130,16 @@ func ValidateAllowedUpstream(host string, allowedUpstreams []string) error {
 
 // Store manages thread-safe access and atomic persistence of UI State.
 type Store struct {
+	degraded atomic.Bool
 	mutateMu sync.Mutex
 	mu       sync.RWMutex
 	path     string
 	state    State
 	onApply  func(State) error
 }
+
+// Degraded reports that rollback left live or persisted state out of sync.
+func (s *Store) Degraded() bool { return s.degraded.Load() }
 
 // SetOnApply registers a callback invoked before committing any mutation. If it returns an error,
 // the mutation is aborted and not persisted.
@@ -206,11 +211,16 @@ func (s *Store) ToggleRouteValidated(
 	if err != nil {
 		return false, err
 	}
+	defaultValue := cur
 	if v, ok := prev.RouteToggles[routeName]; ok {
 		cur = v
 	}
 	cand := cloneState(prev)
-	cand.RouteToggles[routeName] = !cur
+	if !cur == defaultValue {
+		delete(cand.RouteToggles, routeName)
+	} else {
+		cand.RouteToggles[routeName] = !cur
+	}
 	if err := s.commitLocked(prev, cand); err != nil {
 		return cur, err
 	}
@@ -264,15 +274,15 @@ func (s *Store) ReplaceDynamicRouteValidated(
 	if idx < 0 {
 		return ErrRouteNotFound
 	}
-	others := slices.Delete(slices.Clone(prev.DynamicRoutes), idx, idx+1)
-	updated, err := mutate(prev.DynamicRoutes[idx], others)
+	cand := cloneState(prev)
+	others := slices.Delete(slices.Clone(cand.DynamicRoutes), idx, idx+1)
+	updated, err := mutate(cand.DynamicRoutes[idx], others)
 	if err != nil {
 		return err
 	}
 	if err := ValidateDynamicRoutePolicy(updated); err != nil {
 		return err
 	}
-	cand := cloneState(prev)
 	cand.DynamicRoutes[idx] = updated
 	return s.commitLocked(prev, cand)
 }
@@ -305,26 +315,28 @@ func (s *Store) DeleteDynamicRouteValidated(
 	return true, nil
 }
 
-// WithMutationLock serializes external reconcilers (such as SIGHUP hot-reload) with UI route
-// mutations so a reload never restores a concurrently deleted or disabled route.
-func (s *Store) WithMutationLock(fn func(snap State) error) error {
-	s.mutateMu.Lock()
-	defer s.mutateMu.Unlock()
-	return fn(s.Snapshot())
-}
-
 // commitLocked reconciles cand live, persists it, and publishes it as the current state. If
 // persistence fails, the live reconcile is rolled back to prev. Callers must hold mutateMu.
 func (s *Store) commitLocked(prev, cand State) error {
+	// Detach the caller's route pointers before publishing even in memory-only mode.
+	routes, err := copyRoutes(cand.DynamicRoutes)
+	if err != nil {
+		return err
+	}
+	cand.DynamicRoutes = routes
 	if err := s.applyCandidate(cand); err != nil {
 		return err
 	}
 	if err := s.saveCandidateLocked(cand); err != nil {
-		_ = s.applyCandidate(prev)
+		if rollback := s.applyCandidate(prev); rollback != nil {
+			s.degraded.Store(true)
+			return errors.Join(err, fmt.Errorf("restore previous state: %w", rollback))
+		}
 		return err
 	}
 	s.mu.Lock()
 	s.state = cand
+	s.degraded.Store(false)
 	s.mu.Unlock()
 	return nil
 }
@@ -338,7 +350,27 @@ func cloneState(st State) State {
 	if toggles == nil {
 		toggles = make(map[string]bool)
 	}
-	return State{RouteToggles: toggles, DynamicRoutes: slices.Clone(st.DynamicRoutes)}
+	routes, err := copyRoutes(st.DynamicRoutes)
+	if err != nil {
+		panic("stored routes failed JSON round trip: " + err.Error())
+	}
+	return State{RouteToggles: toggles, DynamicRoutes: routes}
+}
+
+// The store accepts only routes that round-trip through its persistence format.
+func copyRoutes(routes []v1alpha1.RouteSpec) ([]v1alpha1.RouteSpec, error) {
+	if len(routes) == 0 {
+		return nil, nil
+	}
+	data, err := json.Marshal(routes)
+	if err != nil {
+		return nil, err
+	}
+	var detached []v1alpha1.RouteSpec
+	if err = json.Unmarshal(data, &detached); err != nil {
+		return nil, err
+	}
+	return detached, nil
 }
 
 func (s *Store) saveCandidateLocked(st State) error {
@@ -356,5 +388,96 @@ func (s *Store) saveCandidateLocked(st State) error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if err := os.Rename(tmp, s.path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// Merged returns a validated candidate without changing either input.
+func (st State) Merged(cfg *v1alpha1.Cell) (*v1alpha1.Cell, error) {
+	merged := *cfg
+	merged.Spec.Routes = slices.Clone(cfg.Spec.Routes)
+	for _, r := range st.DynamicRoutes {
+		if err := ValidateDynamicRoutePolicy(r); err != nil {
+			return nil, err
+		}
+		if cfg.Spec.UI != nil {
+			if err := ValidateAllowedUpstream(
+				r.Upstream.Host,
+				cfg.Spec.UI.AllowedUpstreams,
+			); err != nil {
+				return nil, err
+			}
+		}
+		merged.Spec.Routes = append(merged.Spec.Routes, r)
+	}
+	for i, r := range merged.Spec.Routes {
+		if v, ok := st.RouteToggles[r.Name]; ok {
+			merged.Spec.Routes[i].Enabled = &v
+		}
+	}
+	return &merged, merged.Validate()
+}
+
+// ForManifest removes toggles for routes that no longer exist without
+// changing persisted state. Preview and live reconciliation use the same rules.
+func (st State) ForManifest(cfg *v1alpha1.Cell) State {
+	cand := cloneState(st)
+	for k := range cand.RouteToggles {
+		if indexRoute(cfg.Spec.Routes, k) < 0 && indexRoute(cand.DynamicRoutes, k) < 0 {
+			delete(cand.RouteToggles, k)
+		}
+	}
+	return cand
+}
+
+// ReconcileManifest drops orphaned overrides only on a successful manifest transition.
+func (s *Store) ReconcileManifest(cfg *v1alpha1.Cell, apply func(State) error) error {
+	return s.Transition(cfg, apply, s.applyCandidate, nil)
+}
+
+// Transition serializes listener changes, persistence, and final publication.
+func (s *Store) Transition(
+	cfg *v1alpha1.Cell,
+	apply, restore func(State) error,
+	publish func(),
+) error {
+	s.mutateMu.Lock()
+	defer s.mutateMu.Unlock()
+	prev := s.Snapshot()
+	cand := prev.ForManifest(cfg)
+	if err := apply(cand); err != nil {
+		return err
+	}
+	if s.Degraded() || len(prev.RouteToggles) != len(cand.RouteToggles) {
+		if err := s.saveCandidateLocked(cand); err != nil {
+			if rollback := restore(prev); rollback != nil {
+				s.degraded.Store(true)
+				return errors.Join(err, fmt.Errorf("restore previous state: %w", rollback))
+			}
+			return err
+		}
+	}
+	if publish != nil {
+		publish()
+	}
+	s.mu.Lock()
+	s.state = cand
+	s.degraded.Store(false)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Store) ResetToggle(name string, authorize func() error) error {
+	s.mutateMu.Lock()
+	defer s.mutateMu.Unlock()
+	if err := authorize(); err != nil {
+		return err
+	}
+	prev := s.Snapshot()
+	cand := cloneState(prev)
+	delete(cand.RouteToggles, name)
+	return s.commitLocked(prev, cand)
 }

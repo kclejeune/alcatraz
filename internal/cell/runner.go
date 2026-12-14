@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -57,7 +59,7 @@ func ValidateWithDriver(cfg *v1alpha1.Cell) error {
 			drv.Class(),
 		)
 	}
-	return drv.Validate(cfg.Spec.Overlay.DriverConfig())
+	return nil
 }
 
 // Run executes the cell lifecycle until ctx is cancelled or the ephemeral TTL expires.
@@ -189,7 +191,7 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		return nil
 	}
 
-	cellBindAddr := cellListenAddress(cfg)
+	cellBindAddr := cfg.DefaultAddress()
 
 	dialer := driver.NewDialer(drv)
 	collector := metrics.NewCollector(cfg.Metadata.Name, drv)
@@ -219,9 +221,19 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		}()
 	}
 
+	var listenerReady atomic.Bool
+	var rm *routeManager
+	ready := func() bool { return listenerReady.Load() && rm.Ready() }
 	// Start optional health listener.
 	if cfg.Spec.Health != nil {
-		hSrv, hStop, err := startHealthServer(runCtx, cfg.Spec.Health, cellBindAddr, drv, logger)
+		hSrv, hStop, err := startHealthServer(
+			runCtx,
+			cfg.Spec.Health,
+			cellBindAddr,
+			drv,
+			ready,
+			logger,
+		)
 		if err != nil {
 			return abortStartup(err)
 		}
@@ -263,7 +275,7 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	}
 
 	prober := newUpstreamProber(cfg.Metadata.Name, dialer, collector, logger)
-	rm := &routeManager{
+	rm = &routeManager{
 		cfg:          cfg,
 		cellBindAddr: cellBindAddr,
 		stateDir:     opts.StateDir,
@@ -283,48 +295,53 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	if err := rm.Reconcile(runCtx); err != nil {
 		return abortStartup(err)
 	}
+	listenerReady.Store(true)
 	listeners = append(listeners, rm.StopAll)
 
+	cellName := cfg.Metadata.Name
 	var uiSrv *ui.Server
 	var reloadMu sync.Mutex
 	reloadAll := func() error {
 		reloadMu.Lock()
 		defer reloadMu.Unlock()
 
-		tlsErr := rm.ReloadTLS()
 		if opts.ConfigPath == "" {
-			return tlsErr
+			return refreshCertificates(rm.ReloadTLS, uiSrv, false)
 		}
 		newCfg, err := v1alpha1.LoadFile(opts.ConfigPath)
 		if err != nil {
-			return errors.Join(tlsErr, fmt.Errorf("reload config: %w", err))
+			return fmt.Errorf("%w: %w", ui.ErrManifestRejected, err)
 		}
-		if err := ValidateWithDriver(newCfg); err != nil {
-			return errors.Join(tlsErr, fmt.Errorf("validate reloaded config: %w", err))
-		}
-		if !restartOnlyCellEqual(cfg, newCfg) {
-			return errors.Join(
-				tlsErr,
-				errors.New(
-					"overlay config, role, default listen address, or Admin UI listener/auth/TLS change requires full restart",
-				),
-			)
+		if fields := RestartFields(cfg, newCfg); len(fields) > 0 {
+			return fmt.Errorf("%w: %s", ui.ErrRestartRequired, strings.Join(fields, ", "))
 		}
 		if err := rm.ReloadConfig(runCtx, newCfg, func() {
 			if uiSrv != nil {
 				uiSrv.UpdateConfig(newCfg)
 			}
 		}); err != nil {
-			return errors.Join(tlsErr, fmt.Errorf("reconcile reloaded routes: %w", err))
+			return fmt.Errorf("reconcile reloaded routes: %w", err)
 		}
+		cfg = newCfg
 		logger.Info("hot-reloaded declarative routes and policies")
-		return tlsErr
+		return refreshCertificates(rm.ReloadTLS, uiSrv, true)
 	}
 	if uiStore != nil {
 		uiStore.SetOnApply(func(cand ui.State) error {
 			return rm.ReconcileState(runCtx, cand)
 		})
 		uiSrv = ui.NewServer(cfg, drv, uiStore, auditor, reloadAll, logger)
+		source := "none"
+		if deadline != nil {
+			source = "deadline.json"
+			if opts.StateDir == "" {
+				source = "memory"
+			}
+			if opts.ExpiresAt != nil {
+				source = "--expires-at"
+			}
+		}
+		uiSrv.SetRuntime(ready, deadline, source)
 		uiSrv.SetProbeStatus(prober.Status)
 		uiSrv.SetRouteStats(collector.RouteStats)
 		uiSrv.SetCertInfo(rm.CertInfo)
@@ -335,24 +352,47 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		spawn("admin UI", serveUI, stopUI)
 	}
 
+	var localGeneration uint64
 	// Watch SIGHUP for live TLS cert reload + declarative route/source/ACL hot-reload.
 	sighup := make(chan os.Signal, 1)
 	signal.Notify(sighup, syscall.SIGHUP)
 	defer signal.Stop(sighup)
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			select {
 			case <-runCtx.Done():
 				return
 			case <-sighup:
-				if err := reloadAll(); err != nil {
+				err := reloadAll()
+				if err == nil || errors.Is(err, ui.ErrCertificateRefresh) {
+					localGeneration++
+				}
+				generation := localGeneration
+				if uiSrv != nil {
+					generation = uiSrv.Generation()
+				}
+				status := http.StatusOK
+				if err != nil {
+					status = http.StatusInternalServerError
 					logger.Warn("sighup reload failed", "error", err)
 				}
+				auditor.Log(
+					audit.Event{
+						Cell:        cellName,
+						Action:      "SIGHUP",
+						Generation:  generation,
+						Status:      status,
+						CloseReason: "configuration",
+					},
+				)
 			}
 		}
 	}()
 
 	<-runCtx.Done()
+	listenerReady.Store(false)
 	for _, stop := range listeners {
 		stop()
 	}
@@ -365,54 +405,87 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	return nil
 }
 
-// cellListenAddress returns the cell's default listen address, or "" when unset.
-func cellListenAddress(cfg *v1alpha1.Cell) string {
-	if cfg.Spec.Listen == nil {
-		return ""
+// Run both refreshes even when a route certificate fails. The manifest
+// commit, if any, has already advanced the generation.
+func refreshCertificates(routes func() error, server *ui.Server, committed bool) error {
+	err := routes()
+	if server != nil {
+		err = errors.Join(err, server.RefreshCertificate())
 	}
-	return cfg.Spec.Listen.Address
+	if err != nil {
+		if committed {
+			return errors.Join(ui.ErrCertificateRefresh, err)
+		}
+		return errors.Join(ui.ErrTLSOnlyRefresh, err)
+	}
+	if !committed && server != nil {
+		server.RecordTLSRefresh()
+	}
+	return nil
 }
 
-func restartOnlyCellEqual(a, b *v1alpha1.Cell) bool {
-	if a.Spec.EffectiveRole() != b.Spec.EffectiveRole() {
-		return false
+func restartSpec(s v1alpha1.CellSpec) v1alpha1.CellSpec {
+	enabled := s.IsEnabled()
+	s.Enabled = &enabled
+	s.Role = s.EffectiveRole()
+	if s.Isolation == "" {
+		s.Isolation = "default"
 	}
-	if !restartOnlyUIEqual(a.Spec.UI, b.Spec.UI) {
-		return false
+	if s.Listen != nil && s.Listen.Address == "" {
+		s.Listen = nil
 	}
-	if cellListenAddress(a) != cellListenAddress(b) {
-		return false
+	if s.UI != nil && (s.UI.Mode == "" || s.UI.Mode == v1alpha1.UIModeOff) {
+		s.UI = nil
 	}
-	ovA, _ := json.Marshal(a.Spec.Overlay)
-	ovB, _ := json.Marshal(b.Spec.Overlay)
-	return string(ovA) == string(ovB)
+	s.Lifecycle.Mode = s.Lifecycle.EffectiveMode()
+	s.Lifecycle.TTL.Duration = s.Lifecycle.EffectiveTTL()
+	for _, raw := range []*json.RawMessage{&s.Overlay.Tailscale, &s.Overlay.NetBird, &s.Overlay.WireGuard} {
+		var obj map[string]any
+		if json.Unmarshal(*raw, &obj) == nil {
+			if len(obj) == 0 {
+				*raw = nil
+			} else {
+				*raw, _ = json.Marshal(obj)
+			}
+		}
+	}
+	return s
 }
 
-func restartOnlyUIEqual(a, b *v1alpha1.UISpec) bool {
-	type uiRestartOnly struct {
-		Enabled bool
-		Port    int
-		Address string
-		TLS     *v1alpha1.ListenerTLSConfig
-		Auth    *v1alpha1.InboundAuthSpec
-		Sources *v1alpha1.SourcePolicy
+// RestartFields treats new spec fields as restart-only until explicitly supported.
+func RestartFields(a, b *v1alpha1.Cell) []string {
+	var fields []string
+	if a.Metadata.Name != b.Metadata.Name || a.Metadata.Namespace != b.Metadata.Namespace {
+		fields = append(fields, "metadata")
 	}
-	proj := func(u *v1alpha1.UISpec) uiRestartOnly {
-		if u == nil || u.Mode == "" || u.Mode == v1alpha1.UIModeOff {
-			return uiRestartOnly{}
+	lSpec, rSpec := restartSpec(a.Spec), restartSpec(b.Spec)
+	left, right := reflect.ValueOf(lSpec), reflect.ValueOf(rSpec)
+	for i := 0; i < left.NumField(); i++ {
+		f := left.Type().Field(i)
+		key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		switch key {
+		case "routes", "sources":
+			continue
+		case "ui":
+			x, y := lSpec.UI, rSpec.UI
+			if x != nil && y != nil {
+				l, r := *x, *y
+				l.ACLs, r.ACLs = nil, nil
+				l.AllowedUpstreams, r.AllowedUpstreams = nil, nil
+				if l.Mode != "" && l.Mode != v1alpha1.UIModeOff && r.Mode != "" &&
+					r.Mode != v1alpha1.UIModeOff {
+					l.Mode = r.Mode
+				}
+				if reflect.DeepEqual(l, r) {
+					continue
+				}
+			}
 		}
-		return uiRestartOnly{
-			Enabled: true,
-			Port:    u.Port,
-			Address: u.Address,
-			TLS:     u.TLS,
-			Auth:    u.Auth,
-			Sources: u.Sources,
+		if !reflect.DeepEqual(left.Field(i).Interface(), right.Field(i).Interface()) {
+			fields = append(fields, "spec."+key)
 		}
 	}
-	ab, _ := json.Marshal(proj(a))
-	bb, _ := json.Marshal(proj(b))
-	return string(ab) == string(bb)
+	return fields
 }
 
 // Deregister loads a persistent cell's state, brings up the driver, calls Deregister(), and closes.
@@ -509,6 +582,7 @@ func startHealthServer(
 	ep *v1alpha1.EndpointConfig,
 	cellBindAddr string,
 	drv driver.Driver,
+	ready func() bool,
 	logger *slog.Logger,
 ) (serve func() error, stop func(), err error) {
 	addr := net.JoinHostPort(ep.EffectiveAddress(cellBindAddr), strconv.Itoa(ep.Port))
@@ -529,13 +603,13 @@ func startHealthServer(
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if drv.Status().Up {
+		if ready() && drv.Status().Up {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ready\n"))
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte("driver not ready\n"))
+		_, _ = w.Write([]byte("cell not ready\n"))
 	})
 
 	srv := &http.Server{

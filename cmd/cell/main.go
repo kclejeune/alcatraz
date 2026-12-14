@@ -92,7 +92,7 @@ func newRootCmd(logger *slog.Logger) *cobra.Command {
 
 	root.AddCommand(
 		newValidateCmd(),
-		newDoctorCmd(),
+		newDoctorCmd(), newPlanCmd(), newStateCmd(),
 		newExportCmd(),
 		newDeregisterCmd(logger),
 		newRenewCmd(),
@@ -170,7 +170,10 @@ func newRenewCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("renewed deadline to %s\n", deadline.Format(time.RFC3339))
+			fmt.Printf(
+				"wrote file deadline %s, restart to apply (does not override --expires-at)\n",
+				deadline.Format(time.RFC3339),
+			)
 			return nil
 		},
 	}

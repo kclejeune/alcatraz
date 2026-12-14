@@ -247,3 +247,62 @@ func TestLifecycle_DefaultEphemeralTTL(t *testing.T) {
 		t.Fatalf("expected 24h default TTL, got %v", got)
 	}
 }
+
+func TestListenerGroupsAndInactiveReferences(t *testing.T) {
+	cfg, err := v1alpha1.LoadFile("../../examples/quickstart.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Spec.UI = &v1alpha1.UISpec{Mode: v1alpha1.UIModeOff}
+	cfg.Spec.Sources.CrowdSec = &v1alpha1.CrowdSecConfig{
+		APIKeyRef: v1alpha1.SecretRef{Name: "unused"},
+	}
+	sibling := cfg.Spec.Routes[0]
+	sibling.Name = "second"
+	sibling.Listen.Address = "127.0.0.2"
+	cfg.Spec.Routes = append(cfg.Spec.Routes, sibling)
+	if err = cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.ListenerGroups()) != 2 || len(cfg.References()) != 1 {
+		t.Fatal("unexpected groups or references")
+	}
+	cfg.Spec.Routes[1].Listen.Address = "0.0.0.0"
+	if cfg.Validate() == nil {
+		t.Fatal("overlapping wildcard allowed")
+	}
+}
+
+func TestMissingPeerReference(t *testing.T) {
+	cfg, err := v1alpha1.LoadFile("../../examples/wireguard.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Spec.Overlay.WireGuard = []byte(
+		strings.Replace(
+			string(cfg.Spec.Overlay.WireGuard),
+			`"publicKey":`,
+			`"presharedKeyRef":{},"publicKey":`,
+			1,
+		),
+	)
+	if err = cfg.Validate(); err == nil || !strings.Contains(err.Error(), "presharedKeyRef.name") {
+		t.Fatal(err)
+	}
+}
+
+func TestWildcardReportsAdminPortConflictOnce(t *testing.T) {
+	cfg, err := v1alpha1.LoadFile("../../examples/quickstart.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := cfg.Spec.Routes[0]
+	second.Name = "other"
+	second.Listen.Address = "0.0.0.0"
+	second.Listen.Port = cfg.Spec.Health.Port
+	cfg.Spec.Routes = append(cfg.Spec.Routes, second)
+	if err = cfg.Validate(); err == nil ||
+		strings.Count(err.Error(), "conflicts with spec.health") != 1 {
+		t.Fatal(err)
+	}
+}

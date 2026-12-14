@@ -1,9 +1,15 @@
 # Alcatraz
 
-Alcatraz is a single-direction proxy that gives a trusted network access to services on overlay
-networks it does not control (Tailscale, Headscale, WireGuard, NetBird) without opening a tunnel
-back into the trusted network. It runs in an isolated DMZ segment, joins each overlay in
-userspace, and dials only the upstreams declared in configuration.
+Use a partner's private API without joining your application servers to the partner's network.
+Run Alcatraz in an isolated segment, give one cell an identity on the partner's overlay, and
+publish just the API on a local port. Clients use an ordinary URL. The cell initiates the
+outbound connection and returns the response. You provide stateful off-host network rules
+that prevent new connections back into your LAN or VPC.
+
+[Try the local demo or run your first cell](docs/getting-started/quickstart.md).
+Start with the default **dialer** role. The optional **overlay-listener** role accepts clients
+on a trusted Tailscale or NetBird overlay and reaches declared targets on that same overlay.
+[Compare the two traffic flows](docs/security/networking.md). A cell never routes between overlays.
 
 > [!WARNING]
 > Alcatraz has no tagged release yet. The `alcatraz.kclj.io/v1alpha1` schema, CLI flags, and
@@ -20,7 +26,7 @@ remote peers out of your private network.
 Alcatraz keeps the host network stack out of the overlay:
 
 - **One-way connectivity:** consumers on your trusted network open connections to a cell, and the
-  cell dials out to the overlay. Overlay peers cannot connect in, and cells cannot initiate
+  cell dials out to the overlay. In dialer mode overlay peers cannot connect in, and cells cannot initiate
   connections to each other or back toward the trusted network.
 - **Userspace-only networking:** every overlay runs inside the `cell` Go process via userspace
   netstack. The host keeps its routing table unchanged and needs neither TUN devices nor Linux
@@ -34,8 +40,7 @@ Alcatraz keeps the host network stack out of the overlay:
 - **One cell per overlay:** each overlay gets its own OS process, credentials, and identity so
   compromising or misconfiguring one overlay cannot cross-tunnel into another.
 - **Defense-in-depth isolation:** isolation is enforced across four layers (process, host or pod,
-  between overlays, and off-host network rules). Each layer holds even if the one outside it is
-  misconfigured.
+  between overlays, and off-host network rules). The deployment must supply the off-host rules described below.
 - **Single schema across targets:** the Go types in `api/v1alpha1` (`alcatraz.kclj.io/v1alpha1`)
   define file configs, the Kubernetes CRD, [schema/cell.v1alpha1.json](schema/cell.v1alpha1.json),
   and the NixOS module.
@@ -84,7 +89,7 @@ flowchart TD
   declared routes.
 - **`warden`:** optional Kubernetes controller that reconciles `Cell` Custom Resource Definitions
   (`cells.alcatraz.kclj.io`) into Deployments, Services, NetworkPolicies, and persistent
-  deregister Jobs. It carries no traffic. NixOS and Docker Compose run `cell` directly.
+  deregister Jobs. It carries no application traffic. NixOS and Docker Compose run `cell` directly.
 - **`ingress`:** whatever the target provides (router and nftables, host ports, or LoadBalancer
   Service). It must preserve the client IP or forward it via PROXY protocol v2 from
   `sources.proxyProtocol.trustedProxies`.
@@ -147,7 +152,7 @@ spec:
   (with optional QUIC/HTTP3 via `listen.http3: true` and `certmagic` ACME TLS), and `grpc`
   (streaming and trailers, h2c or TLS).
 - **Inbound auth:** `none` (CIDR only), `token`, `trustedHeader` (e.g. Authelia), `jwt` (URL or
-  static JWKS), SAN-only `mtls`, `oidc` (`coreos/go-oidc` + PKCE), and `overlayIdentity`.
+  static JWKS), `basic`, `password`, SAN-only `mtls`, `oidc` (`coreos/go-oidc` + PKCE), and `overlayIdentity`.
 - **Upstream auth:** `passthrough` (header stripping), `injectHeader`, and `mtls`.
 - **Observability and UI:** per-connection JSON audit logs on stdout, dedicated Prometheus
   `/metrics` listener, optional OpenTelemetry OTLP tracing (`spec.telemetry.otlp`), and an opt-in
@@ -155,6 +160,14 @@ spec:
 - **Deployment targets:** NixOS flake module (`nix/module.nix`), Docker Compose
   (`deploy/compose/`), and Kubernetes CRD, Helm chart, kustomize, and `warden`
   (`deploy/kubernetes/`).
+
+## When to use Alcatraz
+
+Direct membership is simpler when you administer the overlay and want broad peer access.
+A userspace port forward may be enough for a single WireGuard service. Choose Alcatraz when
+different organizations operate the networks and you want to give specific consumers an API
+or SSH port with its own identity policy, audit history, or deadline. Use a dedicated edge
+proxy for wildcard certificates, complex rewrites, caching or load balancing.
 
 ## Prior art
 

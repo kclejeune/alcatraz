@@ -1,7 +1,14 @@
-export type UIMode = 'off' | 'toggle' | 'routes' | 'networks' | 'admin';
+export type UIMode = 'off' | 'view' | 'toggle' | 'routes' | 'networks' | 'admin';
 
 export interface CellStatusResponse {
   mode?: 'cell' | 'fleet';
+  expiresAt?: string;
+  lastApplied?: string;
+  lifecycle?: string;
+  deadlineSource?: string;
+  generation?: number;
+  driverUp?: boolean;
+  auditFailures?: number;
   cell: string;
   role: string;
   driver: string;
@@ -31,6 +38,9 @@ export interface FleetRouteBrief {
 }
 
 export interface FleetCellSummary {
+  phase?: string;
+  configOnly?: boolean;
+  routesConfigured?: number;
   name: string;
   namespace?: string;
   driver: string;
@@ -63,6 +73,7 @@ export interface FleetTotals {
 }
 
 export interface FleetSnapshot {
+  partial?: boolean;
   mode: 'fleet';
   cells: FleetCellSummary[];
   totals: FleetTotals;
@@ -89,6 +100,7 @@ export interface PeerInfo {
   ips: string[];
   tags?: string[];
   online: boolean;
+  static?: boolean;
 }
 
 export interface RouteSummary {
@@ -98,6 +110,7 @@ export interface RouteSummary {
   upstream: string;
   enabled: boolean;
   source: 'declarative' | 'ui';
+  inheritedCidrs?: boolean;
   authMode?: string;
   sourceCidrs?: string[];
   hosts?: string[];
@@ -108,6 +121,10 @@ export interface RouteSummary {
   tlsMinVersion?: string;
   acme?: boolean;
   forwardIdentity?: boolean;
+  deploymentChange?: boolean;
+  declaredEnabled: boolean;
+  overridden: boolean;
+  ratePolicy?: { requestsPerSecond: number; burst: number };
   rateLimit?: string;
   crowdsec?: boolean;
   reachable?: boolean;
@@ -121,6 +138,8 @@ export interface RouteSummary {
 
 export interface AuditEvent {
   timestamp: string;
+  action?: string;
+  generation?: number;
   cell: string;
   route: string;
   source: string;
@@ -163,10 +182,11 @@ export interface NewRouteInput {
 
 const MODE_RANK: Record<UIMode, number> = {
   off: 0,
+  view: 0.5,
   toggle: 1,
   routes: 2,
   networks: 3,
-  admin: 4,
+  admin: 3,
 };
 
 export function hasCeiling(current: UIMode | undefined, required: UIMode): boolean {
@@ -223,6 +243,7 @@ export const api = {
     const qs = params.toString();
     return request<{ events: AuditEvent[] }>(qs ? `/api/audit?${qs}` : '/api/audit');
   },
+  resetRoute: (name: string) => request<void>(`${routePath(name)}/toggle`, { method: 'DELETE' }),
   toggleRoute: (name: string) =>
     request<{ route: string; enabled: boolean }>(`${routePath(name)}/toggle`, { method: 'POST' }),
   addRoute: (route: NewRouteInput) => request<{ route: string }>('/api/routes', { method: 'POST', json: route }),

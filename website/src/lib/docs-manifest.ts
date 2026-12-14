@@ -141,7 +141,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         source: "deploy/compose.md",
         title: "Docker Compose Deployment",
         description:
-          "Run hardened Alcatraz cell containers with per-cell bridges, cap_drop ALL, and DOCKER-USER nftables.",
+          "Run hardened Alcatraz cell containers with per-cell bridges, cap_drop ALL, and the alcatraz-docker nftables table.",
       },
       {
         id: "deploy/kubernetes",

@@ -1,7 +1,6 @@
 package tailscale
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
 
+	config "github.com/kclejeune/alcatraz/api/overlay/tailscale"
 	"github.com/kclejeune/alcatraz/internal/driver"
 )
 
@@ -33,13 +33,9 @@ func init() {
 	})
 }
 
-// Config holds the tailscale driver-specific configuration block.
-type Config struct {
-	ControlURL string   `json:"controlURL,omitempty"`
-	Hostname   string   `json:"hostname,omitempty"`
-	Tags       []string `json:"tags,omitempty"`
-	RelayOnly  bool     `json:"relayOnly,omitempty"`
-}
+type Config = config.Config
+
+func (*Driver) Validate(raw json.RawMessage) error { return config.Validate(raw) }
 
 // Driver implements driver.Driver using tailscale.com/tsnet in pure userspace.
 type Driver struct {
@@ -66,38 +62,13 @@ func (d *Driver) Capabilities() driver.Caps {
 	}
 }
 
-func parseConfig(raw json.RawMessage) (*Config, error) {
-	var cfg Config
-	if len(raw) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&cfg); err != nil {
-			return nil, fmt.Errorf("parse tailscale config: %w", err)
-		}
-	}
-	return &cfg, nil
-}
-
-func (d *Driver) Validate(raw json.RawMessage) error {
-	cfg, err := parseConfig(raw)
-	if err != nil {
-		return err
-	}
-	for _, tag := range cfg.Tags {
-		if !strings.HasPrefix(tag, "tag:") {
-			return fmt.Errorf("tailscale tag %q must start with \"tag:\"", tag)
-		}
-	}
-	return nil
-}
-
 func (d *Driver) Up(
 	ctx context.Context,
 	raw json.RawMessage,
 	creds driver.Credentials,
 	state driver.StateStore,
 ) error {
-	cfg, err := parseConfig(raw)
+	cfg, err := config.Parse(raw)
 	if err != nil {
 		return err
 	}

@@ -25,7 +25,7 @@
             pname = "alcatraz";
             inherit version;
             src = self;
-            vendorHash = null; # Update with actual hash once dependencies are finalized
+            vendorHash = "sha256-Ki2yPKd5f0wXQBI86OZ75P6d5enPubzFDkFpeHfMGc8=";
             subPackages = [
               "cmd/cell"
               "cmd/warden"
@@ -52,7 +52,7 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
         in
-        nixpkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+        nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           nixos-module-hardening = import ./nix/tests.nix { inherit pkgs self; };
         }
       );

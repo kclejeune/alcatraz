@@ -1,130 +1,283 @@
 # CLI Reference
 
-Alcatraz ships two static Go binaries:
+Run `cell` without a subcommand to start a manifest. SIGINT and SIGTERM stop the cell.
+SIGHUP applies supported manifest edits then refreshes file-backed listener certificates.
+See [lifecycle and rotation](../operations/lifecycle.md) for restart-only fields.
 
-- **`cell`:** runs a single isolated overlay proxy process, validates manifests, manages TTLs, and
-  deregisters persistent peers.
-- **`warden`:** Kubernetes controller and manifest renderer for `alcatraz.kclj.io/v1alpha1` `Cell`
-  custom resources.
+## Common workflows
+
+```sh
+cell plan -c proposed.yaml --against running.yaml --state-dir ./state
+cell doctor -c proposed.yaml --offline --json --secrets-dir ./secrets --state-dir ./state
+cell state export -c cell.yaml --state-dir ./state > changes.json
+cell state import -c cell.yaml --state-dir ./new-state --input changes.json
+cell state promote -c cell.yaml --state-dir ./state --route photos > proposed.yaml
+```
+
+Plan compares files using the same saved overrides. It does not query a running process.
+The file deadline may be superseded by a deployment override. Doctor checks local references
+and the first PEM certificate in each certificate input. Without `--offline` it also runs
+network checks. Without a manifest, an explicit secrets directory or
+`CREDENTIALS_DIRECTORY`, the directory check is skipped. For the shared `/run/secrets`
+mount, Doctor checks directory availability and referenced files. Other credential
+directories must be private. Review the output before sharing names and paths.
+
+State import previews the merged routes. Add `--apply` on a stopped cell with an empty UI
+store. The bundle contains route definitions and overrides only. Promotion emits YAML without
+modifying state. To activate it, stop the cell, back up the UI file, remove promoted changes
+from the bundle and import the remaining changes into an empty store. Check the plan before
+restarting. Preserve the existing identity and deadline directory.
+
+Edge exports are sketches for HTTP listeners with explicit hostnames. Supply transport and
+authentication settings separately. See [reverse proxy integration](../deploy/reverse-proxies.md).
+For Kubernetes renewal and offline deadlines see [the deployment guide](../deploy/kubernetes.md).
+
+<!-- Generated with python3 test/generate-cli.py build/cell build/warden -->
 
 ## `cell`
 
-Running `cell` without a subcommand starts the proxy runtime for a single `Cell` manifest.
+```text
+Alcatraz single-direction userspace overlay proxy
 
-```sh
-cell --config <path> [flags]
-```
+Usage:
+  cell [flags]
+  cell [command]
 
-| Flag | Default | Description |
-| --- | --- | --- |
-| `-c`, `--config` | (required) | Path to a `Cell` YAML configuration file. |
-| `--state-dir` | `/var/lib/alcatraz` | Directory for persistent driver state and ephemeral TTL deadline. |
-| `--secrets-dir` | `$CREDENTIALS_DIRECTORY` or `/run/secrets` | Directory for resolving `SecretRef` files. |
-| `--expires-at` | (none) | Override the ephemeral TTL deadline with an RFC3339 timestamp. |
-| `--require-egress-filter` | `false` | Probe `169.254.169.254` at startup and abort if cloud metadata responds. |
+Available Commands:
+  completion  Generate the autocompletion script for the specified shell
+  deregister  Load persisted cell state and deregister the peer from its overlay
+  doctor      Run pre-flight config, secret permission, and DMZ egress isolation checks
+  export      Sketch HTTP edge routing (review TLS and authentication manually) from a Cell manifest
+  help        Help about any command
+  plan        Explain effective routes and compare with a previous manifest offline
+  renew       Renew the persisted TTL deadline for an ephemeral cell
+  state       Review or restore UI state without copying overlay identity or deadlines
+  up          Start an ad-hoc cell as a hardened transient systemd unit in alcatraz.slice
+  validate    Validate a Cell YAML configuration file
+  version     Print cell version
 
-### Signals
+Flags:
+  -c, --config string           Path to Cell YAML configuration file
+      --expires-at string       Override ephemeral TTL deadline (RFC3339)
+  -h, --help                    help for cell
+      --require-egress-filter   Probe cloud metadata endpoint at startup and exit if reachable
+      --secrets-dir string      Directory for secret files (defaults to $CREDENTIALS_DIRECTORY or /run/secrets)
+      --state-dir string        Directory for persistent state and TTL deadline (default "/var/lib/alcatraz")
 
-- **`SIGTERM` / `SIGINT`:** initiates graceful shutdown. Ephemeral cells call `Deregister()` then
-  `Close()`. Persistent cells call `Close()` only so restarts preserve node identity.
-- **`SIGHUP`:** reloads TLS certificates and keys (`certRef` and `keyRef`) in place without
-  dropping the overlay connection.
-
-### `cell validate`
-
-Decodes a manifest strictly (`yaml.UnmarshalStrict`) and runs both schema and driver validation
-without starting the overlay.
-
-```sh
-cell validate --config <path>
+Use "cell [command] --help" for more information about a command.
 ```
 
 ### `cell deregister`
 
-Loads persisted driver state for a stopped persistent cell and logs the peer out of the overlay
-control plane (`Driver.Deregister`).
+```text
+Load persisted cell state and deregister the peer from its overlay
 
-```sh
-cell deregister --config <path> [--state-dir /var/lib/alcatraz] [--secrets-dir <dir>]
+Usage:
+  cell deregister [flags]
+
+Flags:
+  -c, --config string        Path to Cell YAML configuration file
+  -h, --help                 help for deregister
+      --secrets-dir string   Directory for secret files
+      --state-dir string     Directory containing persisted cell state (default "/var/lib/alcatraz")
 ```
 
-Stop the running `cell` process before running `cell deregister` so state files are not locked.
-On Kubernetes, `warden` runs this command automatically as a finalizer Job when a persistent `Cell`
-is deleted.
+### `cell doctor`
+
+```text
+Run pre-flight config, secret permission, and DMZ egress isolation checks
+
+Usage:
+  cell doctor [flags]
+
+Flags:
+      --canary strings       Additional trusted-network ip:port canary target(s) that must be unreachable from this host
+  -c, --config string        Path to Cell YAML configuration file
+  -h, --help                 help for doctor
+      --json                 Emit machine-readable checks
+      --offline              Check local inputs only, without network calls
+      --secrets-dir string   Directory for secret files
+      --state-dir string     Check an existing state directory for write access
+```
+
+### `cell export`
+
+```text
+Sketch HTTP edge routing (review TLS and authentication manually) from a Cell manifest
+
+Usage:
+  cell export <caddy|traefik|nginx> [flags]
+
+Flags:
+      --cell-addr string   DMZ IP/host of the Alcatraz cell (defaults to spec.listen.address)
+  -c, --config string      Path to Cell YAML configuration file
+  -h, --help               help for export
+```
+
+### `cell plan`
+
+```text
+Explain effective routes and compare with a previous manifest offline
+
+Usage:
+  cell plan [flags]
+
+Flags:
+      --against string     Previous manifest to compare
+  -c, --config string      Cell manifest
+  -h, --help               help for plan
+      --state-dir string   Include persisted UI overrides and file deadline
+```
 
 ### `cell renew`
 
-Extends the persisted deadline file (`deadline.json`) for an ephemeral cell. Restart the cell
-service after renewing so the runtime picks up the new deadline.
+```text
+Renew the persisted TTL deadline for an ephemeral cell
 
-```sh
-cell renew --state-dir /var/lib/alcatraz/<name> --ttl 8h
+Usage:
+  cell renew [flags]
+
+Flags:
+  -h, --help               help for renew
+      --state-dir string   Directory containing persisted TTL deadline (default "/var/lib/alcatraz")
+      --ttl string         New TTL duration (e.g. 8h) (default "24h")
 ```
 
-| Flag | Default | Description |
-| --- | --- | --- |
-| `--state-dir` | `/var/lib/alcatraz` | Directory containing the persisted TTL deadline. |
-| `--ttl` | `24h` | New TTL duration from now (Go duration syntax, e.g. `8h`, `30m`). |
+### `cell state`
+
+```text
+Review or restore UI state without copying overlay identity or deadlines
+
+Usage:
+  cell state <export|import|promote> [flags]
+
+Flags:
+      --apply              Install into an empty UI store on a stopped cell
+  -c, --config string      Cell manifest
+  -h, --help               help for state
+      --input string       Bundle to preview or import
+      --route strings      Promote selected routes only
+      --state-dir string   Offline cell state directory
+```
 
 ### `cell up`
 
-Launches an ad-hoc cell as a hardened transient systemd unit inside `alcatraz.slice` using
-`systemd-run`. Useful for temporary access on a NixOS or systemd host without editing system
-configuration.
+```text
+Start an ad-hoc cell as a hardened transient systemd unit in alcatraz.slice
 
-```sh
-sudo cell up -f ./cell.yaml [--ttl 8h] [--secrets-dir ./secrets]
+Usage:
+  cell up [flags]
+
+Flags:
+  -f, --config string        Path to Cell YAML configuration file
+  -h, --help                 help for up
+      --secrets-dir string   Directory for secret files
+      --ttl string           Override ephemeral TTL duration (e.g. 8h)
 ```
 
-| Flag | Default | Description |
-| --- | --- | --- |
-| `-f`, `--config` | (required) | Path to a `Cell` YAML configuration file. |
-| `--ttl` | (manifest TTL) | Override ephemeral TTL duration from now. |
-| `--secrets-dir` | (none) | Directory for resolving `SecretRef` files. |
+### `cell validate`
+
+```text
+Validate a Cell YAML configuration file
+
+Usage:
+  cell validate [flags]
+
+Flags:
+  -c, --config string   Path to Cell YAML configuration file
+  -h, --help            help for validate
+```
 
 ### `cell version`
 
-Prints the build version string.
+```text
+Print cell version
 
----
+Usage:
+  cell version [flags]
+
+Flags:
+  -h, --help   help for version
+```
 
 ## `warden`
 
-`warden` reconciles `Cell` custom resources into hardened Kubernetes Deployments, Services,
-ServiceAccounts, and default-deny NetworkPolicies. It never handles data-plane traffic.
+```text
+Alcatraz Kubernetes controller and manifest renderer for Cell resources
 
-### `warden run`
+Usage:
+  warden [command]
 
-Starts the live Kubernetes controller loop.
+Available Commands:
+  completion  Generate the autocompletion script for the specified shell
+  fleet       Run the standalone read-only multi-cell Fleet Dashboard
+  help        Help about any command
+  render      Render hardened Kubernetes manifests for a Cell YAML resource
+  run         Run the live warden Kubernetes controller loop
+  version     Print warden version
 
-```sh
-warden run [flags]
+Flags:
+  -h, --help   help for warden
+
+Use "warden [command] --help" for more information about a command.
 ```
 
-| Flag | Default | Description |
-| --- | --- | --- |
-| `--kubeconfig` | (in-cluster config) | Path to a kubeconfig file for out-of-cluster execution. |
-| `--namespaces` | (all namespaces) | Comma-separated list of namespaces to watch. |
-| `--image` | `ghcr.io/kclejeune/alcatraz-cell:latest` | Container image used for reconciled cell pods. |
-| `--resync` | `30s` | Controller reconciliation resync interval. |
+### `warden fleet`
+
+```text
+Run the standalone read-only multi-cell Fleet Dashboard
+
+Usage:
+  warden fleet [flags]
+
+Flags:
+  -c, --config string        Path to fleet YAML config
+  -h, --help                 help for fleet
+      --secrets-dir string   Directory for secret files
+```
 
 ### `warden render`
 
-Renders the hardened Kubernetes manifests for a `Cell` YAML file to `stdout` without connecting to
-a cluster. Useful for GitOps pipelines and offline inspection.
+```text
+Render hardened Kubernetes manifests for a Cell YAML resource
 
-```sh
-warden render --config <path> [flags]
+Usage:
+  warden render [flags]
+
+Flags:
+  -c, --config string       Path to Cell YAML file
+      --deregister-job      Render the persistent-cell deregister Job
+      --expires-at string   Required RFC3339 deadline for ephemeral cells
+  -h, --help                help for render
+      --image string        Cell container image (default "ghcr.io/kclejeune/alcatraz-cell:v0.1.0")
+  -n, --namespace string    Target Kubernetes namespace
 ```
 
-| Flag | Default | Description |
-| --- | --- | --- |
-| `-c`, `--config` | (required) | Path to a `Cell` YAML file. |
-| `--image` | `ghcr.io/kclejeune/alcatraz-cell:latest` | Cell container image. |
-| `-n`, `--namespace` | (manifest namespace) | Target Kubernetes namespace override. |
-| `--expires-at` | (none) | Optional RFC3339 expiry timestamp passed to the cell container. |
-| `--deregister-job` | `false` | Render the persistent-cell teardown `Job` instead of the runtime resources. |
+### `warden run`
+
+```text
+Run the live warden Kubernetes controller loop
+
+Usage:
+  warden run [flags]
+
+Flags:
+      --fleet-listen string   Optional address:port to serve the read-only Fleet Dashboard over watched Cell CRs
+  -h, --help                  help for run
+      --image string          Cell container image (default "ghcr.io/kclejeune/alcatraz-cell:v0.1.0")
+      --kubeconfig string     Path to kubeconfig (defaults to in-cluster config)
+      --namespaces strings    Namespaces to watch (empty watches all namespaces)
+      --resync duration       Reconciliation resync interval (default 30s)
+```
 
 ### `warden version`
 
-Prints the build version string.
+```text
+Print warden version
+
+Usage:
+  warden version [flags]
+
+Flags:
+  -h, --help   help for version
+```

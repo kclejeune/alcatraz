@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
@@ -36,13 +37,13 @@ var uiAssets embed.FS
 // ModeRank returns the numeric permission level for a declarative UIMode ceiling.
 func ModeRank(mode v1alpha1.UIMode) int {
 	switch mode {
-	case v1alpha1.UIModeToggle:
+	case v1alpha1.UIModeView:
 		return 1
-	case v1alpha1.UIModeRoutes:
+	case v1alpha1.UIModeToggle:
 		return 2
-	case v1alpha1.UIModeNetworks:
+	case v1alpha1.UIModeRoutes:
 		return 3
-	case v1alpha1.UIModeAdmin:
+	case v1alpha1.UIModeNetworks, v1alpha1.UIModeAdmin:
 		return 4
 	default:
 		return 0
@@ -51,19 +52,24 @@ func ModeRank(mode v1alpha1.UIMode) int {
 
 // Server serves the opt-in embedded Admin UI and ceiling-gated JSON API.
 type Server struct {
-	cfgMu        sync.RWMutex
-	cfg          *v1alpha1.Cell
-	uiCfg        *v1alpha1.UISpec
-	drv          driver.Driver
-	store        *Store
-	auditor      *audit.Logger
-	acl          *ACLEvaluator
-	onReload     func() error
-	probeStatus  func(routeName string) (reachable bool, ok bool, errMsg string)
-	routeStats   func(routeName string) (metrics.RouteStats, bool)
-	certInfo     func(routeName string) *tlsutil.CertInfo
-	certReloader *tlsutil.CertReloader
-	logger       *slog.Logger
+	generation     atomic.Uint64
+	ready          func() bool
+	deadline       *time.Time
+	deadlineSource string
+	applied        time.Time
+	cfgMu          sync.RWMutex
+	cfg            *v1alpha1.Cell
+	uiCfg          *v1alpha1.UISpec
+	drv            driver.Driver
+	store          *Store
+	auditor        *audit.Logger
+	acl            *ACLEvaluator
+	onReload       func() error
+	probeStatus    func(routeName string) (reachable bool, ok bool, errMsg string)
+	routeStats     func(routeName string) (metrics.RouteStats, bool)
+	certInfo       func(routeName string) *tlsutil.CertInfo
+	certReloader   *tlsutil.CertReloader
+	logger         *slog.Logger
 }
 
 // SetProbeStatus registers an optional callback returning upstream reachability probe results.
@@ -96,6 +102,8 @@ func (s *Server) UpdateConfig(newCfg *v1alpha1.Cell) {
 	}
 	s.cfgMu.Lock()
 	s.cfg = newCfg
+	s.generation.Add(1)
+	s.applied = time.Now().UTC()
 	if newCfg.Spec.UI != nil {
 		s.uiCfg = newCfg.Spec.UI
 		s.acl = aclFor(newCfg.Spec.UI)
@@ -151,6 +159,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(
 		"POST /api/routes/{name}/toggle",
 		s.requireCeiling(v1alpha1.UIModeToggle, s.handleToggleRoute),
+	)
+	mux.HandleFunc(
+		"DELETE /api/routes/{name}/toggle",
+		s.requireCeiling(v1alpha1.UIModeToggle, s.handleReset),
 	)
 	mux.HandleFunc("POST /api/routes", s.requireCeiling(v1alpha1.UIModeRoutes, s.handleAddRoute))
 	mux.HandleFunc(
@@ -245,27 +257,68 @@ func (s *Server) Start(
 	return serve, stop, nil
 }
 
+type mutationResponse struct {
+	http.ResponseWriter
+	status int
+}
+
+func (m *mutationResponse) WriteHeader(status int) {
+	m.status = status
+	m.ResponseWriter.WriteHeader(status)
+}
+
 func (s *Server) requireCeiling(minMode v1alpha1.UIMode, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Alcatraz-UI") != "1" {
-			http.Error(w, "missing X-Alcatraz-UI header", http.StatusForbidden)
-			return
+		out := &mutationResponse{w, http.StatusOK}
+		s.runMutation(out, r, minMode, next)
+		generation := s.generation.Load()
+		if out.status < 400 && r.Pattern != "POST /api/cell/reload" {
+			s.cfgMu.Lock()
+			s.applied = time.Now().UTC()
+			s.cfgMu.Unlock()
+			generation = s.generation.Add(1)
 		}
-		_, uiCfg, _ := s.configSnapshot()
-		if uiCfg == nil || ModeRank(uiCfg.Mode) < ModeRank(minMode) {
-			var cur v1alpha1.UIMode
-			if uiCfg != nil {
-				cur = uiCfg.Mode
-			}
-			http.Error(
-				w,
-				fmt.Sprintf("action requires ui.mode >= %s (current: %s)", minMode, cur),
-				http.StatusForbidden,
-			)
-			return
-		}
-		next(w, r)
+		p, _ := auth.PrincipalFromContext(r.Context())
+		cfg, _, _ := s.configSnapshot()
+		s.auditor.Log(
+			audit.Event{
+				Cell:        cfg.Metadata.Name,
+				Action:      r.Pattern,
+				Generation:  generation,
+				Route:       r.PathValue("name"),
+				Source:      r.RemoteAddr,
+				Identity:    p.User,
+				Status:      out.status,
+				CloseReason: "configuration",
+			},
+		)
 	}
+}
+
+func (s *Server) runMutation(
+	out http.ResponseWriter,
+	r *http.Request,
+	minMode v1alpha1.UIMode,
+	next http.HandlerFunc,
+) {
+	if r.Header.Get("X-Alcatraz-UI") != "1" {
+		http.Error(out, "missing X-Alcatraz-UI header", http.StatusForbidden)
+		return
+	}
+	_, uiCfg, _ := s.configSnapshot()
+	if uiCfg == nil || ModeRank(uiCfg.Mode) < ModeRank(minMode) {
+		var cur v1alpha1.UIMode
+		if uiCfg != nil {
+			cur = uiCfg.Mode
+		}
+		http.Error(
+			out,
+			fmt.Sprintf("action requires ui.mode >= %s (current: %s)", minMode, cur),
+			http.StatusForbidden,
+		)
+		return
+	}
+	next(out, r)
 }
 
 // SPAHandler returns an http.Handler serving the embedded SvelteKit Admin UI SPA with strict
@@ -303,6 +356,14 @@ func SPAHandler() http.Handler {
 	})
 }
 
+// SetRuntime is called before serving requests.
+func (s *Server) SetRuntime(ready func() bool, deadline *time.Time, source string) {
+	s.ready = ready
+	s.deadline = deadline
+	s.deadlineSource = source
+	s.applied = time.Now().UTC()
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
 	cfg, uiCfg, acl := s.configSnapshot()
@@ -311,16 +372,26 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	s.cfgMu.RLock()
+	applied := s.applied
+	s.cfgMu.RUnlock()
 	var st driver.Status
 	if s.drv != nil {
 		st = s.drv.Status()
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"cell":           cfg.Metadata.Name,
+		"generation":     s.generation.Load(),
+		"auditFailures":  s.auditor.Failures(),
 		"role":           cfg.Spec.EffectiveRole(),
 		"driver":         provider,
 		"uiMode":         uiCfg.Mode,
-		"up":             st.Up,
+		"up":             st.Up && (s.ready == nil || s.ready()),
+		"driverUp":       st.Up,
+		"expiresAt":      s.deadline,
+		"deadlineSource": s.deadlineSource,
+		"lastApplied":    applied,
+		"lifecycle":      cfg.Spec.Lifecycle.EffectiveMode(),
 		"nodeName":       st.NodeName,
 		"peers":          st.PeerCount,
 		"user":           p.User,
@@ -332,31 +403,36 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 type routeSummary struct {
-	Name            string              `json:"name"`
-	Protocol        string              `json:"protocol"`
-	Port            int                 `json:"port"`
-	Upstream        string              `json:"upstream"`
-	Enabled         bool                `json:"enabled"`
-	Source          string              `json:"source"` // "declarative" | "ui"
-	AuthMode        string              `json:"authMode,omitempty"`
-	SourceCIDRs     []string            `json:"sourceCidrs,omitempty"`
-	Hosts           []string            `json:"hosts,omitempty"`
-	Paths           []string            `json:"paths,omitempty"`
-	StripPathPrefix bool                `json:"stripPathPrefix,omitempty"`
-	SNI             []string            `json:"sni,omitempty"`
-	TLS             bool                `json:"tls,omitempty"`
-	TLSMinVersion   string              `json:"tlsMinVersion,omitempty"`
-	ACME            bool                `json:"acme,omitempty"`
-	ForwardIdentity bool                `json:"forwardIdentity,omitempty"`
-	RateLimit       string              `json:"rateLimit,omitempty"`
-	CrowdSec        bool                `json:"crowdsec,omitempty"`
-	Reachable       *bool               `json:"reachable,omitempty"`
-	ProbeError      string              `json:"probeError,omitempty"`
-	Stats           *metrics.RouteStats `json:"stats,omitempty"`
-	TLSCert         *tlsutil.CertInfo   `json:"tlsCert,omitempty"`
-	CanToggle       bool                `json:"canToggle"`
-	CanEdit         bool                `json:"canEdit"`
-	CanDelete       bool                `json:"canDelete"`
+	Name             string                  `json:"name"`
+	Protocol         string                  `json:"protocol"`
+	Port             int                     `json:"port"`
+	Upstream         string                  `json:"upstream"`
+	Enabled          bool                    `json:"enabled"`
+	Source           string                  `json:"source"` // "declarative" | "ui"
+	AuthMode         string                  `json:"authMode,omitempty"`
+	InheritedCIDRs   bool                    `json:"inheritedCidrs,omitempty"`
+	SourceCIDRs      []string                `json:"sourceCidrs,omitempty"`
+	Hosts            []string                `json:"hosts,omitempty"`
+	Paths            []string                `json:"paths,omitempty"`
+	StripPathPrefix  bool                    `json:"stripPathPrefix,omitempty"`
+	SNI              []string                `json:"sni,omitempty"`
+	TLS              bool                    `json:"tls,omitempty"`
+	TLSMinVersion    string                  `json:"tlsMinVersion,omitempty"`
+	ACME             bool                    `json:"acme,omitempty"`
+	ForwardIdentity  bool                    `json:"forwardIdentity,omitempty"`
+	DeploymentChange bool                    `json:"deploymentChange,omitempty"`
+	DeclaredEnabled  bool                    `json:"declaredEnabled"`
+	Overridden       bool                    `json:"overridden"`
+	RatePolicy       *v1alpha1.RateLimitSpec `json:"ratePolicy,omitempty"`
+	RateLimit        string                  `json:"rateLimit,omitempty"`
+	CrowdSec         bool                    `json:"crowdsec,omitempty"`
+	Reachable        *bool                   `json:"reachable,omitempty"`
+	ProbeError       string                  `json:"probeError,omitempty"`
+	Stats            *metrics.RouteStats     `json:"stats,omitempty"`
+	TLSCert          *tlsutil.CertInfo       `json:"tlsCert,omitempty"`
+	CanToggle        bool                    `json:"canToggle"`
+	CanEdit          bool                    `json:"canEdit"`
+	CanDelete        bool                    `json:"canDelete"`
 }
 
 func summarizeRoute(
@@ -366,6 +442,7 @@ func summarizeRoute(
 	origin string,
 ) routeSummary {
 	sum := routeSummary{
+		DeclaredEnabled: r.IsEnabled(), Overridden: r.IsEnabled() != enabled,
 		Name:            r.Name,
 		Protocol:        string(r.Listen.Protocol),
 		Port:            r.Listen.Port,
@@ -388,14 +465,16 @@ func summarizeRoute(
 		sum.ACME = tlsCfg.ACME != nil && tlsCfg.ACME.Enabled
 	}
 	if r.Limits != nil && r.Limits.RateLimit != nil {
+		sum.RatePolicy = r.Limits.RateLimit
 		sum.RateLimit = fmt.Sprintf(
-			"%.0f req/s (burst %d)",
+			"%g req/s (burst %d)",
 			r.Limits.RateLimit.RequestsPerSecond,
 			r.Limits.RateLimit.Burst,
 		)
 	}
 	if eff := r.EffectiveSources(cellSources); eff != nil {
 		sum.SourceCIDRs = eff.CIDRs
+		sum.InheritedCIDRs = r.Sources == nil || len(r.Sources.CIDRs) == 0
 		sum.CrowdSec = eff.CrowdSec != nil && eff.CrowdSec.Enabled
 	}
 	return sum
@@ -427,6 +506,8 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 			enabled = v
 		}
 		sum := summarizeRoute(rt, cfg.Spec.Sources, enabled, origin)
+		_, sum.Overridden = snap.RouteToggles[rt.Name]
+		sum.DeploymentChange = enabled && (mutable || !rt.IsEnabled())
 		sum.CanToggle = acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionToggle)
 		if mutable {
 			sum.CanEdit = acl.CanAction(p, provider, rt.Name, v1alpha1.UIActionEdit)
@@ -544,8 +625,10 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 			}
 			if filterQuery != "" {
 				haystack := strings.ToLower(
-					ev.Route + " " + ev.Source + " " + ev.Identity + " " + ev.CloseReason + " " +
-						strconv.Itoa(ev.Status),
+					ev.Action + " " + ev.Route + " " + ev.Source + " " + ev.Identity + " " + ev.CloseReason + " " +
+						strconv.Itoa(
+							ev.Status,
+						),
 				)
 				if !strings.Contains(haystack, filterQuery) {
 					continue
@@ -583,6 +666,27 @@ func writeMutationError(w http.ResponseWriter, err error, failMsg string) {
 	default:
 		http.Error(w, failMsg, http.StatusInternalServerError)
 	}
+}
+
+func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	name := r.PathValue("name")
+	err := s.store.ResetToggle(name, func() error {
+		cfg, _, acl := s.configSnapshot()
+		if !acl.CanAction(p, cfg.Spec.Overlay.Driver, name, v1alpha1.UIActionToggle) {
+			return errForbiddenByACL
+		}
+		if indexRoute(cfg.Spec.Routes, name) < 0 &&
+			indexRoute(s.store.Snapshot().DynamicRoutes, name) < 0 {
+			return ErrRouteNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		writeMutationError(w, err, "reset failed")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleToggleRoute(w http.ResponseWriter, r *http.Request) {
@@ -711,6 +815,7 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	p, _ := auth.PrincipalFromContext(r.Context())
 
+	r.SetPathValue("name", route.Name)
 	err = s.store.UpsertDynamicRouteValidated(route, func(existing []v1alpha1.RouteSpec) error {
 		cfg, acl, err := s.authorizeRouteWrite(
 			p, route.Name, route.Upstream.Host, "cannot overwrite declarative route",
@@ -785,6 +890,10 @@ func (s *Server) handleUpdateRoute(w http.ResponseWriter, r *http.Request) {
 // address/HTTP3, and non-rate-limit limits) are never silently stripped on save.
 func mergeRouteEdit(current, incoming v1alpha1.RouteSpec) v1alpha1.RouteSpec {
 	merged := current
+	if current.Limits != nil {
+		limits := *current.Limits
+		merged.Limits = &limits
+	}
 	merged.Listen.Port = incoming.Listen.Port
 	merged.Listen.Protocol = incoming.Listen.Protocol
 	merged.Listen.Hosts = incoming.Listen.Hosts
@@ -794,7 +903,17 @@ func mergeRouteEdit(current, incoming v1alpha1.RouteSpec) v1alpha1.RouteSpec {
 	merged.Upstream.Host = incoming.Upstream.Host
 	merged.Upstream.Port = incoming.Upstream.Port
 	if incoming.Sources != nil {
-		merged.Sources = incoming.Sources
+		if merged.Sources != nil {
+			sources := *merged.Sources
+			sources.CIDRs = incoming.Sources.CIDRs
+			merged.Sources = &sources
+		} else {
+			merged.Sources = incoming.Sources
+		}
+		if len(merged.Sources.CIDRs) == 0 && merged.Sources.ProxyProtocol == nil &&
+			merged.Sources.CrowdSec == nil {
+			merged.Sources = nil
+		}
 	}
 	if incoming.Auth.Inbound.Mode != "" {
 		merged.Auth.Inbound = incoming.Auth.Inbound
@@ -807,7 +926,7 @@ func mergeRouteEdit(current, incoming v1alpha1.RouteSpec) v1alpha1.RouteSpec {
 			merged.Limits = &v1alpha1.RouteLimits{}
 		}
 		merged.Limits.RateLimit = incoming.Limits.RateLimit
-	} else if merged.Limits != nil {
+	} else if incoming.Limits != nil && merged.Limits != nil {
 		merged.Limits.RateLimit = nil
 	}
 	// Always preserve stored Enabled state; toggling requires the separate toggle action.
@@ -874,6 +993,32 @@ func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ErrCertificateRefresh signals that the manifest was committed before refresh failed.
+var ErrCertificateRefresh = errors.New("manifest applied, certificate refresh failed")
+
+var (
+	ErrTLSOnlyRefresh   = errors.New("certificate refresh failed")
+	ErrManifestRejected = errors.New("manifest rejected")
+	ErrRestartRequired  = errors.New("restart required")
+)
+
+func (s *Server) Generation() uint64 { return s.generation.Load() }
+
+// RecordTLSRefresh records a successful certificates-only reload.
+func (s *Server) RecordTLSRefresh() {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	s.applied = time.Now().UTC()
+	s.generation.Add(1)
+}
+
+func (s *Server) RefreshCertificate() error {
+	if s.certReloader != nil {
+		return s.certReloader.Reload()
+	}
+	return nil
+}
+
 func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
 	cfg, _, acl := s.configSnapshot()
@@ -881,20 +1026,29 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden by ui acl", http.StatusForbidden)
 		return
 	}
-	var errs []error
-	if s.certReloader != nil {
-		if err := s.certReloader.Reload(); err != nil {
-			errs = append(errs, err)
-		}
-	}
+	var err error
 	if s.onReload != nil {
-		if err := s.onReload(); err != nil {
-			errs = append(errs, err)
-		}
+		// The runner serializes both route and UI certificate refreshes.
+		err = s.onReload()
+	} else if certErr := s.RefreshCertificate(); certErr != nil {
+		err = errors.Join(ErrTLSOnlyRefresh, certErr)
+	} else {
+		s.RecordTLSRefresh()
 	}
-	if len(errs) > 0 {
-		s.logger.Warn("cell reload failed", "errors", errors.Join(errs...))
-		http.Error(w, "reload failed", http.StatusInternalServerError)
+	if err != nil {
+		s.logger.Warn("cell reload failed", "error", err)
+		switch {
+		case errors.Is(err, ErrCertificateRefresh):
+			http.Error(w, ErrCertificateRefresh.Error(), http.StatusInternalServerError)
+		case errors.Is(err, ErrTLSOnlyRefresh):
+			http.Error(w, ErrTLSOnlyRefresh.Error(), http.StatusInternalServerError)
+		case errors.Is(err, ErrRestartRequired):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, ErrManifestRejected):
+			http.Error(w, ErrManifestRejected.Error(), http.StatusBadRequest)
+		default:
+			http.Error(w, "reload failed, check cell logs", http.StatusInternalServerError)
+		}
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"reloaded": true})

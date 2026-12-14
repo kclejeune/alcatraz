@@ -5,12 +5,15 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // Event is a single per-connection or per-request audit record written as one JSON line.
 // Secrets and header values are never included in Event.
 type Event struct {
+	Action      string    `json:"action,omitempty"`
+	Generation  uint64    `json:"generation,omitempty"`
 	Timestamp   time.Time `json:"timestamp"`
 	Cell        string    `json:"cell"`
 	Route       string    `json:"route"`
@@ -34,9 +37,11 @@ const recentEventCapacity = 100
 // Logger emits newline-delimited JSON audit events to an io.Writer (default os.Stdout)
 // and keeps a bounded ring buffer of recent secret-free events for the optional Admin UI.
 type Logger struct {
-	mu     sync.Mutex
-	enc    *json.Encoder
-	recent []Event
+	mu       sync.Mutex
+	output   sync.Mutex
+	failures atomic.Uint64
+	enc      *json.Encoder
+	recent   []Event
 }
 
 // NewLogger constructs an audit Logger writing to w (defaults to os.Stdout).
@@ -55,15 +60,27 @@ func (l *Logger) Log(ev Event) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
+	l.output.Lock()
+	if err := l.enc.Encode(ev); err != nil {
+		l.failures.Add(1)
+	}
+	l.output.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_ = l.enc.Encode(ev)
 	if len(l.recent) >= recentEventCapacity {
 		copy(l.recent, l.recent[1:])
 		l.recent[len(l.recent)-1] = ev
 	} else {
 		l.recent = append(l.recent, ev)
 	}
+}
+
+// Failures counts output failures, including records retained only in recent history.
+func (l *Logger) Failures() uint64 {
+	if l == nil {
+		return 0
+	}
+	return l.failures.Load()
 }
 
 // Recent returns a copy of the most recent audit events (up to 100).

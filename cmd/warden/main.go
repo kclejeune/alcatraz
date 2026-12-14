@@ -21,6 +21,14 @@ import (
 
 var version = "dev"
 
+func renderYAML(doc any) ([]byte, error) {
+	data, err := warden.DesiredJSON(doc)
+	if err != nil {
+		return nil, err
+	}
+	return yaml.JSONToYAML(data)
+}
+
 func main() {
 	root := &cobra.Command{
 		Use:          "warden",
@@ -61,7 +69,10 @@ func main() {
 				ExpiresAt: exp,
 			}
 			if deregister {
-				out, err := yaml.Marshal(warden.BuildDeregisterJob(cell, cfg))
+				if cell.Spec.Lifecycle.EffectiveMode() != v1alpha1.LifecyclePersistent {
+					return errors.New("--deregister-job requires persistent mode")
+				}
+				out, err := renderYAML(warden.BuildDeregisterJob(cell, cfg))
 				if err != nil {
 					return err
 				}
@@ -85,7 +96,7 @@ func main() {
 				if i > 0 {
 					fmt.Println("---")
 				}
-				out, err := yaml.Marshal(doc)
+				out, err := renderYAML(doc)
 				if err != nil {
 					return err
 				}
@@ -97,7 +108,8 @@ func main() {
 	renderCmd.Flags().StringVarP(&configPath, "config", "c", "", "Path to Cell YAML file")
 	renderCmd.Flags().StringVar(&image, "image", warden.DefaultCellImage, "Cell container image")
 	renderCmd.Flags().StringVarP(&namespace, "namespace", "n", "", "Target Kubernetes namespace")
-	renderCmd.Flags().StringVar(&expiresAt, "expires-at", "", "Optional RFC3339 expiry timestamp")
+	renderCmd.Flags().
+		StringVar(&expiresAt, "expires-at", "", "Required RFC3339 deadline for ephemeral cells")
 	renderCmd.Flags().
 		BoolVar(&deregister, "deregister-job", false, "Render the persistent-cell deregister Job")
 

@@ -1,4 +1,4 @@
-import type { AuditEvent } from './api';
+import type { AuditEvent, FleetCellSummary } from './api';
 
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -29,22 +29,38 @@ export function matchesQuery(q: string, ...fields: (string | number | undefined)
 }
 
 export function auditOk(ev: AuditEvent): boolean {
+  if (ev.closeReason === 'aborted') return false;
+  if (ev.status) return ev.status < 400;
   return ev.closeReason === 'ok' || ev.closeReason === 'closed';
 }
 
 export type RouteHealth = 'disabled' | 'down' | 'up' | 'unknown';
 
-/**
- * Health of a route's upstream. Callers that don't distinguish an unprobed
- * upstream pass `unknownAs: 'up'` to render it as healthy.
- */
-export function routeHealth(
-  r: { enabled: boolean; reachable?: boolean },
-  unknownAs: RouteHealth = 'unknown',
-): RouteHealth {
+export function auditLabel(ev: AuditEvent): string {
+  if (!ev.action) return ev.route;
+  const action = ev.action.replace('{name}', ev.route);
+  const target = ev.route && !ev.action.includes('{name}') ? ` · ${ev.route}` : '';
+  return `${action}${target} · generation ${ev.generation ?? 0}`;
+}
+
+export function routeHealth(r: { enabled: boolean; reachable?: boolean }): RouteHealth {
   if (!r.enabled) return 'disabled';
   if (r.reachable === false) return 'down';
-  return r.reachable === true ? 'up' : unknownAs;
+  return r.reachable === true ? 'up' : 'unknown';
+}
+
+export function fleetRouteCounts(cells: FleetCellSummary[]) {
+  const configured = cells.filter(c => c.configOnly);
+  const live = cells.filter(c => !c.configOnly);
+  const total = (items: FleetCellSummary[]) => items.reduce((n, c) => n + c.routesTotal, 0);
+  return {
+    active: live.reduce((n, c) => n + c.routesActive, 0),
+    liveTotal: total(live),
+    configured: configured.reduce((n, c) => n + (c.routesConfigured ?? 0), 0),
+    configuredTotal: total(configured),
+    mixed: live.length > 0 && configured.length > 0,
+    configOnly: live.length === 0 && configured.length > 0,
+  };
 }
 
 const MUTED_BG = 'bg-slate-300 dark:bg-zinc-600';

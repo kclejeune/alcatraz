@@ -27,14 +27,14 @@ flowchart TD
 ### Overlay-listener mode (`spec.role: overlay-listener`)
 
 Supported on Tailscale and NetBird. The cell binds inside the overlay netstack, verifies peer
-identity via `WhoIs` at accept time, and forwards to a declared target.
+identity via `WhoIs` at accept time, and forwards to a declared target on the same overlay. The listener role does not join a second network or publish a LAN destination.
 
 ```mermaid
 flowchart TD
     PEER["Overlay Peer (Tailscale / NetBird)"] -->|"overlay TCP"| OVL["Userspace Overlay Listener"]
     OVL -->|"bounded worker pool"| WHO["Driver.WhoIs (user / node / tags)"]
     WHO -->|"per-route OverlayIdentityAuthorizer"| AUTH["Route Auth & Source Policy"]
-    AUTH -->|"optional X-Alcatraz-User / Groups"| TGT["Declared Target Service"]
+    AUTH -->|"optional X-Alcatraz-User / Groups"| TGT["Target on the same overlay"]
 ```
 
 - UDP and QUIC/HTTP3 are rejected on `overlay-listener` cells so traffic can never bind a host UDP

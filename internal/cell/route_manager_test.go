@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
+	"github.com/kclejeune/alcatraz/internal/audit"
 	"github.com/kclejeune/alcatraz/internal/driver"
 	"github.com/kclejeune/alcatraz/internal/secrets"
 	"github.com/kclejeune/alcatraz/internal/ui"
@@ -141,6 +142,7 @@ func TestRouteManager_IncrementalAndDisabledPathDeny(t *testing.T) {
 	}
 
 	rm := &routeManager{
+		auditor:      audit.NewLogger(io.Discard),
 		cfg:          cfg,
 		cellBindAddr: "127.0.0.1",
 		dialer:       dialer,
@@ -205,6 +207,10 @@ func TestRouteManager_IncrementalAndDisabledPathDeny(t *testing.T) {
 	if codeAdmin != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 for disabled /admin path, got %d", codeAdmin)
 	}
+	events := rm.auditor.Recent()
+	if len(events) != 1 || events[0].Route != "admin" || events[0].Status != 503 {
+		t.Fatalf("missing disabled handler audit: %+v", events)
+	}
 	codeRoot, bodyRoot := doReq("/hello")
 	if codeRoot != http.StatusOK || bodyRoot != "backend:/hello" {
 		t.Fatalf("expected 200 backend:/hello, got %d %q", codeRoot, bodyRoot)
@@ -240,7 +246,7 @@ func TestUpstreamProber_TCPAndHTTP(t *testing.T) {
 	defer cancel()
 	defer prober.Stop()
 
-	prober.Update(ctx, []v1alpha1.RouteSpec{
+	routes := []v1alpha1.RouteSpec{
 		{
 			Name: "good",
 			Upstream: v1alpha1.UpstreamSpec{
@@ -267,8 +273,8 @@ func TestUpstreamProber_TCPAndHTTP(t *testing.T) {
 				},
 			},
 		},
-	})
-
+	}
+	prober.Update(ctx, routes)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		goodUp, goodOK, _ := prober.Status("good")
@@ -279,6 +285,14 @@ func TestUpstreamProber_TCPAndHTTP(t *testing.T) {
 			}
 			if badUp {
 				t.Fatal("expected bad route to be unreachable")
+			}
+			before := prober.loops["good"].done
+			prober.Update(ctx, routes[:1])
+			if prober.loops["good"].done != before {
+				t.Fatal("unchanged probe restarted")
+			}
+			if _, ok, _ := prober.Status("bad"); ok {
+				t.Fatal("removed probe retained stale results")
 			}
 			return
 		}

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import FleetStatus from '$lib/components/FleetStatus.svelte';
+  import Lifecycle from '$lib/components/Lifecycle.svelte';
   import { onMount, type Snippet } from 'svelte';
   import {
     api,
@@ -15,10 +17,12 @@
   import FleetCellDrawer from '$lib/components/FleetCellDrawer.svelte';
   import FleetTopologyGraph from '$lib/components/FleetTopologyGraph.svelte';
   import RouteDrawer from '$lib/components/RouteDrawer.svelte';
+  import RouteOverrides from '$lib/components/RouteOverrides.svelte';
   import RouteSwitch from '$lib/components/RouteSwitch.svelte';
   import TopologyGraph from '$lib/components/TopologyGraph.svelte';
   import {
     HEALTH_STYLE,
+    auditLabel,
     auditOk,
     cellKey,
     errorMessage,
@@ -56,6 +60,7 @@
   let peers = $state<PeerInfo[]>([]);
   let events = $state<AuditEvent[]>([]);
   let errorMsg = $state<string | null>(null);
+  let mutationError = $state<string | null>(null);
   let noticeMsg = $state<string | null>(null);
   let loading = $state(true);
 
@@ -87,7 +92,7 @@
     return [...events].reverse().filter((ev) => {
       if (auditRouteFilter && ev.route !== auditRouteFilter) return false;
       if (st && String(ev.status || '') !== st) return false;
-      return !q || matchesQuery(q, ev.route, ev.source, ev.identity, ev.closeReason, ev.status || '');
+      return !q || matchesQuery(q, auditLabel(ev), ev.source, ev.identity, ev.closeReason, ev.status || '');
     });
   });
   let eventsEmptyMsg = $derived(events.length === 0 ? 'No audit events recorded yet.' : 'No events match these filters.');
@@ -129,6 +134,11 @@
     if (canManageRoutes) void loadPeers();
   }
 
+  function openRoute(name: string) {
+    selectedRouteName = name;
+    void refresh();
+  }
+
   async function refresh() {
     const seq = ++refreshSeq;
     try {
@@ -144,12 +154,17 @@
         errorMsg = null;
         return;
       }
-      const [rt, au] = await Promise.all([api.routes(), api.audit()]);
+      const showHistory = activeTab === 'audit' || selectedRouteName !== null;
+      const [rt, au] = await Promise.allSettled([api.routes(), showHistory ? api.audit() : Promise.resolve(null)]);
       if (seq !== refreshSeq) return;
       fleet = null;
-      routes = rt.routes ?? [];
-      events = au.events ?? [];
-      errorMsg = null;
+      if (rt.status === 'fulfilled') routes = rt.value.routes ?? [];
+      if (au.status === 'fulfilled' && au.value) events = au.value.events ?? [];
+      for (const result of [rt, au]) {
+        if (result.status === 'rejected' && isAuthError(result.reason)) throw result.reason;
+      }
+      errorMsg = rt.status === 'rejected' ? 'Route refresh failed. Showing last known data.' :
+        au.status === 'rejected' ? 'Audit refresh failed. Showing last known data.' : null;
     } catch (err) {
       if (seq !== refreshSeq) return;
       errorMsg = errorMessage(err);
@@ -169,26 +184,31 @@
 
   /**
    * Run a mutation: clear the notice, show the returned notice on success (then
-   * refresh unless `reload` is false), or surface the error. `rethrow` lets the
+   * refresh), or surface the error. `rethrow` lets the
    * modal keep itself open and show the error inline.
    */
-  async function act(fn: () => Promise<string>, { reload = true, rethrow = false } = {}) {
+  async function act(fn: () => Promise<string>, { rethrow = false } = {}) {
+    mutationError = null;
     noticeMsg = null;
     try {
       noticeMsg = await fn();
     } catch (err) {
-      errorMsg = errorMessage(err);
+      mutationError = errorMessage(err);
       if (rethrow) throw err;
       return;
     }
-    if (reload) await refresh();
+    await refresh();
   }
 
-  async function handleToggle(name: string) {
+  async function changeOverride(name: string, reset: boolean) {
     if (Object.hasOwn(pendingToggles, name)) return;
     pendingToggles[name] = true;
     try {
       await act(async () => {
+        if (reset) {
+          await api.resetRoute(name);
+          return 'Restored declared state.';
+        }
         const res = await api.toggleRoute(name);
         return `Route "${res.route}" ${res.enabled ? 'enabled' : 'disabled'}.`;
       });
@@ -196,6 +216,9 @@
       delete pendingToggles[name];
     }
   }
+
+  const handleToggle = (name: string) => changeOverride(name, false);
+  const handleReset = (name: string) => changeOverride(name, true);
 
   const handleSaveRoute = (input: NewRouteInput, isEdit: boolean) =>
     act(
@@ -215,14 +238,20 @@
       return `Deleted dynamic route "${name}".`;
     });
 
-  const handleReload = () =>
-    act(
-      async () => {
-        await api.reloadTLS();
-        return 'Reloaded declarative config and TLS certificates.';
-      },
-      { reload: false },
-    );
+  async function handleReload() {
+    mutationError = null;
+    noticeMsg = null;
+    try {
+      await api.reloadTLS();
+      noticeMsg = 'Reloaded declarative config and TLS certificates.';
+    } catch (err) {
+      // A certificate error can follow a successful manifest commit.
+      await refresh();
+      mutationError = errorMessage(err);
+      return;
+    }
+    await refresh();
+  }
 
   onMount(() => {
     try {
@@ -344,7 +373,7 @@
         </button>
 
         {#if canReload}
-          <button type="button" onclick={handleReload} class="btn btn-secondary hidden sm:inline-flex">Reload TLS</button>
+          <button type="button" onclick={handleReload} class="btn btn-secondary hidden sm:inline-flex">Reload config and TLS</button>
         {/if}
 
         <button type="button" onclick={refresh} class="btn btn-primary">Refresh</button>
@@ -353,11 +382,18 @@
   </header>
 
   <main class="mx-auto w-full max-w-6xl flex-1 space-y-4 px-4 py-5 sm:px-6">
+    {#if mutationError}
+      <div role="alert" class="flex items-center justify-between rounded-xl border border-red-300 px-4 py-2 text-sm">
+        {mutationError}
+        <button type="button" class="btn btn-secondary" onclick={() => (mutationError = null)}>Dismiss</button>
+      </div>
+    {/if}
     {#if errorMsg}
       <div role="alert" class="rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
         {errorMsg}
       </div>
     {/if}
+    {#if status && !isFleet}<Lifecycle {status} />{/if}
     {#if noticeMsg}
       <div role="status" class="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
         {noticeMsg}
@@ -365,38 +401,7 @@
     {/if}
 
     {#if isFleet}
-      <!-- Fleet status strip -->
-      <section
-        aria-label="Fleet status"
-        class="grid grid-cols-2 overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-4 dark:border-zinc-800 dark:bg-zinc-900"
-      >
-        <div class="flex h-11 items-center justify-between border-b border-r border-slate-200 px-4 lg:border-b-0 dark:border-zinc-800">
-          <span class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Cells Online</span>
-          <span class="font-mono text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
-            {fleet?.totals.cellsUp ?? 0} / {fleet?.totals.cells ?? 0}
-          </span>
-        </div>
-        <div class="flex h-11 items-center justify-between border-b border-slate-200 px-4 lg:border-b-0 lg:border-r dark:border-zinc-800">
-          <span class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Active Routes</span>
-          <span class="font-mono text-xs font-semibold tabular-nums">
-            {fleet?.totals.routesActive ?? 0} / {fleet?.totals.routesTotal ?? 0}
-          </span>
-        </div>
-        <div class="flex h-11 items-center justify-between border-r border-slate-200 px-4 dark:border-zinc-800">
-          <span class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Overlay Peers</span>
-          <span class="font-mono text-xs font-semibold tabular-nums">{fleet?.totals.peers ?? 0}</span>
-        </div>
-        <div class="flex h-11 items-center justify-between px-4">
-          <span class="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Requests</span>
-          <span class="font-mono text-xs font-semibold tabular-nums">
-            {fleet?.totals.totalConns ?? 0}
-            {#if (fleet?.totals.totalErrors ?? 0) > 0}
-              <span class="ml-1 text-red-600 dark:text-red-400">({fleet?.totals.totalErrors} err)</span>
-            {/if}
-          </span>
-        </div>
-      </section>
-
+      <FleetStatus {fleet} />
       <!-- Fleet Tabs -->
       {#snippet fleetTabs()}
         {@render tabButton(activeFleetTab === 'topology', () => (activeFleetTab = 'topology'), 'Fleet Topology')}
@@ -460,6 +465,7 @@
                       <span class="inline-flex items-center gap-2">
                         <span class="h-2 w-2 rounded-full {cell.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
                         {cell.name}
+                        {#if cell.phase}<span class="chip chip-neutral">{cell.phase}</span>{/if}
                       </span>
                     </td>
                     <td class="whitespace-nowrap px-4 py-3 font-mono text-xs">
@@ -472,12 +478,12 @@
                       {cell.role || 'dialer'}
                     </td>
                     <td class="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums">
-                      {cell.routesActive}/{cell.routesTotal}
+                      {cell.routesConfigured ?? cell.routesActive}/{cell.routesTotal}{cell.configOnly ? ' configured' : ''}
                       {#if cell.unreachableRoutes > 0}
                         <span class="chip chip-red ml-1">{cell.unreachableRoutes} down</span>
                       {/if}
                     </td>
-                    <td class="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums">{cell.peers}</td>
+                    <td class="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums">{cell.configOnly ? '–' : cell.peers}</td>
                     <td class="whitespace-nowrap px-4 py-3 text-right">
                       {#if safeUrl}
                         <a
@@ -540,7 +546,7 @@
         {#snippet cellTabs()}
           {@render tabButton(activeTab === 'topology', () => (activeTab = 'topology'), 'Topology')}
           {@render tabButton(activeTab === 'routes', () => (activeTab = 'routes'), 'Routes', routes.length)}
-          {@render tabButton(activeTab === 'audit', () => (activeTab = 'audit'), 'Audit', events.length)}
+          {@render tabButton(activeTab === 'audit', () => { activeTab = 'audit'; void refresh(); }, 'Audit', activeTab === 'audit' ? events.length : undefined)}
         {/snippet}
         {@render tabBar('Dashboard views', cellTabs)}
 
@@ -562,7 +568,7 @@
             {routes}
             selectedRoute={selectedRouteName}
             {canToggle}
-            onselect={(r) => (selectedRouteName = r.name)}
+            onselect={(r) => openRoute(r.name)}
             ontoggle={handleToggle}
           />
         </section>
@@ -598,8 +604,8 @@
                   {@const health = routeHealth(route)}
                   <tr
                     tabindex="0"
-                    onclick={() => (selectedRouteName = route.name)}
-                    onkeydown={onActivateKey(() => (selectedRouteName = route.name), 'button')}
+                    onclick={() => openRoute(route.name)}
+                    onkeydown={onActivateKey(() => openRoute(route.name), 'button')}
                     class="cursor-pointer align-middle transition-colors outline-none hover:bg-slate-50 focus-visible:bg-sky-50/60 dark:hover:bg-zinc-800/50 dark:focus-visible:bg-sky-950/30"
                   >
                     <td class="px-4 py-3 font-mono font-semibold whitespace-nowrap">
@@ -630,6 +636,7 @@
                     </td>
                     <td class="px-4 py-3">
                       <span class="chip chip-neutral rounded-full">{route.source}</span>
+                      <RouteOverrides {route} onreset={handleReset} pending={Boolean(pendingToggles[route.name])} />
                     </td>
                     <td class="px-4 py-3 text-right">
                       <div class="inline-flex items-center justify-end">
@@ -659,8 +666,8 @@
               <div
                 role="button"
                 tabindex="0"
-                onclick={() => (selectedRouteName = route.name)}
-                onkeydown={onActivateKey(() => (selectedRouteName = route.name), 'button')}
+                onclick={() => openRoute(route.name)}
+                onkeydown={onActivateKey(() => openRoute(route.name), 'button')}
                 class="flex items-center justify-between gap-3 px-4 py-3.5"
               >
                 <div class="min-w-0 flex-1">
@@ -671,6 +678,7 @@
                   <div class="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-zinc-400">
                     :{route.port} → {route.upstream}
                   </div>
+                  <RouteOverrides {route} onreset={handleReset} pending={Boolean(pendingToggles[route.name])} />
                 </div>
                 <RouteSwitch
                   checked={route.enabled}
@@ -709,7 +717,7 @@
                 bind:value={auditFilter}
                 type="search"
                 aria-label="Search audit events"
-                placeholder="Search source or identity…"
+                placeholder="Search action, source or identity…"
                 class="field field-sm col-span-2 font-sans sm:w-60"
               />
             </div>
@@ -721,7 +729,7 @@
               <thead class="border-b border-slate-200 bg-slate-50/70 font-sans text-[11px] text-slate-500 dark:border-zinc-800 dark:bg-zinc-950/30 dark:text-zinc-400">
                 <tr>
                   <th class="h-9 px-4 font-medium">Timestamp</th>
-                  <th class="h-9 px-4 font-medium">Route</th>
+                  <th class="h-9 px-4 font-medium">Route or action</th>
                   <th class="h-9 px-4 font-medium">Source</th>
                   <th class="h-9 px-4 font-medium">Identity</th>
                   <th class="h-9 px-4 text-right font-medium">Bytes in / out</th>
@@ -732,7 +740,7 @@
                 {#each filteredEvents as ev}
                   <tr class="align-middle">
                     <td class="px-4 py-2.5 whitespace-nowrap text-slate-500 tabular-nums dark:text-zinc-400">{ev.timestamp}</td>
-                    <td class="px-4 py-2.5 font-medium whitespace-nowrap">{ev.route}</td>
+                    <td class="px-4 py-2.5 font-medium whitespace-nowrap">{auditLabel(ev)}</td>
                     <td class="px-4 py-2.5 whitespace-nowrap tabular-nums">{ev.source}</td>
                     <td class="max-w-56 truncate px-4 py-2.5 {ev.identity ? '' : 'text-slate-400 dark:text-zinc-600'}">{ev.identity || '—'}</td>
                     <td class="px-4 py-2.5 text-right whitespace-nowrap tabular-nums">
@@ -760,7 +768,7 @@
             {#each filteredEvents as ev}
               <div class="space-y-1 px-4 py-3 text-xs">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono font-semibold">{ev.route}</span>
+                  <span class="font-mono font-semibold">{auditLabel(ev)}</span>
                   <span class="chip {auditOk(ev) ? 'chip-emerald' : 'chip-red'}">
                     {ev.status || ev.closeReason || '-'}
                   </span>
@@ -798,6 +806,8 @@
   {canManageRoutes}
   onclose={() => (selectedRouteName = null)}
   ontoggle={handleToggle}
+  onreset={handleReset}
+  pending={Boolean(selectedRoute && pendingToggles[selectedRoute.name])}
   onedit={openRouteModal}
   ondelete={handleDeleteRoute}
 />

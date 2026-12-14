@@ -9,7 +9,7 @@ before:
 builds:
   - id: alcatraz-cell
     main: ./cmd/cell
-    binary: alcatraz-cell
+    binary: cell
     env:
       - CGO_ENABLED=0
     goos:
@@ -24,7 +24,7 @@ builds:
 
   - id: alcatraz-warden
     main: ./cmd/warden
-    binary: alcatraz-warden
+    binary: warden
     env:
       - CGO_ENABLED=0
     goos:

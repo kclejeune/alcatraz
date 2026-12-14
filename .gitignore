@@ -16,3 +16,7 @@ result-*
 *.out
 go.work
 go.work.sum
+
+/deploy/compose/secrets/
+/secrets/
+/state/

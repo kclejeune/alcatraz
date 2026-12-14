@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"strconv"
 	"sync"
 	"time"
@@ -37,8 +38,7 @@ type upstreamProber struct {
 	logger    *slog.Logger
 
 	mu      sync.RWMutex
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	loops   map[string]probeLoop
 	results map[string]ProbeResult
 }
 
@@ -60,50 +60,44 @@ func newUpstreamProber(
 	}
 }
 
-// Update replaces the active probe loops to match routes and clears stale results.
-func (p *upstreamProber) Update(parentCtx context.Context, routes []v1alpha1.RouteSpec) {
-	p.Stop()
-	p.mu.Lock()
-	p.results = make(map[string]ProbeResult)
-	p.mu.Unlock()
-	if p.dialer == nil {
-		return
+type probeLoop struct {
+	target v1alpha1.UpstreamSpec
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// Update and Stop are serialized by the route manager. Readers only lock results.
+func (p *upstreamProber) Update(parent context.Context, routes []v1alpha1.RouteSpec) {
+	if p.loops == nil {
+		p.loops = map[string]probeLoop{}
 	}
-	var targets []v1alpha1.RouteSpec
+	wanted := map[string]v1alpha1.RouteSpec{}
 	for _, r := range routes {
-		if r.Upstream.HealthCheck != nil && r.Upstream.HealthCheck.Enabled {
-			targets = append(targets, r)
+		if hc := r.Upstream.HealthCheck; hc != nil && hc.Enabled && p.dialer != nil {
+			wanted[r.Name] = r
 		}
 	}
-	if len(targets) == 0 {
-		return
+	for name, loop := range p.loops {
+		if r, ok := wanted[name]; ok && reflect.DeepEqual(loop.target, r.Upstream) {
+			delete(wanted, name)
+			continue
+		}
+		loop.cancel()
+		<-loop.done
+		delete(p.loops, name)
+		p.mu.Lock()
+		delete(p.results, name)
+		p.mu.Unlock()
+		p.collector.RemoveProbe(p.cellName, name)
 	}
-
-	ctx, cancel := context.WithCancel(parentCtx)
-	p.mu.Lock()
-	p.cancel = cancel
-	p.mu.Unlock()
-
-	for _, route := range targets {
-		p.wg.Add(1)
-		go func() {
-			defer p.wg.Done()
-			p.runRouteLoop(ctx, route)
-		}()
+	for name, r := range wanted {
+		ctx, cancel := context.WithCancel(parent)
+		done := make(chan struct{})
+		p.loops[name] = probeLoop{r.Upstream, cancel, done}
+		go func() { defer close(done); p.runRouteLoop(ctx, r) }()
 	}
 }
-
-// Stop cancels all active probe goroutines and waits for them to exit.
-func (p *upstreamProber) Stop() {
-	p.mu.Lock()
-	cancel := p.cancel
-	p.cancel = nil
-	p.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	p.wg.Wait()
-}
+func (p *upstreamProber) Stop() { p.Update(context.Background(), nil) }
 
 // Status returns the latest probe result for routeName, if one has run.
 func (p *upstreamProber) Status(routeName string) (reachable bool, ok bool, errMsg string) {

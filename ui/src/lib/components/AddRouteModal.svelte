@@ -50,19 +50,19 @@
     submitError = null;
     const r = editRoute;
     const up = r ? splitHostPort(r.upstream) : { host: '', port: 80 };
-    const rate = r?.rateLimit?.match(/^(\d+(?:\.\d+)?)\s*req\/s\s*\(burst\s+(\d+)\)/i);
+    const rate = r?.ratePolicy;
     name = r?.name ?? '';
     protocol = r?.protocol ?? 'tcp';
     port = r?.port ?? 8080;
     upstreamHost = up.host;
     upstreamPort = up.port;
-    sourceCidr = r?.sourceCidrs?.join(', ') || '127.0.0.1/32';
+    sourceCidr = r?.inheritedCidrs ? '' : r?.sourceCidrs?.join(', ') || '127.0.0.1/32';
     hostHeader = r?.hosts?.join(', ') ?? '';
     pathPrefixes = r?.paths?.join(', ') ?? '';
     stripPathPrefix = Boolean(r?.stripPathPrefix);
     sniHosts = r?.sni?.join(', ') ?? '';
-    rateRps = rate?.[1] ?? '';
-    rateBurst = rate?.[2] ?? '10';
+    rateRps = rate ? String(rate.requestsPerSecond) : '';
+    rateBurst = String(rate?.burst ?? 10);
   });
 
   function handleKeydown(e: KeyboardEvent) {
@@ -105,8 +105,8 @@
             host: upstreamHost.trim(),
             port: Number(upstreamPort),
           },
-          ...(cidrs.length > 0 ? { sources: { cidrs } } : {}),
-          ...(rps > 0 ? { limits: { rateLimit: { requestsPerSecond: rps, burst } } } : {}),
+          ...(isEdit || cidrs.length > 0 ? { sources: { cidrs } } : {}),
+          ...(rps > 0 ? { limits: { rateLimit: { requestsPerSecond: rps, burst } } } : isEdit ? { limits: {} } : {}),
           ...(isEdit ? {} : { auth: { inbound: { mode: 'none', allowUnauthenticated: true } } }),
         },
         isEdit,
@@ -207,8 +207,8 @@
                 <input type="number" bind:value={port} min="1" max="65535" required class="field tabular-nums" />
               </label>
               <label class="block">
-                {@render fieldLabel('Allowed source CIDRs', 'Comma-separated')}
-                <input bind:value={sourceCidr} required placeholder="192.168.10.0/24" class="field" />
+                {@render fieldLabel('Allowed source CIDRs', isEdit ? 'Leave blank to inherit cell defaults' : 'Comma-separated')}
+                <input bind:value={sourceCidr} required={!isEdit} placeholder="192.168.10.0/24" class="field" />
               </label>
             </div>
 
@@ -254,7 +254,7 @@
                   {#each peers as peer (peer.name)}
                     {@const addr = peer.target || peer.ips[0] || peer.name}
                     <option value={addr}>
-                      {peer.name} ({addr}){peer.online ? '' : ' [offline]'}
+                      {peer.name} ({addr}){peer.static ? ' [static]' : peer.online ? '' : ' [offline]'}
                     </option>
                   {/each}
                 </select>

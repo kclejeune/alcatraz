@@ -5,6 +5,7 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 const config = {
   preprocess: vitePreprocess(),
   kit: {
+    version: { name: 'alcatraz' },
     adapter: adapter({
       pages: '../internal/ui/dist',
       assets: '../internal/ui/dist',

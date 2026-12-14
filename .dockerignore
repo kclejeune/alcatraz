@@ -10,3 +10,7 @@ nix
 flake.nix
 flake.lock
 mise.toml
+
+deploy/compose/secrets
+secrets
+state

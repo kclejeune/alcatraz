@@ -6,12 +6,14 @@ All deployment targets share the same Kubernetes-style schema, `alcatraz.kclj.io
 `cells.alcatraz.kclj.io`) and as a standalone JSON Schema (`schema/cell.v1alpha1.json`) for
 NixOS, Docker Compose, and CLI workflows.
 
-Both `cell` and `warden` decode manifests strictly (`yaml.UnmarshalStrict` /
-`DisallowUnknownFields`) so typos and unsupported fields fail immediately.
+[Download the generated JSON Schema](https://alcatraz.kclj.io/schema/cell.v1alpha1.json).
+File decoding is strict. Kubernetes uses the generated structural schema and admission rules.
+Warden and the cell also validate driver options and cross-field rules. Run `cell validate`
+before submission to catch typos before Kubernetes can prune fields.
 
 ## Top-level structure
 
-```yaml
+```text
 apiVersion: alcatraz.kclj.io/v1alpha1
 kind: Cell
 metadata:
@@ -23,7 +25,7 @@ spec:
   listen: ...
   health: ...
   metrics: ...
-  ui: ...                 # optional embedded Admin UI (mode: off | toggle | routes | networks | admin)
+  ui: ...                 # optional embedded Admin UI (mode: off | view | toggle | routes | networks | admin)
   telemetry: ...
   sources: ...
   lifecycle: ...
@@ -57,12 +59,12 @@ Cell-level inbound access controls inherited by every route unless overridden on
 
 Controls node identity persistence and teardown semantics.
 
-- **`mode`** (`"ephemeral"` | `"persistent"`, required):
-  - `ephemeral`: uses in-memory or disposable state, requires `ttl`, and calls `Deregister()` then
+- **`mode`** (`"ephemeral"` | `"persistent"`, defaults to persistent):
+  - `ephemeral`: uses in-memory or disposable state, defaults to a 24-hour TTL, and calls `Deregister()` then
     `Close()` on `SIGTERM` or TTL expiry.
   - `persistent`: persists driver state under `--state-dir`, calls `Close()` only on `SIGTERM` so
     restarts preserve identity, and deregisters only on explicit teardown (`cell deregister`).
-- **`ttl`** (`duration`, required for `ephemeral`, forbidden for `persistent`): maximum lifetime of
+- **`ttl`** (`duration`, optional for `ephemeral`, defaults to 24h, forbidden for `persistent`): maximum lifetime of
   an ephemeral cell (e.g. `8h`, `24h`). Persisted to `deadline.json` in `--state-dir` across
   restarts and renewable via `cell renew`.
 
@@ -71,19 +73,19 @@ Controls node identity persistence and teardown semantics.
 Selects the userspace overlay driver and its configuration.
 
 - **`driver`** (`"tailscale"` | `"wireguard"` | `"netbird"`, required).
-- **`credentialsRef`** (`SecretRef`, optional for `wireguard`): single-value reference to the
+- **`credentialsRef`** (`SecretRef`, required for every driver): single-value reference to the
   overlay auth key or setup key.
 - **`tailscale`** (`object`): `hostname`, `controlURL` (for Headscale), `tags`.
-- **`wireguard`** (`object`): `privateKeyRef`, `address`, `dns`, `mtu`, `peers[]` (`publicKey`,
+- **`wireguard`** (`object`): `addresses`, `mtu`, `peers[]` (`publicKey`,
   `presharedKeyRef`, `endpoint`, `allowedIPs`, `persistentKeepalive`), and `hosts` map.
-- **`netbird`** (`object`): `hostname`, `managementURL`.
+- **`netbird`** (`object`): `deviceName`, `managementURL`, `hosts`.
 
 See [Overlay Drivers](drivers.md) for per-driver validation rules.
 
 ## `spec.routes[]`
 
-Each route declares one listening port and one upstream destination. Listen ports must be unique
-across all routes (and distinct from `health.port` and `metrics.port`).
+Each route declares one listening port and one upstream destination. HTTP and HTTPS routes may share a listener by host and path. TLS passthrough can share
+by SNI. Shared HTTP/3 listeners are unsupported. Health, metrics and UI need their own TCP ports.
 
 ```yaml
 routes:
@@ -132,10 +134,22 @@ routes:
 - **`telemetry`** (`object`, optional): configures OpenTelemetry OTLP trace export (`otlp.endpoint`,
   `otlp.protocol`, `otlp.insecure`, `sampleRate`, `propagateToUpstream`).
 
+## Health checks and live policy
+
+Set `upstream.healthCheck.enabled` to probe via the overlay every 30 seconds with a three-second
+timeout. Override `interval` and `timeout` with Go durations. An empty path checks TCP. A
+`path` checks HTTP status below 400 for plaintext HTTP backends using the upstream Host.
+UDP has no probe. Optional probes do not determine listener readiness.
+
+Use `limits.rateLimit.requestsPerSecond` and `burst` on L7 routes. Set
+`auth.upstream.forwardIdentity` to pass verified identity. The optional `sources.crowdsec`
+policy uses a LAPI endpoint and API key reference. Default Kubernetes admission excludes it.
+See [Admin UI](../operations/admin-ui.md) for route ownership and edit constraints.
+
 ## `SecretRef` resolution
 
 Every `SecretRef` (`{ name, key }`) resolves to exactly one value:
 
-- **Kubernetes:** reads `Secret/<name>` key `<key>` (or `value` if `key` is omitted).
+- **Kubernetes:** reads `Secret/<name>` key `<key>` (or the Secret name if `key` is omitted).
 - **NixOS / Compose / CLI:** reads `<secrets-dir>/<name>` (or `<secrets-dir>/<name>/<key>` if
   `key` is set). Path traversal characters (`/`, `..`, `\`) in `name` or `key` are rejected.

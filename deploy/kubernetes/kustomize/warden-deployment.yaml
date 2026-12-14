@@ -27,7 +27,7 @@ spec:
       serviceAccountName: alcatraz-warden
       containers:
         - name: warden
-          image: ghcr.io/kclejeune/alcatraz-warden:0.1.0
+          image: ghcr.io/kclejeune/alcatraz-warden:v0.1.0
           args: ["run", "--namespaces=alcatraz-cells"]
           securityContext:
             runAsNonRoot: true

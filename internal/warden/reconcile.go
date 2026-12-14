@@ -4,11 +4,18 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
+	apps "k8s.io/api/apps/v1"
+	batch "k8s.io/api/batch/v1"
+	core "k8s.io/api/core/v1"
+	networking "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
@@ -17,7 +24,7 @@ import (
 
 const (
 	FinalizerName    = "alcatraz.kclj.io/deregister"
-	DefaultCellImage = "ghcr.io/kclejeune/alcatraz-cell:0.1.0"
+	DefaultCellImage = "ghcr.io/kclejeune/alcatraz-cell:v0.1.0"
 	NonRootUID       = int64(65532)
 )
 
@@ -25,16 +32,17 @@ const (
 type RenderConfig struct {
 	CellImage string
 	Namespace string
+	Now       time.Time
 	ExpiresAt *time.Time
 }
 
 // ReconcilePlan contains the deterministic set of Kubernetes manifests for a Cell.
 type ReconcilePlan struct {
-	ConfigMap      map[string]any
-	ServiceAccount map[string]any
-	Deployment     map[string]any
-	Service        map[string]any
-	NetworkPolicy  map[string]any
+	ConfigMap      *core.ConfigMap
+	ServiceAccount *core.ServiceAccount
+	Deployment     *apps.Deployment
+	Service        *core.Service
+	NetworkPolicy  *networking.NetworkPolicy
 }
 
 // BuildPlan generates hardened Kubernetes resources for a Cell following the Alcatraz isolation
@@ -57,7 +65,17 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 	if !cell.Spec.IsEnabled() {
 		replicas = 0
 	}
-	if cfg.ExpiresAt != nil && !time.Now().UTC().Before(*cfg.ExpiresAt) {
+	if cell.Spec.Lifecycle.EffectiveMode() == v1alpha1.LifecycleEphemeral && cfg.ExpiresAt == nil {
+		return nil, fmt.Errorf("ephemeral render requires --expires-at (absolute RFC3339 deadline)")
+	}
+	if cell.Spec.Lifecycle.EffectiveMode() == v1alpha1.LifecyclePersistent && cfg.ExpiresAt != nil {
+		return nil, fmt.Errorf("--expires-at requires ephemeral mode")
+	}
+	now := cfg.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if cfg.ExpiresAt != nil && !now.Before(*cfg.ExpiresAt) {
 		replicas = 0
 	}
 
@@ -67,245 +85,186 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 		"--secrets-dir", "/run/secrets",
 	}
 	if cfg.ExpiresAt != nil {
-		args = append(args, "--expires-at", cfg.ExpiresAt.UTC().Format(time.RFC3339))
+		args = append(args, "--expires-at", cfg.ExpiresAt.UTC().Format(time.RFC3339Nano))
 	}
 
-	var containerPorts []map[string]any
-	var servicePorts []map[string]any
-	var ingressRules []map[string]any
-	type portKey struct {
-		port  int
-		proto string
-	}
-	seenPorts := make(map[portKey]struct{})
-
-	for _, r := range cell.Spec.Routes {
-		if !r.IsEnabled() {
-			continue
-		}
-		eff := r.EffectiveSources(cell.Spec.Sources)
-		addPort := func(proto string) {
-			pk := portKey{port: r.Listen.Port, proto: proto}
-			if _, dup := seenPorts[pk]; !dup {
-				seenPorts[pk] = struct{}{}
-				pName := fmt.Sprintf("%s-%d", strings.ToLower(proto), r.Listen.Port)
-				containerPorts = append(containerPorts, map[string]any{
-					"name":          pName,
-					"containerPort": r.Listen.Port,
-					"protocol":      proto,
-				})
-				servicePorts = append(servicePorts, map[string]any{
-					"name":       pName,
-					"port":       r.Listen.Port,
-					"targetPort": r.Listen.Port,
-					"protocol":   proto,
-				})
+	var containerPorts []core.ContainerPort
+	var servicePorts []core.ServicePort
+	var ingressRules []networking.NetworkPolicyIngressRule
+	seen := map[string]bool{}
+	addPort := func(name string, port int, proto string, cidrs []string, publish bool) {
+		if !seen[name] {
+			seen[name] = true
+			containerPorts = append(
+				containerPorts,
+				core.ContainerPort{
+					Name:          name,
+					ContainerPort: int32(port),
+					Protocol:      core.Protocol(proto),
+				},
+			)
+			if publish {
+				servicePorts = append(
+					servicePorts,
+					core.ServicePort{
+						Name:       name,
+						Port:       int32(port),
+						TargetPort: intstr.FromInt(port),
+						Protocol:   core.Protocol(proto),
+					},
+				)
 			}
-			ingressRules = append(
-				ingressRules,
-				buildIngressRuleProto(r.Listen.Port, proto, eff.CIDRs),
-			)
 		}
-		switch {
-		case r.Listen.Protocol == v1alpha1.ProtocolUDP:
-			addPort("UDP")
-		case r.Listen.Protocol == v1alpha1.ProtocolHTTPS && r.Listen.HTTP3:
-			addPort("TCP")
-			addPort("UDP") // HTTP/3 over QUIC
-		default:
-			addPort("TCP")
+		ingressRules = append(ingressRules, buildIngressRuleProto(port, proto, cidrs))
+	}
+	if cell.Spec.EffectiveRole() == v1alpha1.CellRoleDialer {
+		for _, g := range cell.ListenerGroups() {
+			if !g.Active {
+				continue
+			}
+			for _, p := range g.Entries {
+				r := p.Route
+				if !r.IsEnabled() {
+					continue
+				}
+				for _, proto := range p.Transports {
+					addPort(
+						fmt.Sprintf("%s-%d", strings.ToLower(proto), r.Listen.Port),
+						r.Listen.Port,
+						proto,
+						r.Sources.CIDRs,
+						true,
+					)
+				}
+			}
 		}
 	}
-
-	var readinessProbe map[string]any
-	var livenessProbe map[string]any
-	if cell.Spec.Health != nil {
-		containerPorts = append(containerPorts, map[string]any{
-			"name":          "health",
-			"containerPort": cell.Spec.Health.Port,
-			"protocol":      "TCP",
-		})
-		ingressRules = append(
-			ingressRules,
-			buildIngressRule(cell.Spec.Health.Port, cell.Spec.Health.Sources.CIDRs),
-		)
-		readinessProbe = map[string]any{
-			"httpGet": map[string]any{"path": "/readyz", "port": cell.Spec.Health.Port},
+	container := hardenedContainer("cell", image, args)
+	if h := cell.Spec.Health; h != nil {
+		addPort("health", h.Port, "TCP", h.Sources.CIDRs, false)
+		probe := func(path string) *core.Probe {
+			return &core.Probe{
+				ProbeHandler: core.ProbeHandler{
+					HTTPGet: &core.HTTPGetAction{Path: path, Port: intstr.FromInt(h.Port)},
+				},
+			}
 		}
-		livenessProbe = map[string]any{
-			"httpGet": map[string]any{"path": "/healthz", "port": cell.Spec.Health.Port},
-		}
+		container.ReadinessProbe = probe("/readyz")
+		container.LivenessProbe = probe("/healthz")
 	}
-	if cell.Spec.Metrics != nil {
-		containerPorts = append(containerPorts, map[string]any{
-			"name":          "metrics",
-			"containerPort": cell.Spec.Metrics.Port,
-			"protocol":      "TCP",
-		})
-		ingressRules = append(
-			ingressRules,
-			buildIngressRule(cell.Spec.Metrics.Port, cell.Spec.Metrics.Sources.CIDRs),
-		)
+	if m := cell.Spec.Metrics; m != nil {
+		addPort("metrics", m.Port, "TCP", m.Sources.CIDRs, false)
 	}
-	if cell.Spec.UI != nil && cell.Spec.UI.Mode != "" && cell.Spec.UI.Mode != v1alpha1.UIModeOff {
-		containerPorts = append(containerPorts, map[string]any{
-			"name":          "admin-ui",
-			"containerPort": cell.Spec.UI.Port,
-			"protocol":      "TCP",
-		})
-		servicePorts = append(servicePorts, map[string]any{
-			"name":       "admin-ui",
-			"port":       cell.Spec.UI.Port,
-			"targetPort": cell.Spec.UI.Port,
-			"protocol":   "TCP",
-		})
-		if cell.Spec.UI.Sources != nil {
-			ingressRules = append(
-				ingressRules,
-				buildIngressRule(cell.Spec.UI.Port, cell.Spec.UI.Sources.CIDRs),
-			)
-		}
+	if u := cell.Spec.UI; u != nil && u.Mode != "" && u.Mode != v1alpha1.UIModeOff {
+		addPort("admin-ui", u.Port, "TCP", u.Sources.CIDRs, true)
 	}
-
+	container.Ports = containerPorts
 	saName := cellResourceName(cell.Metadata.Name)
 	runtimeCell := *cell
-	runtimeCell.Status = v1alpha1.CellStatus{}
-	cellYAML, err := yaml.Marshal(&runtimeCell)
+	// Only runtime inputs should change the pod hash. Annotations such as
+	// renew-until and last-applied-configuration belong to the controller.
+	runtimeCell.Metadata.Labels = nil
+	runtimeCell.Metadata.Annotations = nil
+	raw, err := DesiredJSON(&runtimeCell)
+	if err != nil {
+		return nil, fmt.Errorf("encode cell config: %w", err)
+	}
+	cellYAML, err := yaml.JSONToYAML(raw)
 	if err != nil {
 		return nil, fmt.Errorf("marshal cell config: %w", err)
 	}
 	specSum := sha256.Sum256(cellYAML)
 	specHash := hex.EncodeToString(specSum[:16])
 
-	configMap := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata": map[string]any{
-			"name":      saName + "-config",
-			"namespace": ns,
-			"labels":    labels,
-		},
-		"data": map[string]any{"cell.yaml": string(cellYAML)},
+	meta := metav1.ObjectMeta{Name: saName, Namespace: ns, Labels: labels}
+	configMap := &core.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: meta,
+		Data:       map[string]string{"cell.yaml": string(cellYAML)},
 	}
-
-	sa := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ServiceAccount",
-		"metadata": map[string]any{
-			"name":      saName,
-			"namespace": ns,
-			"labels":    labels,
-		},
-		"automountServiceAccountToken": false,
+	configMap.Name += "-config"
+	sa := &core.ServiceAccount{
+		TypeMeta:                     metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
+		ObjectMeta:                   meta,
+		AutomountServiceAccountToken: ptr.To(false),
 	}
-
-	container := hardenedContainer("cell", image, args)
-	container["ports"] = containerPorts
-	if readinessProbe != nil {
-		container["readinessProbe"] = readinessProbe
-		container["livenessProbe"] = livenessProbe
-	}
-
-	deployment := map[string]any{
-		"apiVersion": "apps/v1",
-		"kind":       "Deployment",
-		"metadata":   map[string]any{"name": saName, "namespace": ns, "labels": labels},
-		"spec": map[string]any{
-			"replicas": replicas,
-			"strategy": map[string]any{"type": "Recreate"},
-			"selector": map[string]any{"matchLabels": labels},
-			"template": map[string]any{
-				"metadata": map[string]any{
-					"labels": labels,
-					"annotations": map[string]string{
-						"alcatraz.kclj.io/spec-hash": specHash,
-					},
-				},
-				"spec": map[string]any{
-					"serviceAccountName":           saName,
-					"automountServiceAccountToken": false,
-					"containers":                   []map[string]any{container},
-					"volumes":                      buildCellVolumes(cell, saName),
-				},
-			},
+	template := cellTemplate(cell, container)
+	template.Annotations = map[string]string{"alcatraz.kclj.io/spec-hash": specHash}
+	deployment := &apps.Deployment{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+		ObjectMeta: meta,
+		Spec: apps.DeploymentSpec{
+			Replicas: ptr.To(int32(replicas)),
+			Strategy: apps.DeploymentStrategy{Type: apps.RecreateDeploymentStrategyType},
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: template,
 		},
 	}
-
-	var service map[string]any
+	var service *core.Service
 	if len(servicePorts) > 0 {
-		svcType := "ClusterIP"
-		etp := ""
-		var svcAnnotations map[string]string
-		if cell.Spec.Exposure != nil {
-			if cell.Spec.Exposure.ServiceType != "" {
-				svcType = cell.Spec.Exposure.ServiceType
+		service = &core.Service{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+			ObjectMeta: meta,
+			Spec: core.ServiceSpec{
+				Selector: labels,
+				Ports:    servicePorts,
+				Type:     core.ServiceTypeClusterIP,
+			},
+		}
+		if exp := cell.Spec.Exposure; exp != nil {
+			service.Annotations = exp.Annotations
+			if exp.ServiceType != "" {
+				service.Spec.Type = core.ServiceType(exp.ServiceType)
 			}
-			etp = cell.Spec.Exposure.ExternalTrafficPolicy
-			svcAnnotations = cell.Spec.Exposure.Annotations
-		}
-		svcSpec := map[string]any{
-			"type":     svcType,
-			"selector": labels,
-			"ports":    servicePorts,
-		}
-		if etp != "" && (svcType == "LoadBalancer" || svcType == "NodePort") {
-			svcSpec["externalTrafficPolicy"] = etp
-		}
-		svcMeta := map[string]any{"name": saName, "namespace": ns, "labels": labels}
-		if len(svcAnnotations) > 0 {
-			svcMeta["annotations"] = svcAnnotations
-		}
-		service = map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Service",
-			"metadata":   svcMeta,
-			"spec":       svcSpec,
+			if service.Spec.Type == core.ServiceTypeLoadBalancer ||
+				service.Spec.Type == core.ServiceTypeNodePort {
+				service.Spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicy(
+					exp.ExternalTrafficPolicy,
+				)
+			}
 		}
 	}
-
-	netpol := map[string]any{
-		"apiVersion": "networking.k8s.io/v1",
-		"kind":       "NetworkPolicy",
-		"metadata": map[string]any{
-			"name":      saName + "-isolation",
-			"namespace": ns,
-			"labels":    labels,
-		},
-		"spec": map[string]any{
-			"podSelector": map[string]any{"matchLabels": labels},
-			"policyTypes": []string{"Ingress", "Egress"},
-			"ingress":     ingressRules,
-			"egress": []map[string]any{
-				// Allow cluster DNS (UDP/TCP 53) strictly to kube-system DNS pods.
+	policyMeta := meta
+	policyMeta.Name += "-isolation"
+	dnsPort := intstr.FromInt(53)
+	netpol := &networking.NetworkPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
+		ObjectMeta: policyMeta,
+		Spec: networking.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: labels},
+			PolicyTypes: []networking.PolicyType{
+				networking.PolicyTypeIngress,
+				networking.PolicyTypeEgress,
+			},
+			Ingress: ingressRules,
+			Egress: []networking.NetworkPolicyEgressRule{
 				{
-					"to": []map[string]any{
+					To: []networking.NetworkPolicyPeer{
 						{
-							"namespaceSelector": map[string]any{
-								"matchLabels": map[string]string{
+							NamespaceSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{
 									"kubernetes.io/metadata.name": "kube-system",
 								},
 							},
 						},
 					},
-					"ports": []map[string]any{
-						{"protocol": "UDP", "port": 53},
-						{"protocol": "TCP", "port": 53},
+					Ports: []networking.NetworkPolicyPort{
+						{Protocol: ptr.To(core.ProtocolUDP), Port: &dnsPort},
+						{Protocol: ptr.To(core.ProtocolTCP), Port: &dnsPort},
 					},
 				},
-				// Allow public internet only; explicitly except all private, CGNAT, and metadata
-				// ranges.
 				{
-					"to": []map[string]any{
+					To: []networking.NetworkPolicyPeer{
 						{
-							"ipBlock": map[string]any{
-								"cidr":   "0.0.0.0/0",
-								"except": filterIPv4(egress.DeniedPrefixes),
+							IPBlock: &networking.IPBlock{
+								CIDR:   "0.0.0.0/0",
+								Except: filterIPv4(egress.DeniedPrefixes),
 							},
 						},
 						{
-							"ipBlock": map[string]any{
-								"cidr":   "::/0",
-								"except": filterIPv6(egress.DeniedPrefixes),
+							IPBlock: &networking.IPBlock{
+								CIDR:   "::/0",
+								Except: filterIPv6(egress.DeniedPrefixes),
 							},
 						},
 					},
@@ -313,7 +272,6 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 			},
 		},
 	}
-
 	return &ReconcilePlan{
 		ConfigMap:      configMap,
 		ServiceAccount: sa,
@@ -325,40 +283,50 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 
 // BuildDeregisterJob constructs the one-shot Job run by the finalizer when tearing down a
 // persistent Cell.
-func BuildDeregisterJob(cell *v1alpha1.Cell, cfg RenderConfig) map[string]any {
+func BuildDeregisterJob(cell *v1alpha1.Cell, cfg RenderConfig) *batch.Job {
 	ns, image := cfg.resolve(cell)
-	saName := cellResourceName(cell.Metadata.Name)
-	jobLabels := cellLabels(cell.Metadata.Name)
-	return map[string]any{
-		"apiVersion": "batch/v1",
-		"kind":       "Job",
-		"metadata": map[string]any{
-			"name":      saName + "-deregister",
-			"namespace": ns,
-			"labels":    jobLabels,
-		},
-		"spec": map[string]any{
-			"backoffLimit":          1,
-			"activeDeadlineSeconds": int64(300),
-			"template": map[string]any{
-				"metadata": map[string]any{
-					"labels": jobLabels,
-				},
-				"spec": map[string]any{
-					"restartPolicy":                "Never",
-					"serviceAccountName":           saName,
-					"automountServiceAccountToken": false,
-					"containers": []map[string]any{
-						hardenedContainer("deregister", image, []string{
-							"deregister",
-							"--config", "/etc/alcatraz/cell.yaml",
-							"--state-dir", "/var/lib/alcatraz",
-							"--secrets-dir", "/run/secrets",
-						}),
-					},
-					"volumes": buildCellVolumes(cell, saName),
-				},
+	template := cellTemplate(
+		cell,
+		hardenedContainer(
+			"deregister",
+			image,
+			[]string{
+				"deregister",
+				"--config",
+				"/etc/alcatraz/cell.yaml",
+				"--state-dir",
+				"/var/lib/alcatraz",
+				"--secrets-dir",
+				"/run/secrets",
 			},
+		),
+	)
+	template.Spec.RestartPolicy = core.RestartPolicyNever
+	return &batch.Job{
+		TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      cellResourceName(cell.Metadata.Name) + "-deregister",
+			Namespace: ns,
+			Labels:    template.Labels,
+		},
+		Spec: batch.JobSpec{
+			BackoffLimit:          ptr.To(int32(1)),
+			ActiveDeadlineSeconds: ptr.To(int64(300)),
+			Template:              template,
+		},
+	}
+}
+
+func cellTemplate(cell *v1alpha1.Cell, container core.Container) core.PodTemplateSpec {
+	name := cellResourceName(cell.Metadata.Name)
+	return core.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: cellLabels(cell.Metadata.Name)},
+		Spec: core.PodSpec{
+			SecurityContext:              &core.PodSecurityContext{FSGroup: ptr.To(NonRootUID)},
+			ServiceAccountName:           name,
+			AutomountServiceAccountToken: ptr.To(false),
+			Containers:                   []core.Container{container},
+			Volumes:                      buildCellVolumes(cell, name),
 		},
 	}
 }
@@ -388,146 +356,76 @@ func cellLabels(cellName string) map[string]string {
 // hardenedContainer returns a non-root, read-only, capability-free container spec with the
 // standard Cell volume mounts. Shared by the Cell Deployment and the deregister Job so both pods
 // always carry identical hardening.
-func hardenedContainer(name, image string, args []string) map[string]any {
-	return map[string]any{
-		"name":  name,
-		"image": image,
-		"args":  args,
-		"securityContext": map[string]any{
-			"runAsNonRoot":             true,
-			"runAsUser":                NonRootUID,
-			"runAsGroup":               NonRootUID,
-			"readOnlyRootFilesystem":   true,
-			"allowPrivilegeEscalation": false,
-			"capabilities":             map[string]any{"drop": []string{"ALL"}},
-			"seccompProfile":           map[string]any{"type": "RuntimeDefault"},
+func hardenedContainer(name, image string, args []string) core.Container {
+	return core.Container{
+		Name:  name,
+		Image: image,
+		Args:  args,
+		SecurityContext: &core.SecurityContext{
+			RunAsNonRoot: ptr.To(
+				true,
+			),
+			RunAsUser:                ptr.To(NonRootUID),
+			RunAsGroup:               ptr.To(NonRootUID),
+			ReadOnlyRootFilesystem:   ptr.To(true),
+			AllowPrivilegeEscalation: ptr.To(false),
+			Capabilities:             &core.Capabilities{Drop: []core.Capability{"ALL"}},
+			SeccompProfile: &core.SeccompProfile{
+				Type: core.SeccompProfileTypeRuntimeDefault,
+			},
 		},
-		"volumeMounts": []map[string]any{
-			{"name": "config", "mountPath": "/etc/alcatraz", "readOnly": true},
-			{"name": "state", "mountPath": "/var/lib/alcatraz"},
-			{"name": "tmp", "mountPath": "/tmp"},
-			{"name": "credentials", "mountPath": "/run/secrets", "readOnly": true},
+		VolumeMounts: []core.VolumeMount{
+			{Name: "config", MountPath: "/etc/alcatraz", ReadOnly: true},
+			{Name: "state", MountPath: "/var/lib/alcatraz"},
+			{Name: "tmp", MountPath: "/tmp"},
+			{Name: "credentials", MountPath: "/run/secrets", ReadOnly: true},
 		},
 	}
 }
 
-func buildCellVolumes(cell *v1alpha1.Cell, saName string) []map[string]any {
-	stateVol := map[string]any{"name": "state", "emptyDir": map[string]any{}}
+func buildCellVolumes(cell *v1alpha1.Cell, name string) []core.Volume {
+	state := core.VolumeSource{EmptyDir: &core.EmptyDirVolumeSource{}}
 	if cell.Spec.Lifecycle.EffectiveMode() == v1alpha1.LifecyclePersistent {
-		stateVol = map[string]any{
-			"name": "state",
-			"persistentVolumeClaim": map[string]any{
-				"claimName": saName + "-state",
+		state = core.VolumeSource{
+			PersistentVolumeClaim: &core.PersistentVolumeClaimVolumeSource{
+				ClaimName: name + "-state",
 			},
 		}
 	}
-
-	sources := collectProjectedSecrets(cell)
-	return []map[string]any{
-		{"name": "config", "configMap": map[string]any{"name": saName + "-config"}},
-		stateVol,
-		{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "64Mi"}},
+	return []core.Volume{
 		{
-			"name": "credentials",
-			"projected": map[string]any{
-				"sources": sources,
+			Name: "config",
+			VolumeSource: core.VolumeSource{
+				ConfigMap: &core.ConfigMapVolumeSource{
+					LocalObjectReference: core.LocalObjectReference{Name: name + "-config"},
+				},
+			},
+		},
+		{Name: "state", VolumeSource: state},
+		{
+			Name: "tmp",
+			VolumeSource: core.VolumeSource{
+				EmptyDir: &core.EmptyDirVolumeSource{
+					Medium:    core.StorageMediumMemory,
+					SizeLimit: ptr.To(resource.MustParse("64Mi")),
+				},
+			},
+		},
+		{
+			Name: "credentials",
+			VolumeSource: core.VolumeSource{
+				Projected: &core.ProjectedVolumeSource{Sources: collectProjectedSecrets(cell)},
 			},
 		},
 	}
 }
 
-func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
-	var refs []v1alpha1.SecretRef
-	if cell.Spec.Overlay.CredentialsRef != nil {
-		refs = append(refs, *cell.Spec.Overlay.CredentialsRef)
-	}
-	if cell.Spec.Overlay.Driver == "wireguard" && len(cell.Spec.Overlay.WireGuard) > 0 {
-		var wgCfg struct {
-			Peers []struct {
-				PresharedKeyRef *v1alpha1.SecretRef `json:"presharedKeyRef"`
-			} `json:"peers"`
-		}
-		if err := json.Unmarshal(cell.Spec.Overlay.WireGuard, &wgCfg); err == nil {
-			for _, p := range wgCfg.Peers {
-				if p.PresharedKeyRef != nil {
-					refs = append(refs, *p.PresharedKeyRef)
-				}
-			}
-		}
-	}
-	if cell.Spec.Telemetry != nil && cell.Spec.Telemetry.OTLP != nil {
-		if cell.Spec.Telemetry.OTLP.CARef != nil {
-			refs = append(refs, *cell.Spec.Telemetry.OTLP.CARef)
-		}
-		if cell.Spec.Telemetry.OTLP.HeadersRef != nil {
-			refs = append(refs, *cell.Spec.Telemetry.OTLP.HeadersRef)
-		}
-	}
-	collectInboundAuthSecrets := func(in *v1alpha1.InboundAuthSpec) {
-		if in == nil {
-			return
-		}
-		if in.Token != nil {
-			for _, tok := range in.Token.Tokens {
-				refs = append(refs, tok.SecretRef)
-			}
-		}
-		if in.TrustedHeader != nil && in.TrustedHeader.From != nil &&
-			in.TrustedHeader.From.MTLS != nil {
-			refs = append(refs, in.TrustedHeader.From.MTLS.CARef)
-		}
-		if in.JWT != nil && in.JWT.JWKS.SecretRef != nil {
-			refs = append(refs, *in.JWT.JWKS.SecretRef)
-		}
-		if in.MTLS != nil {
-			refs = append(refs, in.MTLS.CARef)
-		}
-		if in.OIDC != nil {
-			refs = append(refs, in.OIDC.ClientSecretRef, in.OIDC.CookieSecretRef)
-		}
-		if in.Password != nil {
-			refs = append(refs, in.Password.SecretRef, in.Password.CookieSecretRef)
-		}
-		if in.Basic != nil {
-			for _, u := range in.Basic.Users {
-				refs = append(refs, u.PasswordRef)
-			}
-		}
-	}
-	if cell.Spec.Sources != nil && cell.Spec.Sources.CrowdSec != nil &&
-		cell.Spec.Sources.CrowdSec.Enabled {
-		refs = append(refs, cell.Spec.Sources.CrowdSec.APIKeyRef)
-	}
-	if cell.Spec.UI != nil && cell.Spec.UI.Mode != "" && cell.Spec.UI.Mode != v1alpha1.UIModeOff {
-		if cell.Spec.UI.TLS != nil {
-			refs = append(refs, cell.Spec.UI.TLS.CertRef, cell.Spec.UI.TLS.KeyRef)
-		}
-		collectInboundAuthSecrets(cell.Spec.UI.Auth)
-	}
-	for _, r := range cell.Spec.Routes {
-		if r.Listen.TLS != nil {
-			refs = append(refs, r.Listen.TLS.CertRef, r.Listen.TLS.KeyRef)
-		}
-		if r.Upstream.TLS != nil && r.Upstream.TLS.CARef != nil {
-			refs = append(refs, *r.Upstream.TLS.CARef)
-		}
-		collectInboundAuthSecrets(&r.Auth.Inbound)
-		if r.Sources != nil && r.Sources.CrowdSec != nil && r.Sources.CrowdSec.Enabled {
-			refs = append(refs, r.Sources.CrowdSec.APIKeyRef)
-		}
-		if r.Auth.Upstream != nil {
-			if r.Auth.Upstream.InjectHeader != nil {
-				refs = append(refs, r.Auth.Upstream.InjectHeader.SecretRef)
-			}
-			if r.Auth.Upstream.MTLS != nil {
-				refs = append(refs, r.Auth.Upstream.MTLS.CertRef, r.Auth.Upstream.MTLS.KeyRef)
-			}
-		}
-	}
-
+func collectProjectedSecrets(cell *v1alpha1.Cell) []core.VolumeProjection {
+	refs := cell.References()
 	seen := make(map[string]struct{}, len(refs))
-	var sources []map[string]any
-	for _, ref := range refs {
+	var sources []core.VolumeProjection
+	for _, item := range refs {
+		ref := item.Secret
 		if ref.Name == "" {
 			continue
 		}
@@ -543,35 +441,35 @@ func collectProjectedSecrets(cell *v1alpha1.Cell) []map[string]any {
 			continue
 		}
 		seen[dedup] = struct{}{}
-		sources = append(sources, map[string]any{
-			"secret": map[string]any{
-				"name": ref.Name,
-				"items": []map[string]any{
-					{"key": key, "path": path},
+		sources = append(
+			sources,
+			core.VolumeProjection{
+				Secret: &core.SecretProjection{
+					LocalObjectReference: core.LocalObjectReference{Name: ref.Name},
+					Items:                []core.KeyToPath{{Key: key, Path: path}},
 				},
 			},
-		})
+		)
 	}
 	return sources
 }
 
-func buildIngressRule(port int, cidrs []string) map[string]any {
-	return buildIngressRuleProto(port, "TCP", cidrs)
-}
-
-func buildIngressRuleProto(port int, proto string, cidrs []string) map[string]any {
-	from := make([]map[string]any, 0, len(cidrs))
-	for _, c := range cidrs {
-		from = append(from, map[string]any{
-			"ipBlock": map[string]any{"cidr": c},
-		})
+func buildIngressRuleProto(
+	port int,
+	proto string,
+	cidrs []string,
+) networking.NetworkPolicyIngressRule {
+	var rule networking.NetworkPolicyIngressRule
+	for _, cidr := range cidrs {
+		rule.From = append(
+			rule.From,
+			networking.NetworkPolicyPeer{IPBlock: &networking.IPBlock{CIDR: cidr}},
+		)
 	}
-	return map[string]any{
-		"from": from,
-		"ports": []map[string]any{
-			{"protocol": proto, "port": port},
-		},
+	rule.Ports = []networking.NetworkPolicyPort{
+		{Protocol: ptr.To(core.Protocol(proto)), Port: ptr.To(intstr.FromInt(port))},
 	}
+	return rule
 }
 
 func filterIPv4(prefixes []string) []string {

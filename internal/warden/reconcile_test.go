@@ -46,15 +46,15 @@ spec:
 		t.Fatalf("BuildPlan: %v", err)
 	}
 
-	if plan.ServiceAccount["automountServiceAccountToken"] != false {
+	if *plan.ServiceAccount.AutomountServiceAccountToken {
 		t.Fatal("ServiceAccount must disable automountServiceAccountToken")
 	}
 
-	depSpec := plan.Deployment["spec"].(map[string]any)
-	if depSpec["replicas"] != 1 {
-		t.Fatalf("expected 1 replica, got %v", depSpec["replicas"])
+	depSpec := plan.Deployment.Spec
+	if *depSpec.Replicas != 1 {
+		t.Fatalf("expected 1 replica, got %v", *depSpec.Replicas)
 	}
-	if depSpec["strategy"].(map[string]any)["type"] != "Recreate" {
+	if depSpec.Strategy.Type != "Recreate" {
 		t.Fatal("Deployment strategy must be Recreate")
 	}
 
@@ -64,13 +64,43 @@ spec:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if expiredPlan.Deployment["spec"].(map[string]any)["replicas"] != 0 {
+	if *expiredPlan.Deployment.Spec.Replicas != 0 {
 		t.Fatal("expired Cell must scale Deployment to 0 replicas")
 	}
 
 	// Persistent deregister Job renders cleanly.
 	job := warden.BuildDeregisterJob(cell, warden.RenderConfig{})
-	if job["kind"] != "Job" {
-		t.Fatalf("expected Job, got %v", job["kind"])
+	if job.Kind != "Job" {
+		t.Fatalf("expected Job, got %v", job.Kind)
+	}
+}
+
+func TestRenderedExamplesLoadInCell(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	expires := now.Add(time.Hour)
+	for _, name := range []string{"quickstart", "wireguard", "netbird"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := v1alpha1.LoadFile("../../examples/" + name + ".yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Bind to the pod interface so Kubernetes probes can reach the container.
+			cfg.Spec.Listen = nil
+			plan, err := warden.BuildPlan(cfg, warden.RenderConfig{Now: now, ExpiresAt: &expires})
+			if err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := v1alpha1.ParseYAML([]byte(plan.ConfigMap.Data["cell.yaml"]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = loaded.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Spec.Overlay.Driver != cfg.Spec.Overlay.Driver ||
+				len(loaded.PlanRoutes()) != 1 {
+				t.Fatal("render lost driver or route")
+			}
+		})
 	}
 }

@@ -1,0 +1,26 @@
+apiVersion: alcatraz.kclj.io/v1alpha1
+kind: Cell
+metadata:
+  name: friend-ts
+spec:
+  enabled: true
+  health: { port: 8081, sources: { cidrs: [192.168.10.1/32] } }
+  metrics: { port: 9090, sources: { cidrs: [192.168.10.5/32] } }
+  overlay:
+    driver: tailscale # tailscale | wireguard | netbird
+    credentialsRef: { name: friend-ts-authkey }
+    tailscale:
+      controlURL: https://controlplane.tailscale.com
+      hostname: homelab-proxy
+      tags: [tag:guest-proxy]
+  lifecycle:
+    mode: ephemeral # persistent | ephemeral
+    ttl: 8h
+  sources:
+    cidrs: [192.168.10.0/24]
+  routes:
+    - name: nas-ssh
+      listen: { port: 2222, protocol: tcp }
+      upstream: { host: 100.101.12.4, port: 22 }
+      sources: { cidrs: [192.168.10.20/32] }
+      auth: { inbound: { mode: none } }

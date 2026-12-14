@@ -25,6 +25,7 @@
         <span class="h-2.5 w-2.5 shrink-0 rounded-full {cell.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
         <h3 class="truncate font-mono text-base font-semibold">{cell.name}</h3>
         <span class="chip chip-neutral">{cell.driver}</span>
+        {#if cell.phase}<span class="chip chip-neutral">{cell.phase}</span>{/if}
       </div>
       <p class="mt-0.5 font-mono text-xs text-slate-500 dark:text-zinc-400">
         {cell.overlayNetwork || cell.driver} · {cell.role || 'dialer'}{cell.namespace ? ` · ns/${cell.namespace}` : ''}
@@ -33,16 +34,16 @@
 
     {#if cell.error}
       <div class="rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 font-mono text-xs text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300">
-        Poll error: {cell.error}
+        {cell.error}
       </div>
     {/if}
 
     <!-- 2x2 Summary Metrics -->
     <div class="grid grid-cols-2 divide-x divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-950/60">
-      {@render metric('Active Routes', `${cell.routesActive} / ${cell.routesTotal}`)}
-      {@render metric('Overlay Peers', cell.peers)}
-      {@render metric('Requests', cell.totalConns)}
-      {@render metric('Errors', cell.totalErrors, cell.totalErrors > 0 ? 'text-red-600 dark:text-red-400' : '')}
+      {@render metric(cell.configOnly ? 'Configured routes' : 'Active routes', `${cell.routesConfigured ?? cell.routesActive} / ${cell.routesTotal}`)}
+      {@render metric('Overlay Peers', cell.configOnly ? '–' : cell.peers)}
+      {@render metric('Requests', cell.configOnly ? '–' : cell.totalConns)}
+      {@render metric('Errors', cell.configOnly ? '–' : cell.totalErrors, cell.configOnly ? '' : cell.totalErrors > 0 ? 'text-red-600 dark:text-red-400' : '')}
     </div>
 
     <!-- Source CIDRs -->
@@ -65,7 +66,7 @@
           <div class="px-3.5 py-2.5 text-xs">
             <div class="flex items-center justify-between gap-2">
               <span class="inline-flex min-w-0 items-center gap-1.5 font-mono font-semibold">
-                <span class="h-2 w-2 shrink-0 rounded-full {HEALTH_STYLE[routeHealth(rt, 'up')].bg}"></span>
+                <span title={HEALTH_STYLE[routeHealth(rt)].label} class="h-2 w-2 shrink-0 rounded-full {HEALTH_STYLE[routeHealth(rt)].bg}"></span>
                 <span class="truncate">{rt.name}</span>
               </span>
               <div class="flex shrink-0 items-center gap-1">

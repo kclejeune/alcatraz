@@ -4,7 +4,7 @@ Every Alcatraz overlay driver runs entirely in userspace inside the `cell` proce
 implement a common Go interface (`internal/driver.Driver`) with four core guarantees:
 
 - **Zero kernel footprint:** no TUN device, no host routes, and no `CAP_NET_ADMIN`.
-- **Zero overlay listeners:** drivers never accept inbound connections from overlay peers.
+- **Dialer by default.** Only Tailscale and NetBird support the opt-in overlay listener.
 - **Overlay-only DNS:** `Resolve()` uses the overlay's own resolver or static `hosts` map and
   never falls back to the host system resolver.
 - **Prefix enforcement:** `driver.Dialer` checks every resolved IP against `Driver.Prefixes()`
@@ -18,6 +18,16 @@ flowchart TD
     Check -->|"Yes"| Stack["Userspace Netstack (tsnet / wireguard-go / netbird)"]
     Stack --> Peer["Remote Overlay Upstream"]
 ```
+
+| Driver | Dialer | Overlay listener | Name source | Explicit logout |
+| --- | --- | --- | --- | --- |
+| Tailscale or Headscale | Yes | Yes | Peer map | Yes |
+| WireGuard | Yes | No | Static hosts | Remote removal |
+| NetBird | Yes | Yes | Static hosts | Provider cleanup |
+
+Dialers support all [route protocols](protocols.md). Listener cells exclude UDP and HTTP/3.
+Use the [auth matrix](authentication.md) to choose a mode for the protocol.
+A static host entry means configured. Reachability requires an independent check.
 
 ## Tailscale and Headscale (`driver: tailscale`)
 
@@ -38,11 +48,11 @@ overlay:
 
 ### Behavior and isolation
 
-- Sets `ShieldsUp = true`, `RouteAll = false`, and clears exit node preferences via `EditPrefs`
+- In dialer mode sets `ShieldsUp = true`, `RouteAll = false`, and clears exit node preferences via `EditPrefs`
   before marking the cell ready.
-- Resolves MagicDNS and split-DNS names strictly through `tsnet` without host fallback.
-- `Prefixes()` returns `100.64.0.0/10` (CGNAT) and `fd7a:115c:a1e0::/48` (Tailscale ULA), plus
-  any explicit routes advertised for the overlay.
+- Matches peer DNS names, then unique short DNS names, then unique hostnames. Arbitrary
+  split DNS and advertised subnets are outside this resolver's scope.
+- Prefixes are fixed to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`.
 - `Caps.Deregister` is `true`: calls `LocalClient.Logout` on ephemeral shutdown and on
   `cell deregister`.
 - Verified with a live Headscale conformance test (`test/conformance/run-headscale.sh`) that scans
@@ -55,10 +65,9 @@ Uses `golang.zx2c4.com/wireguard` (`wireguard-go`) paired with `tun/netstack` in
 ```yaml
 overlay:
   driver: wireguard
+  credentialsRef: { name: lab-wg-key }
   wireguard:
-    privateKeyRef:
-      name: lab-wg-key
-    address: 10.44.0.2/24
+    addresses: [10.44.0.2/24]
     mtu: 1420
     peers:
       - publicKey: "<base64-peer-pubkey>"
@@ -67,7 +76,7 @@ overlay:
         endpoint: vpn.example.net:51820
         allowedIPs:
           - 10.44.0.0/24
-        persistentKeepalive: 25s
+        persistentKeepalive: 25 # seconds
     hosts:
       nas.lab: 10.44.0.7
 ```
@@ -97,13 +106,14 @@ overlay:
     name: partner-nb-setupkey
     key: setupkey
   netbird:
-    hostname: alcatraz-nb
+    deviceName: alcatraz-nb
+    hosts: { api.example: 100.64.0.10 }
     managementURL: https://api.netbird.io # or self-hosted management URL
 ```
 
 ### Behavior and isolation
 
-- Runs `embed.New` with `BlockInbound: true`, `BlockLANAccess: true`, and
+- In dialer mode runs `embed.New` with `BlockInbound: true`, `BlockLANAccess: true`, and
   `DisableClientRoutes: true`, dropping all incoming peer traffic regardless of remote NetBird
   ACLs.
 - Leaves `StatePath` and `ConfigPath` unset for ephemeral cells (in-memory state) and sets them

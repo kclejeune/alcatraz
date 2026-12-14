@@ -1,6 +1,7 @@
 services:
   friend-ts:
-    image: ghcr.io/kclejeune/alcatraz-cell:0.1.0
+    build: ../..
+    image: ghcr.io/kclejeune/alcatraz-cell:v0.1.0
     command:
       - "--config"
       - "/etc/alcatraz/cell.yaml"
@@ -20,8 +21,8 @@ services:
       - /tmp:rw,noexec,nosuid,size=64m
     # Bind strictly to the host's DMZ-side IP, never 0.0.0.0.
     ports:
-      - "192.168.50.10:8443:8443"
       - "192.168.50.10:2222:2222"
+      - "192.168.50.10:8081:8081"
     networks:
       - friend-ts
     read_only: true

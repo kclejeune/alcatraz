@@ -48,6 +48,7 @@ type UIMode string
 
 const (
 	UIModeOff      UIMode = "off"
+	UIModeView     UIMode = "view"
 	UIModeToggle   UIMode = "toggle"
 	UIModeRoutes   UIMode = "routes"
 	UIModeNetworks UIMode = "networks"
@@ -123,9 +124,9 @@ func (s *CellSpec) EffectiveRole() CellRole {
 
 // UISpec configures the opt-in embedded Admin UI with a declarative mode ceiling.
 type UISpec struct {
-	Mode             UIMode             `json:"mode"`
+	Mode             UIMode             `json:"mode,omitempty"`
 	Address          string             `json:"address,omitempty"`
-	Port             int                `json:"port"`
+	Port             int                `json:"port,omitempty"`
 	Sources          *SourcePolicy      `json:"sources,omitempty"`
 	Auth             *InboundAuthSpec   `json:"auth,omitempty"`
 	TLS              *ListenerTLSConfig `json:"tls,omitempty"`
@@ -284,8 +285,8 @@ type SourcePolicy struct {
 // CrowdSecConfig configures an opt-in CrowdSec LAPI bouncer polling /v1/decisions/stream.
 type CrowdSecConfig struct {
 	Enabled      bool      `json:"enabled"`
-	LAPIURL      string    `json:"lapiURL"`
-	APIKeyRef    SecretRef `json:"apiKeyRef"`
+	LAPIURL      string    `json:"lapiURL,omitempty"`
+	APIKeyRef    SecretRef `json:"apiKeyRef,omitempty"`
 	PollInterval Duration  `json:"pollInterval,omitempty"` // default 15s
 	FailClosed   bool      `json:"failClosed,omitempty"`
 }
@@ -390,7 +391,7 @@ type ACMEConfig struct {
 	Enabled      bool     `json:"enabled"`
 	Email        string   `json:"email,omitempty"`
 	DirectoryURL string   `json:"directoryURL,omitempty"`
-	Hosts        []string `json:"hosts"`
+	Hosts        []string `json:"hosts,omitempty"`
 	CacheDir     string   `json:"cacheDir,omitempty"`
 }
 
@@ -582,9 +583,11 @@ type RateLimitSpec struct {
 
 // CellStatus reports observed state (primarily used by warden in Kubernetes).
 type CellStatus struct {
-	Conditions      []Condition `json:"conditions,omitempty"`
-	ExpiresAt       *time.Time  `json:"expiresAt,omitempty"`
-	OverlayNodeName string      `json:"overlayNodeName,omitempty"`
+	ObservedGeneration int64       `json:"observedGeneration,omitempty"`
+	DeregisteredUID    string      `json:"deregisteredUID,omitempty"`
+	Conditions         []Condition `json:"conditions,omitempty"`
+	ExpiresAt          *time.Time  `json:"expiresAt,omitempty"`
+	OverlayNodeName    string      `json:"overlayNodeName,omitempty"`
 }
 
 // Condition represents a Kubernetes-style status condition.

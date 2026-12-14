@@ -1,23 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# NetBird driver conformance test runner.
-# Runs unit & isolation-invariant conformance checks for the embedded NetBird
-# driver (BlockInbound, BlockLANAccess, DisableClientRoutes, prefix enforcement).
-# When NETBIRD_SETUP_KEY and NETBIRD_MANAGEMENT_URL are provided, also runs the
-# live embedded client conformance test against that NetBird control plane.
+race=()
+if [[ "$(go env CGO_ENABLED)" != 0 ]]; then race=(-race); fi
+go test "${race[@]}" -count=1 -skip '^TestNetBirdConformance$' ./internal/driver/netbird
 
-RACE_FLAG=""
-if [[ "$(go env CGO_ENABLED)" != "0" ]]; then
-  RACE_FLAG="-race"
+if [[ -z "${ALCATRAZ_NETBIRD_URL:-}${ALCATRAZ_NETBIRD_SETUPKEY:-}${ALCATRAZ_NETBIRD_ECHO_HOST:-}" ]]; then
+  echo "SKIP live NetBird (no control plane configured)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  exit 0
 fi
-
-echo "==> Running NetBird driver conformance tests"
-go test ${RACE_FLAG} -count=1 -v ./internal/driver/netbird/...
-
-if [[ -n "${NETBIRD_SETUP_KEY:-}" ]]; then
-  echo "==> Running live NetBird conformance against ${NETBIRD_MANAGEMENT_URL:-https://api.netbird.io}"
-  NETBIRD_LIVE_TEST=1 go test ${RACE_FLAG} -count=1 -v -run TestLiveNetBird ./internal/driver/netbird/...
-else
-  echo "==> Skipping live NetBird dial test (set NETBIRD_SETUP_KEY to enable)"
-fi
+: "${ALCATRAZ_NETBIRD_URL:?}" "${ALCATRAZ_NETBIRD_SETUPKEY:?}" "${ALCATRAZ_NETBIRD_ECHO_HOST:?}"
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+go test "${race[@]}" -count=1 -v -run '^TestNetBirdConformance$' ./internal/driver/netbird | tee "$log"
+grep -q '^--- PASS: TestNetBirdConformance ' "$log"

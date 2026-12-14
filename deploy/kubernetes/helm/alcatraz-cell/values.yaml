@@ -1,8 +1,10 @@
 cell:
   name: friend-ts
-  namespace: cell-friend-ts
+  namespace: alcatraz-cells
+  # Kustomize owns the shared namespace. Enable only for a new, dedicated one.
+  createNamespace: false
   persistent: false
-  stateSecretName: friend-ts-state
+  stateSize: 1Gi
   credentialsSecretName: friend-ts-authkey
   deleteCredentials: false
 warden:

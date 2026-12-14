@@ -25,6 +25,9 @@ type FileResolver struct {
 	dir string
 }
 
+// Directory returns the resolved local directory.
+func (r *FileResolver) Directory() string { return r.dir }
+
 // NewFileResolver constructs a FileResolver rooted at dir.
 // If dir is empty, it checks $CREDENTIALS_DIRECTORY and falls back to /run/secrets.
 func NewFileResolver(dir string) *FileResolver {

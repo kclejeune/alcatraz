@@ -1,13 +1,15 @@
 # Overview
 
-Alcatraz gives a trusted network single-direction access to services on overlay networks it does
-not control (Tailscale, Headscale, WireGuard, and NetBird) without opening a tunnel back into the
-trusted network.
+Use a partner's private API without joining your application servers to the partner's network.
+Run Alcatraz in an isolated segment, give one cell an identity on the partner's overlay, and
+publish just the API on a local port. Clients use an ordinary URL. The cell initiates the
+outbound connection and returns the response. You provide stateful off-host network rules
+that prevent new connections back into your LAN or VPC.
 
-Normally, joining a partner's, friend's, or vendor's overlay installs a kernel TUN interface and
-adds routing table entries on your host. Even with restrictive ACLs, you are trusting a remote
-control plane not to push subnet routes, peer-to-peer connections, or DNS overrides into your LAN
-or VPC.
+[Try the local demo or run your first cell](quickstart.md).
+Start with the default **dialer** role. The optional **overlay-listener** role accepts clients
+on a trusted Tailscale or NetBird overlay and reaches declared targets on that same overlay.
+[Compare the two traffic flows](../security/networking.md). A cell never routes between overlays.
 
 ## Isolation model
 
@@ -36,7 +38,7 @@ declarative `Cell` manifest (`alcatraz.kclj.io/v1alpha1`, also published as the
 - **Protocols:** `tcp`, `udp`, `tls-passthrough` (ClientHello SNI validation), `http`, `https`
   (with optional QUIC/HTTP3 via `listen.http3: true` and `certmagic` ACME TLS), and `grpc`
   (streaming and trailers, h2c or TLS).
-- **Authentication:** inbound `none`, `token`, `trustedHeader`, `jwt`, SAN-only `mtls`, `oidc`
+- **Authentication:** inbound `none`, `token`, `trustedHeader`, `jwt`, `basic`, `password`, SAN-only `mtls`, `oidc`
   (`coreos/go-oidc` + PKCE), and `overlayIdentity`; upstream `passthrough`, `injectHeader`, and
   `mtls`.
 - **Observability and UI:** per-connection JSON audit logs on stdout, a dedicated Prometheus

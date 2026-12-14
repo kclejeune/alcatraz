@@ -10,10 +10,11 @@ permits.
 | Mode | Allowed actions |
 | --- | --- |
 | `off` | Disabled (default). No UI listener is bound. |
+| `view` | Read status, visible routes and recent audit events only. |
 | `toggle` | Read status, routes, and audit log; toggle existing routes on/off live. |
 | `routes` | Everything in `toggle`, plus discover overlay peers (`GET /api/peers`) and add, edit (`PUT /api/routes/{name}`), or delete dynamic routes persisted to `ui-state.json`. |
 | `networks` | Everything in `routes`, plus trigger live manifest and TLS certificate reloads (`POST /api/cell/reload`). |
-| `admin` | Full control-plane ceiling. |
+| `admin` | Compatibility alias for `networks`. The ACL action `admin` remains shorthand for all actions. |
 
 All mutating endpoints require the `X-Alcatraz-UI: 1` header in addition to the configured inbound
 authentication (`oidc`, `mtls`, `jwt`, `trustedHeader`, `token`, `password`, or `basic`).
@@ -46,7 +47,7 @@ spec:
       mode: oidc
       oidc:
         issuer: https://auth.example.com
-        clientId: alcatraz-ui
+        clientID: alcatraz-ui
         clientSecretRef: { name: ui-oidc, key: client_secret }
         cookieSecretRef: { name: ui-oidc, key: cookie_secret }
         redirectURL: https://alcatraz-ui.home.arpa/_alcatraz/oidc/callback
@@ -80,12 +81,21 @@ spec:
       mode: oidc
       oidc:
         issuer: https://auth.example.com
-        clientId: alcatraz-ui
+        clientID: alcatraz-ui
         clientSecretRef: { name: ui-oidc, key: client_secret }
         cookieSecretRef: { name: ui-oidc, key: cookie_secret }
         redirectURL: https://alcatraz-ui.home.arpa/_alcatraz/oidc/callback
         allowedDomains: [example.com]
 ```
+
+## Ownership
+
+YAML owns declared routes. A toggle overrides the enabled flag until reset. Removing a
+route on a successful reload discards its override. Renaming is removal plus creation.
+UI-created routes live in `ui-state.json`. Kubernetes ephemeral pods lose it upon replacement.
+Host firewall rules, published ports, Services and NetworkPolicies are generated from declared
+settings. A new local listener may require a separate deployment update to be reachable.
+Use the [state commands](../getting-started/cli.md) to review changes before promoting them.
 
 ## Views
 
@@ -167,7 +177,7 @@ listen:
   address: 127.0.0.1
   port: 9090
 sources:
-  cidrs: ["192.168.10.0/24"]
+  cidrs: ["127.0.0.1/32"]
 cells:
   - name: partner-dmz
     network: partner.ts.net

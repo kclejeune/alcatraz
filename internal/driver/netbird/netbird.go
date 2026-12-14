@@ -1,7 +1,6 @@
 package netbird
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,14 +13,11 @@ import (
 
 	nbembed "github.com/netbirdio/netbird/client/embed"
 
+	config "github.com/kclejeune/alcatraz/api/overlay/netbird"
 	"github.com/kclejeune/alcatraz/internal/driver"
 )
 
 const driverName = "netbird"
-
-var netbirdPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("100.64.0.0/10"),
-}
 
 func init() {
 	driver.Register(driverName, func() driver.Driver {
@@ -29,12 +25,9 @@ func init() {
 	})
 }
 
-// Config holds the netbird driver-specific configuration block.
-type Config struct {
-	ManagementURL string            `json:"managementURL,omitempty"`
-	DeviceName    string            `json:"deviceName,omitempty"`
-	Hosts         map[string]string `json:"hosts,omitempty"`
-}
+type Config = config.Config
+
+func (*Driver) Validate(raw json.RawMessage) error { return config.Validate(raw) }
 
 // Driver implements driver.Driver using NetBird's embedded userspace netstack client
 // with BlockInbound enabled so no overlay peer can initiate connections to the cell.
@@ -64,47 +57,13 @@ func (d *Driver) Capabilities() driver.Caps {
 	}
 }
 
-func parseConfig(raw json.RawMessage) (*Config, error) {
-	var cfg Config
-	if len(raw) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&cfg); err != nil {
-			return nil, fmt.Errorf("parse netbird config: %w", err)
-		}
-	}
-	return &cfg, nil
-}
-
-func (d *Driver) Validate(raw json.RawMessage) error {
-	cfg, err := parseConfig(raw)
-	if err != nil {
-		return err
-	}
-	for host, ipStr := range cfg.Hosts {
-		addr, err := netip.ParseAddr(ipStr)
-		if err != nil {
-			return fmt.Errorf("netbird.hosts[%q]: invalid IP %q: %w", host, ipStr, err)
-		}
-		if !netbirdPrefixes[0].Contains(addr.Unmap()) {
-			return fmt.Errorf(
-				"netbird.hosts[%q]: address %s is outside NetBird overlay prefix %s",
-				host,
-				addr.String(),
-				netbirdPrefixes[0].String(),
-			)
-		}
-	}
-	return nil
-}
-
 func (d *Driver) Up(
 	ctx context.Context,
 	raw json.RawMessage,
 	creds driver.Credentials,
 	state driver.StateStore,
 ) error {
-	cfg, err := parseConfig(raw)
+	cfg, err := config.Parse(raw)
 	if err != nil {
 		return err
 	}
@@ -246,15 +205,15 @@ func (d *Driver) Peers(_ context.Context) ([]driver.PeerInfo, error) {
 		out = append(out, driver.PeerInfo{
 			Name:   name,
 			IPs:    []string{addr.String()},
-			Online: d.client != nil && !d.closed,
+			Static: true,
 		})
 	}
 	return out, nil
 }
 
 func (d *Driver) Prefixes() []netip.Prefix {
-	out := make([]netip.Prefix, len(netbirdPrefixes))
-	copy(out, netbirdPrefixes)
+	out := make([]netip.Prefix, len(config.Prefixes))
+	copy(out, config.Prefixes)
 	return out
 }
 

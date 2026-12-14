@@ -77,6 +77,7 @@ type PeerInfo struct {
 	Target string   `json:"target,omitempty"`
 	IPs    []string `json:"ips"`
 	Tags   []string `json:"tags,omitempty"`
+	Static bool     `json:"static,omitempty"`
 	Online bool     `json:"online"`
 }
 

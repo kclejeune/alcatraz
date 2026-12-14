@@ -15,8 +15,12 @@ flowchart TD
 
 ## JSON audit log
 
-Every completed connection (L4) or HTTP/gRPC request (L7) emits one newline-delimited JSON event
-to `stdout`. Operational logs go to `stderr` so log collectors can route audit records separately.
+Completed L4 connections and L7 requests reaching a route handler produce newline-delimited
+JSON events on stdout. Early responses within that handler use `middleware` as the close
+reason. Rejections before dispatch may have no route attribution. Admin mutations include
+an action, actor when available, result and process-local generation. The UI retains the last
+100 events. Output is synchronous and slow consumers can delay request completion. Failed
+writes increment `auditFailures` in UI status. Operational logs go to stderr.
 
 ```json
 {
@@ -63,12 +67,15 @@ spec:
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
+| `alcatraz_route_upstream_reachable` | Gauge | `cell`, `route` | Latest probe result. The series disappears when the probe is removed. |
 | `alcatraz_route_connections_total` | Counter | `cell`, `route`, `protocol`, `status` | Total connections or requests handled per route. |
 | `alcatraz_route_bytes_total` | Counter | `cell`, `route`, `direction` | Total bytes transferred (`in` / `out`). |
 | `alcatraz_driver_up` | Gauge | `cell`, `driver` | `1` when the overlay driver is up, `0` otherwise. |
 | `alcatraz_driver_peers` | Gauge | `cell`, `driver` | Current number of overlay peers visible to the cell. |
 | `alcatraz_driver_last_handshake_timestamp_seconds` | Gauge | `cell`, `driver` | Unix timestamp of the most recent overlay handshake (`0` if unavailable). |
 | `alcatraz_driver_key_expiry_timestamp_seconds` | Gauge | `cell`, `driver` | Unix timestamp of overlay node key expiry (`0` if non-expiring). |
+
+Counters accumulate per route name for the process lifetime, including a reused name.
 
 ## OpenTelemetry tracing
 

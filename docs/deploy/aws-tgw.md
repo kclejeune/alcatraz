@@ -8,8 +8,8 @@ Main VPC through AWS Transit Gateway (TGW).
 - Two VPCs attached to the same Transit Gateway: a trusted Main VPC and a dedicated DMZ VPC with
   no other workloads.
 - Internet Gateway or NAT Gateway in the DMZ VPC for outbound overlay connectivity.
-- One central direction-control mechanism: AWS Network Firewall at the TGW (preventive,
-  recommended) or a scheduled Network Access Analyzer scope (detective).
+- Preventive stateful controls on the path between VPCs. Scheduled reachability assessments
+  can help detect drift. They cannot enforce connection direction.
 
 ## 1. Routing and firewall
 
@@ -29,7 +29,7 @@ flowchart TD
 2. **Off-host stateful direction control:**
    - **Preventive (recommended):** place AWS Network Firewall in the TGW inspection path with a
      stateful rule allowing only Main VPC CIDRs to initiate connections to DMZ VPC route ports.
-   - **Detective (alternative):** configure a scheduled AWS Network Access Analyzer scope
+   - **Supplemental monitoring:** configure a scheduled AWS Network Access Analyzer scope
      asserting zero reachable paths from the DMZ VPC to the Main VPC.
    - Do not use NACLs for direction control; NACLs are stateless and cannot distinguish new
      connections from reply traffic.

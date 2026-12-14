@@ -1,21 +1,17 @@
 # Roadmap
 
-Alcatraz targets its initial release (`v0.1.0`) after four sequential milestones, each ending
-with an exit gate. Isolation checks (inbound overlay traffic refused, undeclared upstreams
-refused, no cell-to-cell path) are release-blocking on every deployment target.
+The initial release is pending. The table separates implemented paths from checks and
+deployment evidence. Review the workflow results for the exact release commit.
 
-## Milestone dependency graph
-
-```mermaid
-flowchart TD
-  m1["M1: Dial path (complete)<br/>cell binary, v1alpha1 schema, tailscale & wireguard, TCP, TTL, conformance"]
-  m2["M2: L7 routes, UDP/H3, auth & observability (complete)<br/>PROXY v2, SNI, HTTP/HTTPS/H3/gRPC/UDP, auth, audit log, metrics, OTel"]
-  m3["M3: Deployment targets (complete)<br/>Kubernetes CRD & warden, Compose, NixOS module, CI, JSON Schema"]
-  m4["M4: NetBird, hardening & release (in progress)<br/>netbird driver, docs, homelab VLAN smoke test, v0.1.0 tag"]
-  post["Post-MVP (deferred)<br/>overlay listener cell, HA, opt-in Admin UI, kernel/SOCKS/OpenZiti drivers"]
-
-  m1 --> m2 --> m3 --> m4 --> post
-```
+| Surface | Implemented | Continuous check | Live verification still required |
+| --- | --- | --- | --- |
+| Dialer, listener, auth, proxy | Yes | Go tests, WireGuard and Headscale jobs | Real partner network |
+| NetBird | Yes | Unit tests, conditional live suite | Configured control plane and echo peer |
+| NixOS | Experimental | Flake and VM check | Homelab VLAN smoke test |
+| Kubernetes | Experimental | kind readiness and lifecycle | Real workload and persistent storage |
+| Compose | Experimental | Image build and example validation | Deployment smoke test |
+| Admin UI and Fleet | Yes | Typecheck, embedded asset parity, Go tests | Browser workflow |
+| Release | Pending | Tag workflow | Install published binaries, images and chart |
 
 ## Milestones
 
@@ -50,7 +46,7 @@ modes, structured audit logging, Prometheus metrics, and OpenTelemetry tracing.
 Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 
 - [x] **M3.1:** Kubernetes `Cell` CRD (`alcatraz.kclj.io/v1alpha1`), `ValidatingAdmissionPolicy`, `warden` controller (`warden run` and `warden render`, Server-Side Apply, status updates, finalizer waiting on persistent `deregister` Job), kustomize manifests with least-privilege RBAC, and per-cell Helm chart.
-- [x] **M3.2:** Docker Compose stack (`br-alcatraz-*` networks, `read_only: true`, `cap_drop: [ALL]`, UID 65532), `DOCKER-USER` nftables snippet, `--require-egress-filter` metadata probe, and `Dockerfile`.
+- [x] **M3.2:** Docker Compose stack (`br-alcatraz-*` networks, `read_only: true`, `cap_drop: [ALL]`, UID 65532), `alcatraz-docker` nftables snippet, `--require-egress-filter` metadata probe, and `Dockerfile`.
 - [x] **M3.3:** NixOS module (`nix/module.nix` exported in `flake.nix`) with hardened `DynamicUser` units, `LoadCredential`/`LoadCredentialEncrypted`, `alcatraz.slice` nftables egress chain, `networking.firewall.extraInputRules`, `cell up` transient unit helper, `nix/tests.nix` (`nixosTest`), GitHub Actions CI, and `schema/cell.v1alpha1.json`.
 
 ### M4: NetBird, hardening, and release (in progress)
@@ -59,7 +55,7 @@ Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 - [x] **M4.2:** threat model review ([docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)) and multi-round security hardening across data plane, auth/ACLs, drivers, Warden, and Admin UI.
 - [x] **M4.3:** Homelab VLAN ([docs/deploy/homelab-nixos.md](docs/deploy/homelab-nixos.md)), AWS Transit Gateway ([docs/deploy/aws-tgw.md](docs/deploy/aws-tgw.md)), edge reverse proxies ([docs/deploy/reverse-proxies.md](docs/deploy/reverse-proxies.md)), system & networking architecture docs, and Cloudflare Nimbus docs site (`website/`).
 - [ ] **M4.4:** first real deployment on a homelab NixOS host on an isolated VLAN serving a tailnet.
-- [ ] **M4.5:** lock `vendorHash` in `flake.nix`, choose container/chart registry (GHCR or Docker Hub), and tag `v0.1.0`.
+- [ ] **M4.5:** verify the pinned Nix build, GHCR images and prerequisites chart, then tag `v0.1.0`.
 
 ## Testing matrix
 
@@ -68,7 +64,7 @@ Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 | Unit | Schema validation, CIDR matching, PROXY v2 parsing, header stripping, TTL persistence, OTel span/audit correlation, warden manifests | `go test -count=1 ./...` |
 | Driver conformance | Declared upstream dial, inbound TCP port scan finds nothing open, out-of-prefix refusal, `Deregister()`, persistent `Close()` identity preservation | Headscale Compose script, live in-process `wireguard-go` peer, self-hosted NetBird stack |
 | Route protocols | `tcp`, `udp`, `tls-passthrough`, `http`, `https`, QUIC/HTTP3, `grpc`, all inbound and upstream auth modes, forged identity headers | `internal/proxy` and `internal/auth` suites |
-| Kubernetes | `warden` manifest hardening, projected secrets, NetworkPolicy egress exceptions, deregister Job | `internal/warden` tests (`envtest` and `kind`/Calico planned for CI) |
+| Kubernetes | `warden` manifest hardening, projected secrets, NetworkPolicy egress exceptions, deregister Job | `internal/warden` tests (kind in CI, Calico verification pending) |
 | NixOS | Module evaluation, `systemd-analyze security`, `alcatraz.slice` nftables rules, `extraInputRules` | `nix/tests.nix` (`nixosTest`) |
 
 ## Post-MVP scope (implemented & deferred)
@@ -96,6 +92,6 @@ Traefik, nginx, or Kubernetes Gateway API placed in front of a cell (see
 - WAF, response caching, compression, and multi-backend load-balancing pools
 - Embedding a full reverse proxy engine inside `cell`
 
-## Open questions
+## Release artifacts
 
-- [ ] Container image and Helm chart registry for `v0.1.0`: GHCR or Docker Hub?
+GitHub Releases hosts the binaries. GHCR hosts versioned images and the per-cell prerequisites chart.

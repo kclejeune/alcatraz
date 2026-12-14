@@ -26,7 +26,7 @@ stateDiagram-v2
 
 ## Ephemeral TTLs
 
-Ephemeral cells require `spec.lifecycle.ttl` (for example, `8h` or `24h`):
+Ephemeral cells default to 24 hours. Override with `spec.lifecycle.ttl` (for example, `8h` or `24h`):
 
 - On first startup, `cell` writes the computed expiry timestamp to `deadline.json` inside
   `--state-dir` so a crash or restart does not silently extend the TTL.
@@ -77,19 +77,23 @@ stateDiagram-v2
 
 ## TLS certificate reload
 
-Server TLS certificates (`listen.tls.certRef` and `listen.tls.keyRef`) and client mTLS CA bundles
-(`caRef`) are loaded through a reloadable certificate store:
+| Change | How it takes effect |
+| --- | --- |
+| Routes, source policies, UI ACLs and enabled UI ceilings | SIGHUP or UI reload |
+| File-backed route server certificate and key | File polling or explicit reload |
+| Upstream client mTLS certificate and key | File polling |
+| Client CA, upstream CA, auth input or systemd credential | Restart for a guaranteed refresh |
+| Identity, role, cell enablement, lifecycle, default bind, health, metrics, telemetry, UI listener or auth | Restart |
 
-- **File-change reload:** the runtime watches or polls mounted secret files for changes, supporting
-  in-place rotation by `cert-manager` on Kubernetes or secret managers on Compose.
-- **`SIGHUP` reload:** sending `SIGHUP` forces an immediate reload without interrupting the
-  overlay driver or existing connections.
-- **Systemd credentials:** systemd `LoadCredential` files are immutable for the life of a unit and
-  update on service restart.
+The manifest is validated before certificate refresh. A certificate refresh failure after
+a committed manifest is reported separately in the logs. Use the last known manifest
+to recover, then verify readiness. Back up YAML, UI changes and identity independently.
+Restore an identity only after stopping its original process. Keep the absolute deadline
+when restoring ephemeral state. Never use the UI bundle to migrate an identity.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Loaded : Load cert, key & CA
+    [*] --> Loaded : Load server cert and key
     Loaded --> Reloading : File change (cert-manager)
     Loaded --> Reloading : SIGHUP signal
     Reloading --> Loaded : Swap store (conns stay open)

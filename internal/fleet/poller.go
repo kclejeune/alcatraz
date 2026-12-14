@@ -30,6 +30,7 @@ type PollingSource struct {
 	cacheTTL time.Duration
 
 	mu       sync.Mutex
+	pending  chan struct{}
 	cached   Snapshot
 	cachedAt time.Time
 }
@@ -59,8 +60,18 @@ func (p *PollingSource) Snapshot(ctx context.Context) (Snapshot, error) {
 		p.mu.Unlock()
 		return snap, nil
 	}
+	if done := p.pending; done != nil {
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return Snapshot{}, ctx.Err()
+		case <-done:
+			return p.Snapshot(ctx)
+		}
+	}
+	p.pending = make(chan struct{})
 	p.mu.Unlock()
-
+	defer func() { p.mu.Lock(); close(p.pending); p.pending = nil; p.mu.Unlock() }()
 	results := make([]CellSummary, len(p.cells))
 	var wg sync.WaitGroup
 	for i, ep := range p.cells {
@@ -83,10 +94,12 @@ func (p *PollingSource) Snapshot(ctx context.Context) (Snapshot, error) {
 		GeneratedAt: now,
 	}
 	p.mu.Lock()
-	p.cached = snap
-	p.cachedAt = time.Now()
+	if ctx.Err() == nil {
+		p.cached = snap
+		p.cachedAt = time.Now()
+	}
 	p.mu.Unlock()
-	return snap, nil
+	return snap, ctx.Err()
 }
 
 func (p *PollingSource) pollCell(ctx context.Context, ep CellEndpoint) CellSummary {

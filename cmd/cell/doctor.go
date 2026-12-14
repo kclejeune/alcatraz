@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"net/netip"
@@ -21,22 +23,46 @@ import (
 
 func newDoctorCmd() *cobra.Command {
 	var (
-		configPath string
-		secretsDir string
-		canaries   []string
+		configPath       string
+		secretsDir       string
+		canaries         []string
+		offline, machine bool
+		stateDir         string
 	)
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Run pre-flight config, secret permission, and DMZ egress isolation checks",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			failed := false
+			var checks []map[string]string
+			finish := func() error {
+				if machine {
+					if e := writeJSON(cmd, checks); e != nil {
+						return e
+					}
+				}
+				if failed {
+					return fmt.Errorf("doctor found one or more failing checks")
+				}
+				return nil
+			}
 			report := func(ok bool, name, detail string) {
 				status := "PASS"
 				if !ok {
 					status = "FAIL"
 					failed = true
 				}
-				fmt.Printf("[%s] %-22s %s\n", status, name, detail)
+				if strings.HasPrefix(detail, "skipped") {
+					status = "SKIP"
+				}
+				if machine {
+					checks = append(
+						checks,
+						map[string]string{"status": status, "field": name, "detail": detail},
+					)
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "[%s] %-22s %s\n", status, name, detail)
+				}
 			}
 
 			// 1. Validate Cell manifest + driver config.
@@ -58,39 +84,73 @@ func newDoctorCmd() *cobra.Command {
 
 			// 2. Check secrets directory permissions and overlay credential resolution.
 			resolver := secrets.NewFileResolver(secretsDir)
-			if cfg != nil && cfg.Spec.Overlay.CredentialsRef != nil {
-				if _, err := resolver.Resolve(*cfg.Spec.Overlay.CredentialsRef); err != nil {
-					report(false, "overlay-secret", err.Error())
-				} else {
-					report(
-						true,
-						"overlay-secret",
-						fmt.Sprintf("resolved %q", cfg.Spec.Overlay.CredentialsRef.Name),
-					)
+			var refs []v1alpha1.Reference
+			if cfg != nil {
+				refs = cfg.References()
+				for _, item := range refs {
+					ref := item.Secret
+					data, err := resolver.Resolve(ref)
+					label := filepath.Join(ref.Name, ref.Key)
+					if err != nil || len(data) == 0 {
+						report(false, item.Field, "missing or empty "+label)
+						continue
+					}
+					if strings.HasSuffix(item.Field, "certRef") ||
+						strings.HasSuffix(item.Field, "caRef") {
+						block, _ := pem.Decode(data)
+						if block == nil {
+							report(false, item.Field, "invalid PEM "+label)
+							continue
+						}
+						cert, e := x509.ParseCertificate(block.Bytes)
+						if e != nil {
+							report(false, item.Field, "invalid certificate "+label)
+							continue
+						}
+						now := time.Now()
+						report(
+							!now.Before(cert.NotBefore) && now.Before(cert.NotAfter),
+							item.Field,
+							label+" valid "+cert.NotBefore.Format(
+								time.RFC3339,
+							)+" to "+cert.NotAfter.Format(
+								time.RFC3339,
+							),
+						)
+					} else {
+						report(true, item.Field, label)
+					}
 				}
+			} else {
+				report(true, "references", "skipped without valid config")
 			}
-			if secretsDir != "" {
-				if info, err := os.Stat(secretsDir); err != nil {
-					report(false, "secrets-dir", err.Error())
-				} else if info.Mode().Perm()&0o077 != 0 {
-					report(
-						false,
-						"secrets-dir",
-						fmt.Sprintf(
-							"%s has overly broad mode %o (expected 0700)",
-							filepath.Clean(secretsDir),
-							info.Mode().Perm(),
-						),
-					)
-				} else {
-					report(
-						true,
-						"secrets-dir",
-						fmt.Sprintf("%s mode %o", filepath.Clean(secretsDir), info.Mode().Perm()),
-					)
+			if stateDir != "" {
+				tmp, e := os.CreateTemp(stateDir, ".doctor-*")
+				if e == nil {
+					e = tmp.Close()
+					if removeErr := os.Remove(tmp.Name()); e == nil {
+						e = removeErr
+					}
 				}
+				if e != nil {
+					report(false, "state-writable", e.Error())
+				} else {
+					report(true, "state-writable", stateDir)
+				}
+			} else {
+				report(true, "state-writable", "skipped without --state-dir")
 			}
-
+			dir := filepath.Clean(resolver.Directory())
+			if secretsDir == "" && os.Getenv("CREDENTIALS_DIRECTORY") == "" && len(refs) == 0 {
+				report(true, "secrets-dir", "skipped without references or a configured directory")
+			} else {
+				ok, detail := checkSecretsDir(dir)
+				report(ok, "secrets-dir", detail)
+			}
+			if offline {
+				report(true, "egress-canary", "skipped in offline mode")
+				return finish()
+			}
 			// 3. Egress canary checks (cloud metadata + user-supplied trusted LAN/VPC targets).
 			targets := []string{"169.254.169.254:80"}
 			for _, raw := range canaries {
@@ -164,12 +224,14 @@ func newDoctorCmd() *cobra.Command {
 				report(res.ok, "egress-canary", res.detail)
 			}
 
-			if failed {
-				return fmt.Errorf("doctor found one or more failing checks")
-			}
-			return nil
+			return finish()
 		},
 	}
+	cmd.Flags().
+		BoolVar(&offline, "offline", false, "Check local inputs only, without network calls")
+	cmd.Flags().BoolVar(&machine, "json", false, "Emit machine-readable checks")
+	cmd.Flags().
+		StringVar(&stateDir, "state-dir", "", "Check an existing state directory for write access")
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "Path to Cell YAML configuration file")
 	cmd.Flags().StringVar(&secretsDir, "secrets-dir", "", "Directory for secret files")
 	cmd.Flags().StringSliceVar(
@@ -179,4 +241,23 @@ func newDoctorCmd() *cobra.Command {
 		"Additional trusted-network ip:port canary target(s) that must be unreachable from this host",
 	)
 	return cmd
+}
+
+// Projected volumes use a shared mount point. Validate its type and resolve
+// each requested file above, without requiring private-directory permissions.
+func checkSecretsDir(dir string) (bool, string) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return false, err.Error()
+	}
+	if !info.IsDir() {
+		err = fmt.Errorf("%s is not a directory", dir)
+		return false, err.Error()
+	}
+	mode := info.Mode().Perm()
+	if dir != "/run/secrets" && mode&0o077 != 0 {
+		err = fmt.Errorf("%s has overly broad mode %o (expected 0700 or stricter)", dir, mode)
+		return false, err.Error()
+	}
+	return true, fmt.Sprintf("%s mode %o", dir, mode)
 }

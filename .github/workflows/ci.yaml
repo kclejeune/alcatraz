@@ -40,6 +40,20 @@ jobs:
           go-version-file: go.mod
       - name: Unit tests & WireGuard conformance
         run: go test -race -count=1 ./...
+      - name: Check public examples and generated schemas
+        run: |
+          go run ./internal/generate
+          git diff --exit-code -- schema deploy/kubernetes/crd
+          go build -o build/cell ./cmd/cell
+          go build -o build/warden ./cmd/warden
+          python3 test/generate-cli.py build/cell build/warden
+          git diff --exit-code -- docs/getting-started/cli.md
+          python3 test/check-docs.py --cell build/cell
+      - name: Check file and CRD schema fixtures
+        run: |
+          python3 -m venv "$RUNNER_TEMP/schemas"
+          "$RUNNER_TEMP/schemas/bin/pip" install jsonschema==4.26.0 PyYAML==6.0.3
+          "$RUNNER_TEMP/schemas/bin/python" test/check-schema.py build/cell
       - name: Vet
         run: go vet ./...
       - name: Build binaries
@@ -59,7 +73,7 @@ jobs:
         run: ./test/conformance/run-headscale.sh
 
   netbird-conformance:
-    name: netbird-conformance
+    name: NetBird offline checks (live conditional)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -74,6 +88,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v4
+      - name: Validate deployment templates
+        run: |
+          helm lint deploy/kubernetes/helm/alcatraz-cell
+          chart=deploy/kubernetes/helm/alcatraz-cell
+          helm template test "$chart" --set cell.persistent=true > "$RUNNER_TEMP/shared.yaml"
+          grep -qx 'kind: PersistentVolumeClaim' "$RUNNER_TEMP/shared.yaml"
+          if grep -qx 'kind: Namespace' "$RUNNER_TEMP/shared.yaml"; then exit 1; fi
+          helm template test "$chart" --set cell.createNamespace=true,cell.persistent=true > "$RUNNER_TEMP/dedicated.yaml"
+          grep -qx 'kind: Namespace' "$RUNNER_TEMP/dedicated.yaml"
+          test "$(grep -c 'helm.sh/resource-policy: keep' "$RUNNER_TEMP/dedicated.yaml")" = 2
+          docker compose -f deploy/compose/docker-compose.yaml config --quiet
+          kubectl kustomize deploy/kubernetes/kustomize >/dev/null
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
       - name: Install kind
         uses: helm/kind-action@v1
         with:
@@ -99,7 +129,11 @@ jobs:
           cache-dependency-path: ui/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
+      - run: node --test test/*.test.mjs
       - run: pnpm run build
+
+      - name: Check embedded assets
+        run: test -z "$(git status --porcelain -- ../internal/ui/dist)"
 
   website:
     name: website
@@ -120,6 +154,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm run build
+
+      - run: python3 ../test/check-docs.py --site dist
+
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - run: nix flake check "path:$PWD" --print-build-logs
 
   docker:
     name: docker
@@ -142,6 +185,7 @@ jobs:
       - ui
       - website
       - docker
+      - nix
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -171,11 +215,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: azure/setup-helm@v4
+      - name: Publish per-cell prerequisites chart
+        run: |
+          helm package deploy/kubernetes/helm/alcatraz-cell --version "${GITHUB_REF_NAME#v}" --app-version "$GITHUB_REF_NAME"
+          helm push "alcatraz-cell-${GITHUB_REF_NAME#v}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
       - name: Build and push cell image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
+          build-args: VERSION=${{ github.ref_name }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
@@ -186,6 +236,7 @@ jobs:
         with:
           context: .
           file: Dockerfile.warden
+          build-args: VERSION=${{ github.ref_name }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
