@@ -4,38 +4,32 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Alcatraz Cell UI</title>
-    <script>
-      (function () {
-        try {
-          var pref = localStorage.getItem('alcatraz-theme') || 'system';
-          var dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          document.documentElement.classList.toggle('dark', dark);
-        } catch (e) {}
-      })();
-    </script>
-    <link href="/_app/immutable/entry/start.wvskz36j.js" rel="modulepreload">
-		<link href="/_app/immutable/chunks/CsLK7q-c.js" rel="modulepreload">
-		<link href="/_app/immutable/chunks/BQMtetl_.js" rel="modulepreload">
-		<link href="/_app/immutable/entry/app.Dyrstmm5.js" rel="modulepreload">
-		<link href="/_app/immutable/chunks/CBXfV6Qz.js" rel="modulepreload">
-		<link href="/_app/immutable/nodes/0.B9Xrw0Ok.js" rel="modulepreload">
+    <script src="/theme.js"></script>
+    <link href="/_app/immutable/entry/start.B0y33_2s.js" rel="modulepreload">
+		<link href="/_app/immutable/entry/payload.DSmR2FwN.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/DUTjbZNf.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/WeShZ-vo.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/hdtx0alM.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/BuLBmudM.js" rel="modulepreload">
+		<link href="/_app/immutable/entry/app.Br_5lRI-.js" rel="modulepreload">
+		<link href="/_app/immutable/nodes/0.DYsqtvXh.js" rel="modulepreload">
 		
-		<link href="/_app/immutable/assets/0.BdikLHDk.css" rel="stylesheet">
+		<link href="/_app/immutable/assets/0.CAqMSCtY.css" rel="stylesheet">
   </head>
   <body class="min-h-screen bg-slate-50 text-slate-900 antialiased transition-colors dark:bg-zinc-950 dark:text-zinc-100">
     <div style="display: contents">
 			<script>
 				{
 					__sveltekit_1fcl13 = {
-						base: ""
+						base: "",
+						version: "alcatraz"
 					};
 
 					const element = document.currentScript.parentElement;
 
-					Promise.all([
-						import("/_app/immutable/entry/start.wvskz36j.js"),
-						import("/_app/immutable/entry/app.Dyrstmm5.js")
-					]).then(([kit, app]) => {
+					import("/_app/immutable/entry/start.B0y33_2s.js").then(async (kit) => {
+						kit.init(__sveltekit_1fcl13);
+						const app = await import("/_app/immutable/entry/app.Br_5lRI-.js");
 						kit.start(app, element);
 					});
 				}

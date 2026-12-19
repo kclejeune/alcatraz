@@ -21,6 +21,7 @@ export interface CellStatusResponse {
   aclsEnabled?: boolean;
   canCreateRoute?: boolean;
   canReload?: boolean;
+  allowUnauthenticatedDynamicRoutes?: boolean;
 }
 
 export interface FleetRouteBrief {
@@ -176,7 +177,19 @@ export interface NewRouteInput {
   };
   upstream: { host: string; port: number };
   sources?: { cidrs: string[] };
-  auth?: { inbound: { mode: string; allowUnauthenticated?: boolean } };
+  auth?: {
+    inbound: {
+      mode: string;
+      allowUnauthenticated?: boolean;
+      trustedHeader?: {
+        userHeader: string;
+        groupsHeader?: string;
+        from: { cidrs: string[] };
+        allowedUsers?: string[];
+        allowedGroups?: string[];
+      };
+    };
+  };
   limits?: { rateLimit?: { requestsPerSecond: number; burst: number } };
 }
 

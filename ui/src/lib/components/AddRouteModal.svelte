@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { NewRouteInput, PeerInfo, RouteSummary } from '$lib/api';
-  import { errorMessage, splitList } from '$lib/util';
+  import { buildNewRouteAuth, errorMessage, isL7Protocol, newRouteAuthForm, splitList } from '$lib/util';
 
   interface Props {
     open: boolean;
@@ -24,6 +24,7 @@
   let sniHosts = $state('');
   let rateRps = $state('');
   let rateBurst = $state('10');
+  let authForm = $state(newRouteAuthForm());
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
 
@@ -63,6 +64,15 @@
     sniHosts = r?.sni?.join(', ') ?? '';
     rateRps = rate ? String(rate.requestsPerSecond) : '';
     rateBurst = String(rate?.burst ?? 10);
+    authForm = newRouteAuthForm();
+  });
+
+  // Reset trustedHeader selection if user switches from an L7 protocol to an L4 protocol.
+  $effect(() => {
+    if (!isL7Form && authForm.authMode === 'trustedHeader') {
+      authForm.authMode = '';
+      authForm.confirmUnauthenticated = false;
+    }
   });
 
   function handleKeydown(e: KeyboardEvent) {
@@ -84,13 +94,16 @@
     submitError = null;
     try {
       const cidrs = splitList(sourceCidr);
-      const isL7 = protocol === 'http' || protocol === 'https' || protocol === 'grpc';
+      const isL7 = isL7Protocol(protocol);
       const isHTTP = protocol === 'http' || protocol === 'https';
       const hosts = isL7 ? splitList(hostHeader) : [];
       const paths = isHTTP ? splitList(pathPrefixes) : [];
       const sni = protocol === 'tls-passthrough' ? splitList(sniHosts) : [];
       const rps = isL7 ? Number(rateRps) : 0;
       const burst = Number(rateBurst) || 10;
+      const auth = isEdit
+        ? undefined
+        : buildNewRouteAuth({ protocol, ...authForm });
       await onsubmit(
         {
           name: name.trim(),
@@ -107,7 +120,7 @@
           },
           ...(isEdit || cidrs.length > 0 ? { sources: { cidrs } } : {}),
           ...(rps > 0 ? { limits: { rateLimit: { requestsPerSecond: rps, burst } } } : isEdit ? { limits: {} } : {}),
-          ...(isEdit ? {} : { auth: { inbound: { mode: 'none', allowUnauthenticated: true } } }),
+          ...(auth ? { auth } : {}),
         },
         isEdit,
       );
@@ -271,6 +284,68 @@
               </label>
             </div>
           </section>
+
+          <!-- Inbound Auth (new routes only; edits preserve existing auth config) -->
+          {#if !isEdit}
+            <section class="py-5">
+              {@render sectionHeader('Inbound authentication', 'Explicitly choose how callers authenticate to this route.')}
+              <label class="block">
+                {@render fieldLabel('Authentication mode', 'Required')}
+                <select bind:value={authForm.authMode} required class="field field-select">
+                  <option value="">Select authentication mode…</option>
+                  {#if isL7Form}
+                    <option value="trustedHeader">trustedHeader — Verified reverse-proxy identity header</option>
+                  {/if}
+                  <option value="none">none — Unauthenticated (source CIDRs only)</option>
+                </select>
+              </label>
+
+              {#if authForm.authMode === 'trustedHeader'}
+                <div class="mt-3 grid gap-3 sm:grid-cols-2">
+                  <label class="block">
+                    {@render fieldLabel('User header', 'Required')}
+                    <input bind:value={authForm.trustedUserHeader} required placeholder="Remote-User" class="field" />
+                  </label>
+                  <label class="block">
+                    {@render fieldLabel('Groups header', 'Optional')}
+                    <input bind:value={authForm.trustedGroupsHeader} placeholder="Remote-Groups" class="field" />
+                  </label>
+                </div>
+                <label class="mt-3 block">
+                  {@render fieldLabel('Trusted proxy CIDRs', 'Required, comma-separated')}
+                  <input bind:value={authForm.trustedProxyCidrs} required placeholder="127.0.0.1/32" class="field" />
+                </label>
+                <div class="mt-3 grid gap-3 sm:grid-cols-2">
+                  <label class="block">
+                    {@render fieldLabel('Allowed users', 'Optional')}
+                    <input bind:value={authForm.trustedAllowedUsers} placeholder="alice@example.com" class="field" />
+                  </label>
+                  <label class="block">
+                    {@render fieldLabel('Allowed groups', 'Optional')}
+                    <input bind:value={authForm.trustedAllowedGroups} placeholder="ops, sre" class="field" />
+                  </label>
+                </div>
+              {:else if authForm.authMode === 'none'}
+                <div role="alert" class="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                  <p class="font-medium">Unauthenticated route warning</p>
+                  <p class="mt-1">
+                    Callers matching the allowed source CIDRs will reach the upstream without application authentication.
+                    Public bindings with <code class="font-mono">auth.mode: none</code> are rejected unless
+                    <code class="font-mono">spec.ui.allowUnauthenticatedDynamicRoutes: true</code> is configured.
+                  </p>
+                </div>
+                <label class="mt-3 flex items-start gap-2 text-xs text-slate-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    bind:checked={authForm.confirmUnauthenticated}
+                    required
+                    class="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 accent-amber-600 dark:border-zinc-700"
+                  />
+                  <span>I confirm this route should accept unauthenticated connections within the listed source CIDRs.</span>
+                </label>
+              {/if}
+            </section>
+          {/if}
 
           <!-- Rate limit (L7 only) -->
           {#if isL7Form}

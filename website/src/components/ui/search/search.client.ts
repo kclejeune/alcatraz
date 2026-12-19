@@ -85,6 +85,34 @@ export function initSearch(config: SearchConfig): SearchInstance {
     return option;
   }
 
+  // Sanitize Pagefind HTML snippets to a strict allowlist: only plain text and
+  // bare <mark> elements (no attributes, scripts, or other markup) are inserted.
+  function appendSanitizedSnippet(target: HTMLElement, rawHtml: string): void {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = rawHtml;
+    const walk = (src: Node, dst: Node): void => {
+      for (const child of Array.from(src.childNodes)) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          dst.appendChild(document.createTextNode(child.textContent ?? ""));
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          const el = child as Element;
+          const tag = el.tagName.toLowerCase();
+          if (tag === "script" || tag === "style") {
+            continue;
+          }
+          if (tag === "mark") {
+            const mark = document.createElement("mark");
+            walk(el, mark);
+            dst.appendChild(mark);
+          } else {
+            walk(el, dst);
+          }
+        }
+      }
+    };
+    walk(tpl.content, target);
+  }
+
   // A result is an option, then one option per sub-result after it, so the
   // arrow keys reach every link and each option's name is its own title.
   function buildResult(result: SearchResult): HTMLElement[] {
@@ -97,7 +125,7 @@ export function initSearch(config: SearchConfig): SearchInstance {
       const snippet = document.createElement("p");
       snippet.id = `${option.id}-snippet`;
       snippet.className = "mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground";
-      snippet.innerHTML = result.snippet;
+      appendSanitizedSnippet(snippet, result.snippet);
       option.appendChild(snippet);
       option.setAttribute("aria-describedby", snippet.id);
     }

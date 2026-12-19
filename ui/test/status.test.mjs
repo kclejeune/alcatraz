@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { auditLabel, auditOk, fleetRouteCounts, routeHealth } from '../src/lib/util.ts';
+import { auditLabel, auditOk, buildNewRouteAuth, fleetRouteCounts, routeHealth } from '../src/lib/util.ts';
 
 test('a missing probe never reports upstream success', () => {
   assert.equal(routeHealth({ enabled: true }), 'unknown');
@@ -26,4 +26,45 @@ test('mixed fleets separate observed and configured routes', () => {
   ]);
   assert.deepEqual(counts, { active: 2, liveTotal: 3, configured: 4, configuredTotal: 5, mixed: true, configOnly: false });
   assert.equal(fleetRouteCounts([]).configOnly, false);
+});
+
+test('new dynamic routes require explicit auth selection and none confirmation', () => {
+  const base = {
+    protocol: 'http',
+    authMode: '',
+    confirmUnauthenticated: false,
+    trustedUserHeader: 'Remote-User',
+    trustedGroupsHeader: '',
+    trustedProxyCidrs: '127.0.0.1/32',
+    trustedAllowedUsers: '',
+    trustedAllowedGroups: '',
+  };
+  assert.throws(() => buildNewRouteAuth(base), /Select an inbound authentication mode/);
+  assert.throws(() => buildNewRouteAuth({ ...base, authMode: 'none' }), /Explicitly confirm/);
+  assert.deepEqual(buildNewRouteAuth({ ...base, authMode: 'none', confirmUnauthenticated: true }), {
+    inbound: { mode: 'none', allowUnauthenticated: true },
+  });
+  assert.deepEqual(
+    buildNewRouteAuth({
+      ...base,
+      authMode: 'trustedHeader',
+      trustedGroupsHeader: 'Remote-Groups',
+      trustedAllowedGroups: 'ops, sre',
+    }),
+    {
+      inbound: {
+        mode: 'trustedHeader',
+        trustedHeader: {
+          userHeader: 'Remote-User',
+          groupsHeader: 'Remote-Groups',
+          from: { cidrs: ['127.0.0.1/32'] },
+          allowedGroups: ['ops', 'sre'],
+        },
+      },
+    },
+  );
+  assert.throws(
+    () => buildNewRouteAuth({ ...base, protocol: 'tcp', authMode: 'trustedHeader' }),
+    /only supported on HTTP or gRPC/,
+  );
 });

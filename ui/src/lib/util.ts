@@ -135,3 +135,76 @@ export function safeExternalURL(raw?: string): string | null {
     return null;
   }
 }
+
+export interface NewRouteAuthForm {
+  protocol: string;
+  authMode: '' | 'trustedHeader' | 'none';
+  confirmUnauthenticated: boolean;
+  trustedUserHeader: string;
+  trustedGroupsHeader: string;
+  trustedProxyCidrs: string;
+  trustedAllowedUsers: string;
+  trustedAllowedGroups: string;
+}
+
+/** Auth fields for a new route, with no mode preselected. */
+export function newRouteAuthForm(): Omit<NewRouteAuthForm, 'protocol'> {
+  return {
+    authMode: '',
+    confirmUnauthenticated: false,
+    trustedUserHeader: 'Remote-User',
+    trustedGroupsHeader: '',
+    trustedProxyCidrs: '127.0.0.1/32',
+    trustedAllowedUsers: '',
+    trustedAllowedGroups: '',
+  };
+}
+
+export function isL7Protocol(protocol: string): boolean {
+  return protocol === 'http' || protocol === 'https' || protocol === 'grpc';
+}
+
+/**
+ * Validates and builds the `auth` payload for a newly created dynamic route.
+ * Never defaults silently to unauthenticated `none` mode.
+ */
+export function buildNewRouteAuth(form: NewRouteAuthForm) {
+  if (!form.authMode) {
+    throw new Error('Select an inbound authentication mode before saving.');
+  }
+  if (form.authMode === 'trustedHeader') {
+    if (!isL7Protocol(form.protocol)) {
+      throw new Error('Trusted header authentication is only supported on HTTP or gRPC routes.');
+    }
+    const userHeader = form.trustedUserHeader.trim();
+    const proxyCidrs = splitList(form.trustedProxyCidrs);
+    if (!userHeader) {
+      throw new Error('User header name is required for trustedHeader authentication.');
+    }
+    if (proxyCidrs.length === 0) {
+      throw new Error('At least one trusted proxy CIDR is required for trustedHeader authentication.');
+    }
+    const groupsHeader = form.trustedGroupsHeader.trim();
+    const allowedUsers = splitList(form.trustedAllowedUsers);
+    const allowedGroups = splitList(form.trustedAllowedGroups);
+    return {
+      inbound: {
+        mode: 'trustedHeader',
+        trustedHeader: {
+          userHeader,
+          ...(groupsHeader ? { groupsHeader } : {}),
+          from: { cidrs: proxyCidrs },
+          ...(allowedUsers.length > 0 ? { allowedUsers } : {}),
+          ...(allowedGroups.length > 0 ? { allowedGroups } : {}),
+        },
+      },
+    };
+  }
+  if (form.authMode === 'none') {
+    if (!form.confirmUnauthenticated) {
+      throw new Error('Explicitly confirm unauthenticated access before creating a route with auth mode "none".');
+    }
+    return { inbound: { mode: 'none', allowUnauthenticated: true } };
+  }
+  throw new Error(`Unsupported authentication mode: ${form.authMode}`);
+}
