@@ -174,6 +174,35 @@ jobs:
       - name: Build warden container image
         run: docker build -f Dockerfile.warden -t alcatraz-warden:ci .
 
+  security-scan:
+    name: security-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Block leaked secrets at every severity
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          exit-code: "1"
+      - name: Block critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: CRITICAL
+          exit-code: "1"
+      - name: Report high/medium vulnerabilities and misconfigurations
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig
+          severity: HIGH,MEDIUM
+          exit-code: "0"
+
   release:
     name: release
     needs:
@@ -186,11 +215,14 @@ jobs:
       - website
       - docker
       - nix
+      - security-scan
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v5
         with:
@@ -198,6 +230,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - uses: sigstore/cosign-installer@v3
       - name: GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -221,6 +254,7 @@ jobs:
           helm package deploy/kubernetes/helm/alcatraz-cell --version "${GITHUB_REF_NAME#v}" --app-version "$GITHUB_REF_NAME"
           helm push "alcatraz-cell-${GITHUB_REF_NAME#v}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
       - name: Build and push cell image
+        id: cell-image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -228,10 +262,15 @@ jobs:
           build-args: VERSION=${{ github.ref_name }}
           platforms: linux/amd64,linux/arm64
           push: true
+          provenance: true
+          sbom: true
           tags: |
             ghcr.io/${{ github.repository_owner }}/alcatraz-cell:${{ github.ref_name }}
             ghcr.io/${{ github.repository_owner }}/alcatraz-cell:latest
+      - name: Sign cell image digest with cosign
+        run: cosign sign --yes "ghcr.io/${{ github.repository_owner }}/alcatraz-cell@${{ steps.cell-image.outputs.digest }}"
       - name: Build and push warden image
+        id: warden-image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -239,6 +278,10 @@ jobs:
           build-args: VERSION=${{ github.ref_name }}
           platforms: linux/amd64,linux/arm64
           push: true
+          provenance: true
+          sbom: true
           tags: |
             ghcr.io/${{ github.repository_owner }}/alcatraz-warden:${{ github.ref_name }}
             ghcr.io/${{ github.repository_owner }}/alcatraz-warden:latest
+      - name: Sign warden image digest with cosign
+        run: cosign sign --yes "ghcr.io/${{ github.repository_owner }}/alcatraz-warden@${{ steps.warden-image.outputs.digest }}"

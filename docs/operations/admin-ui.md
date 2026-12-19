@@ -155,7 +155,7 @@ NetBird), `warden` can serve a read-only **Fleet Dashboard** using the same embe
 keeps its own Admin UI, ACLs, and permission ceiling — the fleet view aggregates status and routes
 and links directly into each cell's UI.
 
-### Kubernetes (`warden run --fleet-listen`)
+### Kubernetes (`warden run --fleet-listen` / `--fleet-config`)
 
 Pass `--fleet-listen` to `warden run` to serve the read-only Fleet Dashboard over all watched
 `Cell` resources:
@@ -164,13 +164,40 @@ Pass `--fleet-listen` to `warden run` to serve the read-only Fleet Dashboard ove
 warden run --namespaces alcatraz-cells --fleet-listen 127.0.0.1:9090
 ```
 
-Set the optional `alcatraz.kclj.io/ui-url` annotation on a `Cell` resource to enable direct
-**Open Cell Admin UI** links from the fleet view.
+Without `--fleet-config`, `--fleet-listen` only permits loopback addresses (`127.0.0.1` / `::1`)
+and restricts accepted connections to loopback CIDRs. For non-loopback Fleet exposure in
+Kubernetes, pass `--fleet-config` and `--fleet-secrets-dir` with explicit `sources.cidrs`, inbound
+`auth`, and `tls` (or a narrowly scoped `trustedEdge.cidrs` policy).
+
+In Kubernetes, each cell's Admin UI is published on its own dedicated internal Service
+(`alcatraz-<cell>-ui`, defaulting to `ClusterIP`) governed independently by `spec.ui.exposure`,
+never on the cell's data-plane Service (`spec.exposure`). Set the optional
+`alcatraz.kclj.io/ui-url` annotation on a `Cell` resource to enable direct **Open Cell Admin UI**
+links from the fleet view.
+
+### Security defaults for public Admin UI and dynamic routes
+
+- **Public Admin UI exposure** (any non-private CIDR in `spec.ui.sources.cidrs` or `LoadBalancer` /
+  `NodePort` in `spec.ui.exposure`) rejects `auth.mode: none` for `toggle` and higher modes,
+  requires explicit `spec.ui.acls` for mutating modes and `spec.ui.allowedUpstreams` for `routes`
+  and higher modes, and requires at least one of `allowedEmails`, `allowedDomains`, or
+  `allowedGroups` when using OIDC.
+- **Explicit dynamic route auth:** Creating a route in the Admin UI requires selecting an inbound
+  authentication mode (`trustedHeader` for HTTP/gRPC or explicit `none` with confirmation). Public
+  dynamic routes with `auth.inbound.mode: none` are rejected unless
+  `spec.ui.allowUnauthenticatedDynamicRoutes: true` is configured.
+- **Browser and CSRF hardening:** The embedded SPA uses SHA-256 script hashes (no `'unsafe-inline'`
+  in `script-src`), API responses emit `Cache-Control: no-store`, and mutating endpoints enforce
+  `X-Alcatraz-UI: 1` alongside Fetch Metadata (`Sec-Fetch-Site`) and `Origin` checks. Password and
+  OIDC authenticators also expose `POST /_alcatraz/logout` for server-side session revocation.
 
 ### Standalone (`warden fleet --config`)
 
 For NixOS, Docker Compose, or multi-host deployments, run `warden fleet` with a YAML config listing
-each cell's Admin UI endpoint:
+each cell's Admin UI endpoint. Non-loopback bindings require `sources.cidrs`, authenticated `auth`,
+and `tls` (or `trustedEdge.enabled: true` with non-wildcard `trustedEdge.cidrs`). Authenticated
+cell polls disable HTTP redirects and require `https://` for off-host endpoints unless explicitly
+overridden.
 
 ```yaml
 listen:

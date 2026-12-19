@@ -58,9 +58,10 @@ Available Commands:
 
 Flags:
   -c, --config string           Path to Cell YAML configuration file
+      --egress-canary strings   Additional host:port targets to probe when --require-egress-filter is enabled (must be unreachable)
       --expires-at string       Override ephemeral TTL deadline (RFC3339)
   -h, --help                    help for cell
-      --require-egress-filter   Probe cloud metadata endpoint at startup and exit if reachable
+      --require-egress-filter   Probe cloud metadata (IPv4/IPv6) and configured canary endpoints at startup and exit if reachable
       --secrets-dir string      Directory for secret files (defaults to $CREDENTIALS_DIRECTORY or /run/secrets)
       --state-dir string        Directory for persistent state and TTL deadline (default "/var/lib/alcatraz")
 
@@ -245,12 +246,13 @@ Usage:
   warden render [flags]
 
 Flags:
-  -c, --config string       Path to Cell YAML file
-      --deregister-job      Render the persistent-cell deregister Job
-      --expires-at string   Required RFC3339 deadline for ephemeral cells
-  -h, --help                help for render
-      --image string        Cell container image (default "ghcr.io/kclejeune/alcatraz-cell:v0.1.0")
-  -n, --namespace string    Target Kubernetes namespace
+  -c, --config string          Path to Cell YAML file
+      --deregister-job         Render the persistent-cell deregister Job
+      --expires-at string      Required RFC3339 deadline for ephemeral cells
+  -h, --help                   help for render
+      --image string           Cell container image (default "ghcr.io/kclejeune/alcatraz-cell:v0.1.0")
+  -n, --namespace string       Target Kubernetes namespace
+      --require-image-digest   Require --image to be pinned by @sha256: digest
 ```
 
 ### `warden run`
@@ -262,12 +264,15 @@ Usage:
   warden run [flags]
 
 Flags:
-      --fleet-listen string   Optional address:port to serve the read-only Fleet Dashboard over watched Cell CRs
-  -h, --help                  help for run
-      --image string          Cell container image (default "ghcr.io/kclejeune/alcatraz-cell:v0.1.0")
-      --kubeconfig string     Path to kubeconfig (defaults to in-cluster config)
-      --namespaces strings    Namespaces to watch (empty watches all namespaces)
-      --resync duration       Reconciliation resync interval (default 30s)
+      --fleet-config string        Path to fleet YAML config providing sources, auth, and TLS/trustedEdge for the controller-backed Fleet Dashboard
+      --fleet-listen string        Optional loopback address:port (or override with --fleet-config) to serve the read-only Fleet Dashboard over watched Cell CRs
+      --fleet-secrets-dir string   Directory for secret files referenced by --fleet-config
+  -h, --help                       help for run
+      --image string               Cell container image (default "ghcr.io/kclejeune/alcatraz-cell:v0.1.0")
+      --kubeconfig string          Path to kubeconfig (defaults to in-cluster config)
+      --namespaces strings         Namespaces to watch (empty watches all namespaces)
+      --require-image-digest       Require --image to be pinned by @sha256: digest
+      --resync duration            Reconciliation resync interval (default 30s)
 ```
 
 ### `warden version`

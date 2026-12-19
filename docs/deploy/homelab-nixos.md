@@ -80,6 +80,8 @@ overlay:
       credentials.authkey = config.age.secrets.friend-ts-authkey.path;
       denyPrivateRanges = true;
       openFirewall = true;
+      # Health and metrics remain host-firewalled unless explicitly enabled:
+      # openObservabilityFirewall = true;
     };
   };
 }
@@ -108,6 +110,11 @@ Expected results:
   link-local ranges.
 - `table inet nixos-fw` contains the scoped input rule for `192.168.50.10` port `2222` from
   `192.168.10.0/24`.
+
+`openFirewall` opens declared proxy routes and the Admin UI according to their source CIDRs.
+Health and metrics ports require `openObservabilityFirewall = true`. When nginx on the same
+machine fronts all public names, bind Alcatraz listeners to loopback and set
+`openFirewall = false`; nginx then owns the public listener and selects each local route.
 
 ## Operations and teardown
 

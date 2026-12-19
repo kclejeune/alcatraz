@@ -86,10 +86,31 @@ DNS rebinding and host-resolver fallback paths.
 
 | Target | Ingress boundary | Egress boundary |
 | --- | --- | --- |
-| **Kubernetes** | `NetworkPolicy` allows only declared route, health, metrics, and UI ports from `sources.cidrs`. | `NetworkPolicy` allows DNS (`UDP/TCP 53`) only to `kube-system` and public internet `0.0.0.0/0` / `::/0` minus RFC 1918, CGNAT, loopback, and metadata ranges. |
-| **Docker Compose** | Published ports bind strictly to the host DMZ IP (never `0.0.0.0`). | Per-cell `br-alcatraz-*` bridge + `nftables` `forward` chain (blocks private/CGNAT/metadata) and `input` chain (blocks bridge-to-host private services). |
-| **NixOS** | `openFirewall` rules scoped to explicit `listen.address`. | `systemd` `IPAddressDeny` + `alcatraz.slice` `nftables` egress chain. |
-| **Edge Proxy (Path A)** | Caddy, Traefik, nginx, or Gateway API terminates public TLS / WAF / DNS-01 and forwards via mTLS (`trustedHeader`) or L4 PROXY Protocol v2 (`trustedProxies`). | See [Reverse Proxies](../deploy/reverse-proxies.md) for full configs. |
+| **Kubernetes** | `NetworkPolicy` allows only declared route, health, metrics, and UI ports from `sources.cidrs`. Admin UI uses a separate internal Service (`alcatraz-<cell>-ui`) independent from `spec.exposure`. | `NetworkPolicy` allows DNS (`UDP/TCP 53`) only to `kube-system` and public internet `0.0.0.0/0` / `::/0` minus RFC 1918, CGNAT, loopback, and metadata ranges. Warden enables `--require-egress-filter` and bounded container/emptyDir limits by default. |
+| **Docker Compose** | Published ports bind strictly to the host DMZ IP (never `0.0.0.0`). | Use `deploy/compose/up.sh` to atomically install and verify `deploy/compose/docker-user.nft` (`br-alcatraz-*` `forward` + `input` chains) before starting Compose. |
+| **NixOS** | `openFirewall` rules scope declared proxy routes and Admin UI to their bind addresses and source CIDRs. Health and metrics remain closed at the host firewall unless `openObservabilityFirewall` is enabled. | `systemd` `IPAddressDeny` + `alcatraz.slice` `nftables` egress chain + `--require-egress-filter` + `MemoryMax`/`TasksMax` caps. |
+| **Edge Proxy (Path A)** | Caddy, Traefik, nginx, or Gateway API terminates public TLS / WAF / DNS-01 and forwards via mTLS (`trustedHeader`) or L4 PROXY Protocol v2 (`trustedProxies`). `trustedHeader.from.cidrs` verifies the transport proxy peer IP even under PROXY v2; common client-controlled identity and forwarding headers (`Remote-User`, `X-Forwarded-*`, `X-Real-IP`, `Forwarded`) are stripped before forwarding upstream. | See [Reverse Proxies](../deploy/reverse-proxies.md) for full configs. |
+
+## Operator verification checklist (before internet exposure)
+
+Static controls in `cell` and `warden` cannot replace live environment validation. Before exposing
+any cell or Fleet listener to untrusted networks, operators must verify:
+
+1. **Off-host DMZ firewall & egress canaries:** Run `deploy/scripts/verify-egress-canary.sh` with
+   real private RFC1918, IPv6 ULA/link-local, cloud metadata, and unauthorized DNS targets from the
+   deployed cell network namespace (or pass `--egress-canary` to `cell --require-egress-filter`).
+   Verify the off-host stateful DMZ firewall independently blocks DMZ-to-LAN initiation.
+2. **Kubernetes CNI & Service NAT behavior:** Confirm the active CNI enforces egress
+   `NetworkPolicy` (both IPv4 and IPv6) and preserves expected source IPs (`externalTrafficPolicy:
+   Local` or PROXY v2) in your cluster. Isolate high-risk cells on dedicated worker nodes.
+3. **Overlay peer isolation across restart:** Run the live driver conformance suites
+   (`test/conformance/run-headscale.sh`, `test/conformance/run-netbird.sh`, WireGuard) and verify
+   peer port scans remain blocked immediately across persistent restarts.
+4. **Artifact provenance and image digests:** Verify cosign signatures on release container digests,
+   pin `warden` and `--image` to immutable `@sha256:` digests, and pass `--require-image-digest` to
+   `warden run`.
+5. **External security testing:** Perform an independent penetration test against the deployed
+   topology (including reverse-proxy header handling, slow-request limits, and OIDC/MFA flows).
 
 See [System Architecture](architecture.md) for internal `cell` and `warden` design and the
 [Threat Model](../THREAT-MODEL.md) for residual risks.
