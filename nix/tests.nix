@@ -36,6 +36,19 @@ pkgs.testers.runNixOSTest {
                 ttl = "1h";
               };
               sources.cidrs = [ "192.168.10.0/24" ];
+              ui = {
+                mode = "view";
+                port = 9091;
+                sources.cidrs = [ "192.168.10.0/24" ];
+                auth = {
+                  mode = "none";
+                  allowUnauthenticated = true;
+                };
+              };
+              health = {
+                port = 9092;
+                sources.cidrs = [ "192.168.10.0/24" ];
+              };
               routes = [
                 {
                   name = "ssh";
@@ -90,6 +103,9 @@ pkgs.testers.runNixOSTest {
 
     # 2. Verify scoped firewall input rule for route port 2222
     cellhost.succeed("nft list table inet nixos-fw | grep -q '2222'")
+    # The Admin UI is explicitly scoped; health stays closed unless opted in.
+    cellhost.succeed("nft list table inet nixos-fw | grep -q '9091'")
+    cellhost.fail("nft list table inet nixos-fw | grep -q '9092'")
 
     # 3. Verify systemd hardening score via systemd-analyze security
     summary = cellhost.succeed("systemd-analyze security --no-pager alcatraz-demo.service | tail -n 1")

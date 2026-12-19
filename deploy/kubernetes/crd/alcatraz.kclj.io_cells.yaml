@@ -258,6 +258,29 @@ spec:
                 - driver
                 - credentialsRef
                 type: object
+              resources:
+                properties:
+                  limits:
+                    properties:
+                      cpu:
+                        type: string
+                      ephemeralStorage:
+                        type: string
+                      memory:
+                        type: string
+                    type: object
+                  requests:
+                    properties:
+                      cpu:
+                        type: string
+                      ephemeralStorage:
+                        type: string
+                      memory:
+                        type: string
+                    type: object
+                  stateSizeLimit:
+                    type: string
+                type: object
               role:
                 enum:
                 - dialer
@@ -459,6 +482,8 @@ spec:
                                   type: object
                                 loginPath:
                                   type: string
+                                publicOrigin:
+                                  type: string
                                 secretRef:
                                   properties:
                                     key:
@@ -632,6 +657,8 @@ spec:
                           type: integer
                         maxHeaderBytes:
                           type: integer
+                        maxRequestBodyBytes:
+                          type: integer
                         rateLimit:
                           properties:
                             burst:
@@ -643,6 +670,10 @@ spec:
                           - requestsPerSecond
                           - burst
                           type: object
+                        readTimeout:
+                          type: string
+                        requestTimeout:
+                          type: string
                         responseHeaderTimeout:
                           type: string
                       type: object
@@ -944,6 +975,8 @@ spec:
                     type: array
                   address:
                     type: string
+                  allowUnauthenticatedDynamicRoutes:
+                    type: boolean
                   allowedUpstreams:
                     items:
                       type: string
@@ -1139,6 +1172,8 @@ spec:
                             type: object
                           loginPath:
                             type: string
+                          publicOrigin:
+                            type: string
                           secretRef:
                             properties:
                               key:
@@ -1236,6 +1271,17 @@ spec:
                         type: object
                     required:
                     - mode
+                    type: object
+                  exposure:
+                    properties:
+                      annotations:
+                        additionalProperties:
+                          type: string
+                        type: object
+                      externalTrafficPolicy:
+                        type: string
+                      serviceType:
+                        type: string
                     type: object
                   mode:
                     enum:

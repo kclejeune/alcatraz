@@ -25,10 +25,28 @@ spec:
         app.kubernetes.io/name: alcatraz-warden
     spec:
       serviceAccountName: alcatraz-warden
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: warden
+          # Pin both the warden image and --image cell image by @sha256: digest in production
+          # and pass --require-image-digest to reject mutable tags.
           image: ghcr.io/kclejeune/alcatraz-warden:v0.1.0
           args: ["run", "--namespaces=alcatraz-cells"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+              ephemeral-storage: 32Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 128Mi
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532

@@ -60,7 +60,12 @@ let
         openFirewall = lib.mkOption {
           type = lib.types.bool;
           default = true;
-          description = "Add nftables input rules scoped to listen.address and sources.cidrs.";
+          description = "Add nftables input rules for declared proxy routes and the Admin UI, scoped to their listen addresses and source CIDRs.";
+        };
+        openObservabilityFirewall = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Also add host input rules for health and metrics listeners when openFirewall is enabled.";
         };
       };
     }
@@ -94,8 +99,7 @@ in
   config = lib.mkIf cfg.enable {
     assertions =
       (lib.mapAttrsToList (name: cellCfg: {
-        assertion =
-          (cellCfg.settings.listen or { }) ? address && (cellCfg.settings.listen.address != "");
+        assertion = (cellCfg.settings.listen or { }) ? address && (cellCfg.settings.listen.address != "");
         message = "services.alcatraz.cells.${name}.settings.listen.address must be set explicitly on NixOS.";
       }) cfg.cells)
       ++ lib.optional (anyDenyPrivate || anyOpenFirewall) {
@@ -107,54 +111,73 @@ in
       description = "Alcatraz isolated overlay proxy cells";
     };
 
-    systemd.services = lib.mapAttrs' (
-      name: cellCfg:
-      let
-        credDirective = if cellCfg.encryptedCredentials then "LoadCredentialEncrypted" else "LoadCredential";
-        credList = lib.mapAttrsToList (k: v: "${k}:${v}") cellCfg.credentials;
-        cfgFile = renderCellYaml name cellCfg;
-      in
-      lib.nameValuePair "alcatraz-${name}" {
-        description = "Alcatraz overlay proxy cell (${name})";
-        wantedBy = [ "multi-user.target" ];
-        after = [ "network-online.target" ];
-        wants = [ "network-online.target" ];
-        serviceConfig = {
-          Slice = "alcatraz.slice";
-          ExecStart = "${lib.getExe cfg.package} --config ${cfgFile} --state-dir /var/lib/alcatraz/${name}";
-          Restart = "on-failure";
-          RestartSec = "5s";
+    # nft resolves cgroupv2 paths when loading rules. Create the slice first; it is absent
+    # during a pure Nix build, so omit only that match from the build-time syntax check.
+    networking.nftables.preCheckRuleset = lib.mkIf anyDenyPrivate (
+      lib.mkAfter ''
+        sed -i 's/socket cgroupv2 level 1 "alcatraz.slice" //g' ruleset.conf
+      ''
+    );
 
-          # Hardening
-          DynamicUser = true;
-          StateDirectory = "alcatraz/${name}";
-          StateDirectoryMode = "0700";
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = "";
-          AmbientCapabilities = "";
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          LockPersonality = true;
-          MemoryDenyWriteExecute = true;
-          RestrictAddressFamilies = [
-            "AF_INET"
-            "AF_INET6"
-            "AF_UNIX"
-          ];
-          SystemCallFilter = [ "@system-service" ];
-          IPAddressDeny = [
-            "169.254.0.0/16"
-            "fe80::/10"
-          ];
-          "${credDirective}" = credList;
+    systemd.services = lib.mkMerge [
+      (lib.mkIf anyDenyPrivate {
+        nftables = {
+          requires = [ "alcatraz.slice" ];
+          after = [ "alcatraz.slice" ];
         };
-      }
-    ) cfg.cells;
+      })
+      (lib.mapAttrs' (
+        name: cellCfg:
+        let
+          credDirective =
+            if cellCfg.encryptedCredentials then "LoadCredentialEncrypted" else "LoadCredential";
+          credList = lib.mapAttrsToList (k: v: "${k}:${v}") cellCfg.credentials;
+          cfgFile = renderCellYaml name cellCfg;
+        in
+        lib.nameValuePair "alcatraz-${name}" {
+          description = "Alcatraz overlay proxy cell (${name})";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          serviceConfig = {
+            Slice = "alcatraz.slice";
+            ExecStart = "${lib.getExe cfg.package} --config ${cfgFile} --state-dir /var/lib/alcatraz/${name}${lib.optionalString cellCfg.denyPrivateRanges " --require-egress-filter"}";
+            Restart = "on-failure";
+            RestartSec = "5s";
+            MemoryMax = "256M";
+            TasksMax = 256;
+
+            # Hardening
+            DynamicUser = true;
+            StateDirectory = "alcatraz/${name}";
+            StateDirectoryMode = "0700";
+            NoNewPrivileges = true;
+            CapabilityBoundingSet = "";
+            AmbientCapabilities = "";
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            RestrictAddressFamilies = [
+              "AF_INET"
+              "AF_INET6"
+              "AF_UNIX"
+            ];
+            SystemCallFilter = [ "@system-service" ];
+            IPAddressDeny = [
+              "169.254.0.0/16"
+              "fe80::/10"
+            ];
+            "${credDirective}" = credList;
+          };
+        }
+      ) cfg.cells)
+    ];
 
     networking.nftables.tables.alcatraz = lib.mkIf anyDenyPrivate {
       family = "inet";
@@ -167,8 +190,9 @@ in
             let
               fam = if lib.hasInfix ":" dns then "ip6" else "ip";
             in
-            ''socket cgroupv2 level 1 "alcatraz.slice" ${fam} daddr ${dns} udp dport 53 accept
-          socket cgroupv2 level 1 "alcatraz.slice" ${fam} daddr ${dns} tcp dport 53 accept''
+            ''
+              socket cgroupv2 level 1 "alcatraz.slice" ${fam} daddr ${dns} udp dport 53 accept
+                        socket cgroupv2 level 1 "alcatraz.slice" ${fam} daddr ${dns} tcp dport 53 accept''
           ) cfg.dnsResolvers}
           socket cgroupv2 level 1 "alcatraz.slice" ip daddr { ${lib.concatStringsSep ", " deniedIPv4} } drop
           socket cgroupv2 level 1 "alcatraz.slice" ip6 daddr { ${lib.concatStringsSep ", " deniedIPv6} } drop
@@ -184,9 +208,12 @@ in
             addr = cellCfg.settings.listen.address;
             defaultCidrs = (cellCfg.settings.sources or { }).cidrs or [ ];
             enabledRoutes = lib.filter (r: r.enabled or true) (cellCfg.settings.routes or [ ]);
-            extraEndpoints =
+            ui = cellCfg.settings.ui or { };
+            uiEndpoint = lib.optional (ui ? mode && ui.mode != "off") ui;
+            observabilityEndpoints = lib.optionals cellCfg.openObservabilityFirewall (
               lib.optional (cellCfg.settings ? health) cellCfg.settings.health
-              ++ lib.optional (cellCfg.settings ? metrics) cellCfg.settings.metrics;
+              ++ lib.optional (cellCfg.settings ? metrics) cellCfg.settings.metrics
+            );
             mkRule =
               bindAddr: proto: port: cidrs:
               let
@@ -221,7 +248,7 @@ in
               ) enabledRoutes)
               ++ (map (
                 ep: mkRule (ep.address or addr) "tcp" ep.port ((ep.sources or { }).cidrs or defaultCidrs)
-              ) extraEndpoints)
+              ) (uiEndpoint ++ observabilityEndpoints))
             )
           )
         ) cfg.cells
