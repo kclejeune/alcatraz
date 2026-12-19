@@ -7,24 +7,9 @@ before:
     - go mod tidy
 
 builds:
-  - id: alcatraz-cell
-    main: ./cmd/cell
-    binary: cell
-    env:
-      - CGO_ENABLED=0
-    goos:
-      - linux
-      - darwin
-    goarch:
-      - amd64
-      - arm64
-    ldflags:
-      - -s -w
-      - -X main.version={{.Version}}
-
-  - id: alcatraz-warden
-    main: ./cmd/warden
-    binary: warden
+  - id: alcatraz
+    main: ./cmd/alcatraz
+    binary: alcatraz
     env:
       - CGO_ENABLED=0
     goos:

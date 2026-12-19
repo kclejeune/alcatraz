@@ -1,0 +1,100 @@
+name: Release version
+
+# Guards the release PR -- the one that drops the "-dev" suffix from ./VERSION.
+#
+# The reopen bump in release-tag.yml is deliberately a patch, because at reopen
+# time the cycle is empty and any bump is a guess. This is where the guess gets
+# corrected: by the time the release PR exists, the commits do too, so the
+# minimum honest version is derivable from their conventional-commit types
+# (feat -> minor, fix/perf/refactor -> patch, ! or BREAKING CHANGE -> major).
+#
+# It fails rather than rewriting VERSION. The commit log is advisory -- a feat
+# that is purely internal may genuinely not warrant a minor -- so the override
+# should be a visible human edit, not a silent one.
+#
+# Paths-filtered, so it cannot be a required status check: a required check that
+# never runs blocks every PR that doesn't touch VERSION.
+
+on:
+  pull_request:
+    paths:
+      - VERSION
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  guard:
+    name: version-guard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Read and validate VERSION format
+        id: proposed
+        run: |
+          set -euo pipefail
+          if [ "$(wc -l < VERSION)" -gt 1 ]; then
+            echo "::error::VERSION must be a single line."
+            exit 1
+          fi
+          version="$(cat VERSION)"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev)?$ ]]; then
+            echo "::error::VERSION '$version' must be major.minor.patch or major.minor.patch-dev with no extra whitespace."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-dev ]]; then
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "::error::v$version already exists. Pick a version that has not been released."
+            exit 1
+          fi
+          if [ -n "$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*')" ]; then
+            echo "has_tags=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_tags=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Minimum version the commit log demands
+        id: required
+        if: ${{ steps.proposed.outputs.is_release == 'true' && steps.proposed.outputs.has_tags == 'true' }}
+        uses: ietf-tools/semver-action@v1
+        with:
+          token: ${{ github.token }}
+          branch: ${{ github.event.pull_request.head.ref }}
+          noVersionBumpBehavior: current
+          noNewCommitBehavior: current
+
+      - name: Compare
+        if: ${{ steps.proposed.outputs.is_release == 'true' }}
+        env:
+          PROPOSED: ${{ steps.proposed.outputs.version }}
+          HAS_TAGS: ${{ steps.proposed.outputs.has_tags }}
+          REQUIRED: ${{ steps.required.outputs.nextStrict }}
+          BUMP: ${{ steps.required.outputs.bump }}
+        run: |
+          set -euo pipefail
+
+          if [ "$HAS_TAGS" != "true" ]; then
+            echo "::notice::No prior release tag found; accepting initial release $PROPOSED."
+            exit 0
+          fi
+
+          if [ "$(printf '%s\n%s\n' "$REQUIRED" "$PROPOSED" | sort -V | head -1)" != "$REQUIRED" ]; then
+            echo "::error::VERSION proposes $PROPOSED, but the commits since the last tag demand a $BUMP bump to at least $REQUIRED."
+            exit 1
+          fi
+
+          if [ "$PROPOSED" != "$REQUIRED" ]; then
+            echo "::notice::Releasing $PROPOSED; the commit log only demanded $REQUIRED ($BUMP). Deliberate over-bumps are fine."
+          else
+            echo "::notice::Releasing $PROPOSED, matching the $BUMP bump the commit log demands."
+          fi

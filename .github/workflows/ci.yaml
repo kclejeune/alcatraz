@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-    tags:
-      - "v[0-9]*.[0-9]*.[0-9]*"
   pull_request:
 
 env:
@@ -15,6 +13,10 @@ env:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -58,6 +60,7 @@ jobs:
         run: go vet ./...
       - name: Build binaries
         run: |
+          CGO_ENABLED=0 go build -o build/alcatraz ./cmd/alcatraz
           CGO_ENABLED=0 go build -o build/alcatraz-cell ./cmd/cell
           CGO_ENABLED=0 go build -o build/alcatraz-warden ./cmd/warden
 
@@ -157,22 +160,22 @@ jobs:
 
       - run: python3 ../test/check-docs.py --site dist
 
-  nix:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: cachix/install-nix-action@v31
-      - run: nix flake check "path:$PWD" --print-build-logs
-
   docker:
     name: docker
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Build cell container image
-        run: docker build -t alcatraz-cell:ci .
-      - name: Build warden container image
-        run: docker build -f Dockerfile.warden -t alcatraz-warden:ci .
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build alcatraz container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: false
+          tags: alcatraz:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   security-scan:
     name: security-scan
@@ -181,6 +184,9 @@ jobs:
       - uses: actions/checkout@v5
       - name: Block leaked secrets at every severity
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # setup-trivy checks out aquasecurity/trivy (a SHA-1 repo).
+          GIT_DEFAULT_HASH: sha1
         with:
           scan-type: fs
           scan-ref: .
@@ -188,6 +194,8 @@ jobs:
           exit-code: "1"
       - name: Block critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          GIT_DEFAULT_HASH: sha1
         with:
           scan-type: fs
           scan-ref: .
@@ -196,92 +204,11 @@ jobs:
           exit-code: "1"
       - name: Report high/medium vulnerabilities and misconfigurations
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          GIT_DEFAULT_HASH: sha1
         with:
           scan-type: fs
           scan-ref: .
           scanners: vuln,misconfig
           severity: HIGH,MEDIUM
           exit-code: "0"
-
-  release:
-    name: release
-    needs:
-      - lint
-      - test
-      - headscale-conformance
-      - netbird-conformance
-      - k8s-conformance
-      - ui
-      - website
-      - docker
-      - nix
-      - security-scan
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      packages: write
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - uses: sigstore/cosign-installer@v3
-      - name: GoReleaser
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          version: "~> v2"
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: azure/setup-helm@v4
-      - name: Publish per-cell prerequisites chart
-        run: |
-          helm package deploy/kubernetes/helm/alcatraz-cell --version "${GITHUB_REF_NAME#v}" --app-version "$GITHUB_REF_NAME"
-          helm push "alcatraz-cell-${GITHUB_REF_NAME#v}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
-      - name: Build and push cell image
-        id: cell-image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile
-          build-args: VERSION=${{ github.ref_name }}
-          platforms: linux/amd64,linux/arm64
-          push: true
-          provenance: true
-          sbom: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/alcatraz-cell:${{ github.ref_name }}
-            ghcr.io/${{ github.repository_owner }}/alcatraz-cell:latest
-      - name: Sign cell image digest with cosign
-        run: cosign sign --yes "ghcr.io/${{ github.repository_owner }}/alcatraz-cell@${{ steps.cell-image.outputs.digest }}"
-      - name: Build and push warden image
-        id: warden-image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.warden
-          build-args: VERSION=${{ github.ref_name }}
-          platforms: linux/amd64,linux/arm64
-          push: true
-          provenance: true
-          sbom: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/alcatraz-warden:${{ github.ref_name }}
-            ghcr.io/${{ github.repository_owner }}/alcatraz-warden:latest
-      - name: Sign warden image digest with cosign
-        run: cosign sign --yes "ghcr.io/${{ github.repository_owner }}/alcatraz-warden@${{ steps.warden-image.outputs.digest }}"

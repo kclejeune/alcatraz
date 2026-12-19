@@ -36,8 +36,8 @@ spec:
         - name: warden
           # Pin both the warden image and --image cell image by @sha256: digest in production
           # and pass --require-image-digest to reject mutable tags.
-          image: ghcr.io/kclejeune/alcatraz-warden:v0.1.0
-          args: ["run", "--namespaces=alcatraz-cells"]
+          image: ghcr.io/kclejeune/alcatraz:v0.1.0
+          args: ["warden", "run", "--namespaces=alcatraz-cells"]
           resources:
             requests:
               cpu: 50m

@@ -1,0 +1,67 @@
+name: Refresh Nix vendorHash
+
+# Keeps flake.nix vendorHash up to date on release and dependency PRs, and
+# supports manual repair on main via workflow_dispatch.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - VERSION
+      - go.mod
+      - go.sum
+      - flake.nix
+      - flake.lock
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+concurrency:
+  group: vendor-hash-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  vendor-hash:
+    name: vendor-hash
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || 'main' }}
+          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - uses: DeterminateSystems/magic-nix-cache-action@v13
+
+      - name: Refresh vendorHash
+        id: refresh
+        run: |
+          set -euo pipefail
+          nix flake archive --no-update-lock-file --json > /dev/null
+          nix run --inputs-from . nixpkgs#nix-update -- --flake --version=skip alcatraz
+          if git diff --quiet -- flake.nix; then
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push refreshed vendorHash
+        if: steps.refresh.outputs.stale == 'true'
+        env:
+          TARGET_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || 'main' }}
+        run: |
+          set -euo pipefail
+          git diff -- flake.nix
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'build(nix): refresh vendorHash' -- flake.nix
+          git push origin "HEAD:${TARGET_REF}"
+          echo "::notice::vendorHash was stale; refreshed it on ${TARGET_REF}."

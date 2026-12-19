@@ -18,15 +18,16 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          version = self.shortRev or self.dirtyShortRev or "dev";
+          version = nixpkgs.lib.strings.trim (builtins.readFile ./VERSION);
         in
         {
           alcatraz = pkgs.buildGoModule {
             pname = "alcatraz";
             inherit version;
             src = self;
-            vendorHash = "sha256-6qM1EnreHxLFoSXhLVVu3wsTiOu1RQKpDwVtxAqj5fI=";
+            vendorHash = "sha256-7wIX8ajY/zqtdQfaHPUc2bGpwtTyQ+NbmmxCe4zwcRM=";
             subPackages = [
+              "cmd/alcatraz"
               "cmd/cell"
               "cmd/warden"
             ];
@@ -36,7 +37,7 @@
               "-w"
               "-X main.version=${version}"
             ];
-            meta.mainProgram = "cell";
+            meta.mainProgram = "alcatraz";
           };
           default = self.packages.${system}.alcatraz;
         }

@@ -93,7 +93,7 @@ pkgs.testers.runNixOSTest {
     start_all()
     cellhost.wait_for_unit("multi-user.target")
     lanpeer.wait_for_unit("canary-listener.service")
-    lanpeer.wait_for_open_port(9999)
+    lanpeer.wait_for_open_port(9999, "192.168.50.20")
 
     # 1. Verify alcatraz.slice nftables egress filter rules exist
     cellhost.succeed("nft list table inet alcatraz | grep -q 'alcatraz.slice'")

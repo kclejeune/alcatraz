@@ -4,3 +4,6 @@ description: Per-cell namespace, optional state PVC and credential cleanup RBAC 
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
+home: https://alcatraz.kclj.io
+sources:
+  - https://github.com/kclejeune/alcatraz

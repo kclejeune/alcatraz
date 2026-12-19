@@ -141,7 +141,7 @@ in
           wants = [ "network-online.target" ];
           serviceConfig = {
             Slice = "alcatraz.slice";
-            ExecStart = "${lib.getExe cfg.package} --config ${cfgFile} --state-dir /var/lib/alcatraz/${name}${lib.optionalString cellCfg.denyPrivateRanges " --require-egress-filter"}";
+            ExecStart = "${lib.getExe cfg.package} cell --config ${cfgFile} --state-dir /var/lib/alcatraz/${name}${lib.optionalString cellCfg.denyPrivateRanges " --require-egress-filter"}";
             Restart = "on-failure";
             RestartSec = "5s";
             MemoryMax = "256M";
@@ -179,6 +179,10 @@ in
       ) cfg.cells)
     ];
 
+    # socket cgroupv2 rules reference /sys/fs/cgroup/alcatraz.slice, which does not exist in the
+    # pure Nix build sandbox used by networking.nftables.checkRuleset.
+    networking.nftables.checkRuleset = lib.mkIf anyDenyPrivate (lib.mkDefault false);
+
     networking.nftables.tables.alcatraz = lib.mkIf anyDenyPrivate {
       family = "inet";
       content = ''
@@ -192,7 +196,7 @@ in
             in
             ''
               socket cgroupv2 level 1 "alcatraz.slice" ${fam} daddr ${dns} udp dport 53 accept
-                        socket cgroupv2 level 1 "alcatraz.slice" ${fam} daddr ${dns} tcp dport 53 accept''
+              socket cgroupv2 level 1 "alcatraz.slice" ${fam} daddr ${dns} tcp dport 53 accept''
           ) cfg.dnsResolvers}
           socket cgroupv2 level 1 "alcatraz.slice" ip daddr { ${lib.concatStringsSep ", " deniedIPv4} } drop
           socket cgroupv2 level 1 "alcatraz.slice" ip6 daddr { ${lib.concatStringsSep ", " deniedIPv6} } drop

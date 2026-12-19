@@ -1,8 +1,9 @@
 services:
   friend-ts:
     build: ../..
-    image: ghcr.io/kclejeune/alcatraz-cell:v0.1.0
+    image: ghcr.io/kclejeune/alcatraz:v0.1.0
     command:
+      - "cell"
       - "--config"
       - "/etc/alcatraz/cell.yaml"
       - "--state-dir"

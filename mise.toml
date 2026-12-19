@@ -18,10 +18,10 @@ sources = ["**/*.go", "go.mod", "go.sum"]
 run = ["go test ./..."]
 
 [tasks.build]
-description = "Build the cell binary"
+description = "Build the alcatraz binary"
 sources = ["**/*.go", "go.mod", "go.sum"]
-outputs = ["build/cell"]
-run = ["go build -o build/cell ./cmd/cell"]
+outputs = ["build/alcatraz"]
+run = ["go build -o build/alcatraz ./cmd/alcatraz"]
 
 [tasks.check]
 description = "Lint, test, and build"

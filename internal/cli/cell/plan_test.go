@@ -1,4 +1,4 @@
-package main
+package cellcli
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ import (
 
 func TestStateRoundTrip(t *testing.T) {
 	root := t.TempDir()
-	cfg, err := api.LoadFile("../../examples/quickstart.yaml")
+	cfg, err := api.LoadFile("../../../examples/quickstart.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestStateRoundTrip(t *testing.T) {
 }
 
 func TestExportMatchers(t *testing.T) {
-	cfg, err := api.LoadFile("../../examples/quickstart.yaml")
+	cfg, err := api.LoadFile("../../../examples/quickstart.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestExportMatchers(t *testing.T) {
 }
 
 func TestPlanSharedListeners(t *testing.T) {
-	c, err := api.LoadFile("../../examples/quickstart.yaml")
+	c, err := api.LoadFile("../../../examples/quickstart.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestPlanIgnoresInactiveAndPrunedState(t *testing.T) {
 		}
 		return out.String()
 	}
-	const example = "../../examples/quickstart.yaml"
+	const example = "../../../examples/quickstart.yaml"
 	write(file, []byte("invalid"))
 	plan(example)
 	cfg, err := api.LoadFile(example)
@@ -228,7 +228,7 @@ func TestDoctorOfflineInputs(t *testing.T) {
 }
 
 func TestEdgePathBoundariesAndHostCase(t *testing.T) {
-	cfg, err := api.LoadFile("../../examples/quickstart.yaml")
+	cfg, err := api.LoadFile("../../../examples/quickstart.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,58 +9,69 @@ set -euo pipefail
 #      Service, and NetworkPolicy for a valid Cell resource.
 
 CLUSTER_NAME="${KIND_CLUSTER_NAME:-alcatraz-ci}"
-CELL_IMAGE="${CELL_IMAGE:-alcatraz-cell:ci}"
-WARDEN_IMAGE="${WARDEN_IMAGE:-alcatraz-warden:ci}"
+ALCATRAZ_IMAGE="${ALCATRAZ_IMAGE:-alcatraz:ci}"
 
 fixture=$(mktemp -d)
 cleanup() {
+  local rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    kubectl -n alcatraz-cells logs deployment/alcatraz-good-wg --tail=50 >&2 2>/dev/null || true
+    kubectl -n kind-peer logs pod/kindpeer --tail=50 >&2 2>/dev/null || true
+  fi
   if [[ -n ${forward_pid:-} ]]; then kill "$forward_pid" 2>/dev/null || true; fi
-  if [[ -n ${peer_pid:-} ]]; then kill "$peer_pid" 2>/dev/null || true; fi
   rm -rf -- "$fixture"
   kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-echo "==> Building cell and warden images"
-docker build -t "$CELL_IMAGE" .
-docker build -f Dockerfile.warden -t "$WARDEN_IMAGE" .
+echo "==> Building alcatraz image"
+docker build -t "$ALCATRAZ_IMAGE" .
 
 echo "==> Creating kind cluster: $CLUSTER_NAME"
 kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
 kind create cluster --name "$CLUSTER_NAME" --wait 90s
 
-echo "==> Loading images into kind"
-kind load docker-image "$CELL_IMAGE" --name "$CLUSTER_NAME"
-kind load docker-image "$WARDEN_IMAGE" --name "$CLUSTER_NAME"
+echo "==> Loading image into kind"
+kind load docker-image "$ALCATRAZ_IMAGE" --name "$CLUSTER_NAME"
 
 echo "==> Installing CRD, ValidatingAdmissionPolicy, and warden"
 kubectl apply -f deploy/kubernetes/crd/alcatraz.kclj.io_cells.yaml
 kubectl wait --for=condition=Established crd/cells.alcatraz.kclj.io --timeout=60s
 kubectl apply -f deploy/kubernetes/admission/validating-admission-policy.yaml
 kubectl apply -k deploy/kubernetes/kustomize
-kubectl -n alcatraz-system set image deployment/alcatraz-warden warden="$WARDEN_IMAGE"
+kubectl -n alcatraz-system set image deployment/alcatraz-warden warden="$ALCATRAZ_IMAGE"
 kubectl -n alcatraz-system patch deployment/alcatraz-warden --type=json -p='[
   {"op":"add","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"Never"},
-  {"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--image='"$CELL_IMAGE"'"}
+  {"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--image='"$ALCATRAZ_IMAGE"'"}
 ]'
 kubectl -n alcatraz-system rollout status deployment/alcatraz-warden --timeout=90s
 
 echo "==> Creating restricted cell namespace"
 kubectl create namespace alcatraz-cells --dry-run=client -o yaml | kubectl apply -f -
 kubectl label --overwrite namespace alcatraz-cells pod-security.kubernetes.io/enforce=restricted
-go build -o "$fixture/peer" ./test/conformance/kindpeer
-"$fixture/peer" "$fixture" &
-peer_pid=$!
+echo "==> Building kindpeer pod fixture"
+CGO_ENABLED=0 go build -o "$fixture/peer" ./test/conformance/kindpeer
+cat > "$fixture/Dockerfile" <<'DOCKEREOF'
+FROM alpine:3.21
+COPY peer /usr/local/bin/kindpeer
+ENTRYPOINT ["/usr/local/bin/kindpeer", "/tmp"]
+DOCKEREOF
+docker build -t kindpeer:ci "$fixture"
+kind load docker-image kindpeer:ci --name "$CLUSTER_NAME"
+kubectl create namespace kind-peer --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n kind-peer run kindpeer --image=kindpeer:ci --image-pull-policy=Never --restart=Never
+kubectl -n kind-peer wait --for=condition=Ready pod/kindpeer --timeout=60s
 for _ in $(seq 1 30); do
-  [[ -s "$fixture/peer.pub" ]] && break
-  kill -0 "$peer_pid"
+  if kubectl -n kind-peer exec kindpeer -- test -s /tmp/peer.pub 2>/dev/null; then
+    break
+  fi
   sleep 1
 done
-peer_public=$(cat "$fixture/peer.pub")
-gateway=$(docker network inspect kind --format '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' |
-  awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !found {print; found=1}')
-if [[ -z "$gateway" ]]; then
-  echo "The kind HTTP fixture requires an IPv4 Docker gateway" >&2
+peer_public=$(kubectl -n kind-peer exec kindpeer -- cat /tmp/peer.pub)
+kubectl -n kind-peer exec kindpeer -- cat /tmp/privateKey > "$fixture/privateKey"
+peer_ip=$(kubectl -n kind-peer get pod kindpeer -o jsonpath='{.status.podIP}')
+if [[ -z "$peer_ip" ]]; then
+  echo "The kindpeer pod has no IPv4 Pod IP" >&2
   exit 1
 fi
 kubectl -n alcatraz-cells create secret generic wg-key --from-file=privateKey="$fixture/privateKey"
@@ -97,6 +108,39 @@ echo "$admission_result"
 grep -Fq "WireGuard peer allowedIPs must not contain default" <<<"$admission_result"
 echo "OK: invalid Cell rejected by admission policy"
 
+echo "==> Checking optional UI fields and named OIDC admission"
+oidc_fixture() {
+  cat <<EOF
+apiVersion: alcatraz.kclj.io/v1alpha1
+kind: Cell
+metadata: { name: oidc-dry-run, namespace: alcatraz-cells }
+spec:
+  overlay: { driver: tailscale, credentialsRef: { name: test } }
+  sources: { cidrs: ["10.0.0.0/8"] }
+  ui: { mode: routes, exposure: {}, sources: {} }
+  telemetry: { otlp: { endpoint: "localhost:4317" } }
+  oidcClients:
+    corp:
+      issuer: https://idp.example.com
+      clientID: test
+      clientSecretRef: { name: client }
+      cookieSecretRef: { name: cookie }
+      redirectURL: https://app.example.com/cb
+  routes:
+    - name: app
+      listen: { port: 8080, protocol: http }
+      upstream: { host: app.example.com, port: 80 }
+      auth: { inbound: { mode: oidc, oidc: { $1 } } }
+EOF
+}
+oidc_fixture 'clientRef: corp' | kubectl apply --dry-run=server -f -
+for invalid in 'clientRef: missing' 'clientRef: corp, clientID: mixed' 'issuer: https://incomplete.example'; do
+  if oidc_fixture "$invalid" | kubectl apply --dry-run=server -f -; then
+    echo "Invalid OIDC configuration admitted: $invalid" >&2
+    exit 1
+  fi
+done
+
 echo "==> Applying valid Cell resource"
 kubectl apply -f - <<EOF
 apiVersion: alcatraz.kclj.io/v1alpha1
@@ -114,7 +158,7 @@ spec:
       addresses: [10.44.0.2/24]
       peers:
         - publicKey: "$peer_public"
-          endpoint: "${gateway}:51829"
+          endpoint: "${peer_ip}:51829"
           allowedIPs: ["10.44.0.0/24"]
       hosts: { app.lab: 10.44.0.7 }
   lifecycle: { mode: ephemeral, ttl: 1h }
@@ -139,6 +183,30 @@ done
 kubectl -n alcatraz-cells get serviceaccount alcatraz-good-wg -o jsonpath='{.automountServiceAccountToken}' | grep -qx 'false'
 kubectl -n alcatraz-cells get deployment alcatraz-good-wg -o jsonpath='{.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}' | grep -qx 'true'
 kubectl -n alcatraz-cells get networkpolicy alcatraz-good-wg-isolation >/dev/null
+
+# kindest/node v1.35 enforces NetworkPolicies, so alcatraz-good-wg-isolation blocks the private
+# pod CIDR of our local kindpeer fixture. Apply a test-only additive NetworkPolicy permitting only
+# WireGuard UDP to the fixture pod IP.
+kubectl apply -f - <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kindpeer-egress
+  namespace: alcatraz-cells
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: good-wg
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: ${peer_ip}/32
+      ports:
+        - protocol: UDP
+          port: 51829
+EOF
 
 kubectl -n alcatraz-cells rollout status deployment/alcatraz-good-wg --timeout=150s
 kubectl -n alcatraz-cells wait cell/good-wg --for=condition=Ready --timeout=120s

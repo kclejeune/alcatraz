@@ -1,0 +1,112 @@
+name: Release tag
+
+# Cuts the release tag from ./VERSION, then reopens development.
+#
+# Releasing is: open a PR dropping the "-dev" suffix from VERSION. Merging it
+# lands a commit whose VERSION reads as a bare semver, this job tags that commit,
+# and the tag trigger in release.yml builds and publishes binaries, container
+# images, and the Helm OCI chart. Immediately afterwards the job writes the next
+# patch back as "-dev" so main stops reporting a bare release version.
+#
+# RELEASE_TOKEN (a PAT owned by a repo admin with Contents: write) is required
+# so the tag push triggers release.yml and the reopen commit can push to main.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - VERSION
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: tag
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check whether VERSION is a release
+        id: check
+        run: |
+          set -euo pipefail
+          if [ "$(wc -l < VERSION)" -gt 1 ]; then
+            echo "::error::VERSION must be a single line."
+            exit 1
+          fi
+          version="$(cat VERSION)"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev)?$ ]]; then
+            echo "::error::VERSION '$version' must be major.minor.patch or major.minor.patch-dev with no extra whitespace."
+            exit 1
+          fi
+          if [[ "$version" == *-dev ]]; then
+            echo "VERSION is $version — a development version, nothing to tag."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Require release credentials
+        if: ${{ steps.check.outputs.should_release == 'true' }}
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if [[ -z "$RELEASE_TOKEN" ]]; then
+            echo "::error::Set RELEASE_TOKEN to a repository-admin PAT with Contents: write for this repository. GITHUB_TOKEN cannot bypass the main ruleset or trigger tag CI."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+        if: ${{ steps.check.outputs.should_release == 'true' }}
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: Tag the release and reopen development
+        if: ${{ steps.check.outputs.should_release == 'true' }}
+        env:
+          version: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            if ! git merge-base --is-ancestor "v$version^{commit}" HEAD ||
+              [[ "$(git show "v$version:VERSION")" != "$version" ]]; then
+              echo "::error::Existing v$version does not match this release history."
+              exit 1
+            fi
+            echo "::notice::v$version already exists; resuming the development bump. This does not retrigger tag CI."
+          else
+            git tag -a "v$version" -m "v$version"
+            git push origin "v$version"
+            echo "::notice::tagged v$version"
+          fi
+
+          git fetch origin main
+          git checkout --detach origin/main
+          if [[ "$(cat VERSION)" != "$version" ]]; then
+            echo "::notice::Main's VERSION has already changed; skipping the development bump."
+            exit 0
+          fi
+
+          next="$(echo "$version" | awk -F. '{print $1 "." $2 "." $3 + 1 "-dev"}')"
+          echo "$next" > VERSION
+          git commit -m "chore(release): open $next" -- VERSION
+          git push origin HEAD:main
+          echo "::notice::development reopened at $next"
