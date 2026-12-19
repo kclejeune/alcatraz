@@ -1,14 +1,16 @@
 # NetBird Embedded Client
 
-**Date:** 2026-12-09  
-**Status:** Decided (go)  
-**Target module:** `github.com/netbirdio/netbird v0.85.0` (`client/embed`)
+| Field | Value |
+| --- | --- |
+| Date | 2026-12-09 |
+| Status | Decided (go) |
+| Target module | `github.com/netbirdio/netbird v0.85.0` (`client/embed`) |
 
 ## Decision
 
-Proceed with `github.com/netbirdio/netbird/client/embed` for the `netbird` driver. It satisfies
-Alcatraz's single-process userspace netstack and hard inbound-blocking requirements without a
-subprocess or local SOCKS proxy.
+Use `github.com/netbirdio/netbird/client/embed` for the `netbird` driver. It satisfies Alcatraz's
+single-process userspace netstack and hard inbound-blocking requirements without a subprocess or
+local SOCKS proxy.
 
 ## Verified capabilities
 

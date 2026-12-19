@@ -1,7 +1,7 @@
 # System Architecture
 
 Alcatraz separates the data plane (`cell`) from Kubernetes orchestration (`warden`). Each
-untrusted overlay network runs in its own isolated `cell` process with its own credentials, state
+untrusted overlay runs in its own isolated `cell` process with dedicated credentials, state
 directory, and userspace network stack.
 
 ## Process boundaries
@@ -27,22 +27,24 @@ flowchart TD
     L4 --> OBS
 ```
 
-### Core components
+*`runner.Run` binds the ephemeral TTL context, initializes the overlay driver, and delegates
+listener lifecycle to `routeManager`, which isolates route mutations per `(bindAddr, port,
+protocol)` group.*
 
-| Package | Role |
+| Package | Responsibility |
 | --- | --- |
 | `internal/cell/runner.go` | Bounds driver startup and runtime with the ephemeral TTL context, reconciles initial routes before opening the Admin UI, and coordinates `Deregister()` vs. `Close()` on exit. |
-| `internal/cell/route_manager.go` | Groups routes by `(bindAddr, port, protocol)` with deterministic fingerprints. Validating a candidate never touches live listeners; mutations stop and restart only changed groups and roll back on failure. |
+| `internal/cell/route_manager.go` | Groups routes by `(bindAddr, port, protocol)` with deterministic fingerprints. Candidate validation never touches live listeners; mutations restart only changed groups and roll back on failure. |
 | `internal/proxy/` | Implements TCP, UDP, PQ-safe multi-record SNI passthrough (`SNIMux`), and L7 HTTP/HTTPS/HTTP3/gRPC (`HostPathMux`, `stripPathPrefix`, certmagic ACME, per-IP rate limiting). |
-| `internal/auth/` | Enforces inbound auth (`none`, `token`, `trustedHeader`, `jwt`, SAN-only `mtls`, `oidc`, `password`, `overlayIdentity`), strips inbound/session credentials, and applies upstream `injectHeader`, `mtls`, or `forwardIdentity`. |
+| `internal/auth/` | Enforces inbound auth (`none`, `token`, `trustedHeader`, `jwt`, SAN-only `mtls`, `oidc`, `password`, `basic`, `overlayIdentity`), strips inbound/session credentials, and applies upstream `injectHeader`, `mtls`, or `forwardIdentity`. |
 | `internal/driver/` | Wraps Tailscale, WireGuard, and NetBird in userspace netstack with fail-closed prefix-checked dialing (`driver.Dialer`) and optional `OverlayListener` (`Listen` + `WhoIs`). |
-| `internal/secrets/` | Reads projected secrets (`<name>/<key>`, `<name>.<key>`, `<name>`) with `EvalSymlinks` containment inside the configured secrets directory. |
-| `internal/ui/` | Serves the embedded SvelteKit UI behind the declarative `spec.ui.mode` ceiling and user/group ACLs. Dynamic routes are blocked from referencing cell-mounted secrets, `forwardIdentity`, remote JWT JWKS, or ACME settings. |
+| `internal/secrets/` | Reads projected secrets (`<name>/<key>`, `<name>.<key>`, `<name>`) with `EvalSymlinks` containment inside `--secrets-dir`. |
+| `internal/ui/` | Serves the embedded SvelteKit UI behind the declarative `spec.ui.mode` ceiling and user/group ACLs. Dynamic routes cannot reference cell-mounted secrets, `forwardIdentity`, remote JWT JWKS, or ACME settings. |
 
 ## `warden` Kubernetes control plane
 
 `warden` translates each `Cell` custom resource into hardened, namespace-scoped Kubernetes
-resources without touching data-plane packets.
+resources without touching data-plane packets:
 
 ```mermaid
 flowchart TD
@@ -55,13 +57,16 @@ flowchart TD
     JOB -->|"Complete=True"| FIN["Cleanup resources, remove finalizer"]
 ```
 
-Key invariants:
+*`warden` creates network and identity isolation before creating pods and holds the finalizer
+until a persistent cell's deregister `Job` finishes.*
+
+Reconciliation invariants:
 
 - **Isolation before pods:** `NetworkPolicy`, `ConfigMap`, `ServiceAccount`, and `Service` are
   applied before the `Deployment`.
 - **Deterministic rollouts:** `alcatraz.kclj.io/spec-hash` hashes only `cell.Spec` (never
   `Status`), triggering a `Recreate` rollout only on real configuration changes.
-- **Safe teardown:** Deletion scales the `Deployment` to `0`, waits for `observedGeneration` and
+- **Safe teardown:** deletion scales the `Deployment` to `0`, waits for `observedGeneration` and
   all non-deregister pods to terminate, runs the persistent deregister `Job` under the same
   `NetworkPolicy`, and releases the finalizer only when `Complete=True`.
 
@@ -76,13 +81,16 @@ flowchart TB
     L4 --> L3 --> L2 --> L1
 ```
 
-| Layer | What it stops | Enforcement |
+*Each outer layer contains a failure of the layers inside it; Layer 4 (off-host stateful firewall)
+remains mandatory because a compromised host kernel can bypass Layers 1 through 3.*
+
+| Layer | Threat mitigated | Enforcement |
 | --- | --- | --- |
 | **1. Process** | Overlay routing injection, host DNS leaks, SSRF | Userspace netstack only; no TUN; `Driver.Resolve` + `Driver.Prefixes()` check; no SOCKS/`CONNECT`. |
 | **2. Host / Pod** | Filesystem tampering, privilege escalation, local lateral egress | Non-root UID, `cap_drop: ALL`, `readOnlyRootFilesystem` + `/tmp` tmpfs/emptyDir, `NetworkPolicy` or `nftables` (`forward` + `input`). |
 | **3. Between overlays** | Cross-overlay pivoting | One OS process, state dir, credential set, and bridge/namespace per overlay. |
 | **4. Off-host DMZ** | Compromised cell host pivoting into trusted LAN/VPC | External stateful firewall allowing `Trusted -> DMZ` on declared ports and blocking `DMZ -> Trusted`. |
 
-For packet paths, shared-port multiplexing, and edge reverse-proxy placement, see
-[Networking Architecture](networking.md). For attack scenarios and residual risks, see the
-[Threat Model](../THREAT-MODEL.md).
+See [Networking Architecture](networking.md) for packet paths, shared-port multiplexing, and edge
+proxy placement, and the [Threat Model](../THREAT-MODEL.md) for attack scenarios and residual
+risks.

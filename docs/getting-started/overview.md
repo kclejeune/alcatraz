@@ -1,31 +1,39 @@
 # Overview
 
-Use a partner's private API without joining your application servers to the partner's network.
-Run Alcatraz in an isolated segment, give one cell an identity on the partner's overlay, and
-publish just the API on a local port. Clients use an ordinary URL. The cell initiates the
-outbound connection and returns the response. You provide stateful off-host network rules
-that prevent new connections back into your LAN or VPC.
+Alcatraz lets hosts on a trusted LAN or VPC reach declared services on a third-party overlay
+network without joining those hosts to the overlay. Each overlay runs inside an isolated `cell`
+process in a DMZ segment; trusted clients connect to a local URL or port, the cell dials out over
+a userspace netstack, and stateful off-host firewall rules block the cell segment from initiating
+connections back into the trusted network.
 
-[Try the local demo or run your first cell](quickstart.md).
-Start with the default **dialer** role. The optional **overlay-listener** role accepts clients
-on a trusted Tailscale or NetBird overlay and reaches declared targets on that same overlay.
-[Compare the two traffic flows](../security/networking.md). A cell never routes between overlays.
+- [Run the local loopback demo or your first cell](quickstart.md).
+- [Inspect `dialer` and `overlay-listener` packet flows](../security/networking.md).
+
+## Cell roles
+
+Each `Cell` manifest declares one role (`spec.role`). A cell never routes between two overlays.
+
+| Role | Inbound clients | Outbound targets | Supported drivers |
+| --- | --- | --- | --- |
+| `dialer` (default) | Trusted LAN or VPC clients on local listen ports | Declared services on the joined overlay | `tailscale`, `wireguard`, `netbird` |
+| `overlay-listener` | Verified peers on a trusted overlay (`WhoIs`) | Declared targets on that same overlay | `tailscale`, `netbird` |
+
+Start with `dialer` unless you specifically need to gate peer-to-peer access inside a single
+trusted Tailscale or NetBird network.
 
 ## Isolation model
 
-Each overlay runs in its own isolated `cell` process inside a DMZ segment, configured by a
-declarative `Cell` manifest (`alcatraz.kclj.io/v1alpha1`, also published as the
-`cells.alcatraz.kclj.io` Kubernetes Custom Resource Definition):
+Each overlay runs in its own `cell` process configured by a declarative `Cell` manifest
+(`alcatraz.kclj.io/v1alpha1`, also published as the `cells.alcatraz.kclj.io` Kubernetes CRD):
 
-- **Userspace netstack only:** overlay traffic stays inside the `cell` process. The host kernel
-  routing table stays untouched, no TUN device is created, and no Linux capabilities
-  (`CAP_NET_ADMIN`) are required.
-- **Zero overlay listeners by default:** bridge cells never bind or accept inbound connections on
-  the overlay interface. Every overlay driver is configured with hard inbound blocking unless
-  `spec.role: overlay-listener` is explicitly set.
+- **Userspace netstack only:** overlay traffic stays inside the `cell` process. Host kernel
+  routing tables stay untouched, no TUN device is created, and `CAP_NET_ADMIN` is not required.
+- **No overlay listeners in dialer mode:** `dialer` cells never bind or accept inbound connections
+  on the overlay interface. Every driver enables hard inbound blocking unless
+  `spec.role: overlay-listener` is set.
 - **Explicit per-route forwarding:** every reachable service is declared as a route with a fixed
   listen port, protocol, source CIDR allowlist, inbound auth mode, and single upstream target.
-  There is no generic SOCKS or HTTP `CONNECT` proxy mode.
+  Alcatraz has no SOCKS5 or HTTP `CONNECT` proxy mode.
 - **Prefix-checked dialing:** upstream hostnames resolve strictly through the overlay's own DNS
   (or static `hosts` map) and must resolve to an IP inside the driver's declared overlay prefixes.
 - **Off-host DMZ boundary:** cells run in a dedicated VLAN, DMZ VPC, or isolated namespace behind
@@ -38,20 +46,20 @@ declarative `Cell` manifest (`alcatraz.kclj.io/v1alpha1`, also published as the
 - **Protocols:** `tcp`, `udp`, `tls-passthrough` (ClientHello SNI validation), `http`, `https`
   (with optional QUIC/HTTP3 via `listen.http3: true` and `certmagic` ACME TLS), and `grpc`
   (streaming and trailers, h2c or TLS).
-- **Authentication:** inbound `none`, `token`, `trustedHeader`, `jwt`, `basic`, `password`, SAN-only `mtls`, `oidc`
-  (`coreos/go-oidc` + PKCE), and `overlayIdentity`; upstream `passthrough`, `injectHeader`, and
-  `mtls`.
+- **Authentication:** inbound `none`, `token`, `trustedHeader`, `jwt`, `basic`, `password`,
+  SAN-only `mtls`, `oidc` (`coreos/go-oidc` + PKCE), and `overlayIdentity`; upstream
+  `passthrough`, `injectHeader`, and `mtls`.
 - **Observability and UI:** per-connection JSON audit logs on stdout, a dedicated Prometheus
   `/metrics` listener, optional OpenTelemetry OTLP tracing (`spec.telemetry.otlp`), and an opt-in
   embedded Admin UI gated by a declarative `spec.ui.mode` ceiling.
 - **Deployment targets:** NixOS flake module (`services.alcatraz`), Docker Compose, and
   Kubernetes (`alcatraz.kclj.io/v1alpha1` CRD and `warden` controller).
 
-## Non-goals
+## Out of scope
 
 - **General-purpose egress proxy:** Alcatraz does not implement SOCKS5, HTTP `CONNECT`, or
   wildcard destination forwarding.
-- **Unrestricted inbound publishing:** bridge cells never expose services on your trusted network
-  to peers on an untrusted overlay.
+- **Unrestricted inbound publishing:** `dialer` cells never expose services on your trusted
+  network to peers on an untrusted overlay.
 - **Replacing off-host firewalls:** on-host hardening limits blast radius, but a compromised host
   kernel can bypass on-host rules. Off-host stateful firewall enforcement is mandatory.

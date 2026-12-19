@@ -1,102 +1,94 @@
 # Lifecycle and State
 
 Alcatraz separates **stopping a cell** (`Driver.Close`) from **removing its peer identity from the
-overlay** (`Driver.Deregister`). Because a persistent cell cannot distinguish a routine restart
-from an explicit teardown by `SIGTERM` alone, lifecycle mode determines what happens on each
-event.
+overlay** (`Driver.Deregister`). Because `SIGTERM` alone cannot distinguish a routine restart from
+an explicit decommission, `spec.lifecycle.mode` governs what happens on shutdown and expiry.
 
 ## Ephemeral vs. persistent cells
 
-| Event | Ephemeral cell (`mode: ephemeral`) | Persistent cell (`mode: persistent`) |
+| Event | Ephemeral (`mode: ephemeral`) | Persistent (`mode: persistent`) |
 | --- | --- | --- |
 | `SIGTERM` / `SIGINT` | `Deregister()`, then `Close()` | `Close()` only (identity preserved) |
 | TTL expiry | `Deregister()`, then `Close()` | Not applicable (`ttl` forbidden) |
-| Explicit teardown | `Deregister()`, then `Close()` | Stop process, then `cell deregister` |
-
-```mermaid
-stateDiagram-v2
-    [*] --> Running : Start cell
-    Running --> Deregistering : SIGTERM or TTL (ephemeral)
-    Deregistering --> Removed : Driver.Deregister() + Close()
-    Running --> Stopped : SIGTERM (persistent)
-    Stopped --> Running : Restart (identity kept)
-    Stopped --> Removed : cell deregister / K8s finalizer
-    Removed --> [*]
-```
-
-## Ephemeral TTLs
-
-Ephemeral cells default to 24 hours. Override with `spec.lifecycle.ttl` (for example, `8h` or `24h`):
-
-- On first startup, `cell` writes the computed expiry timestamp to `deadline.json` inside
-  `--state-dir` so a crash or restart does not silently extend the TTL.
-- Passing `--expires-at <RFC3339>` overrides the deadline (used by `warden` and `cell up`).
-- When the deadline elapses, the runtime cancels the context, closes active TCP, UDP, TLS
-  passthrough, and HTTP/gRPC sessions promptly, calls `Deregister()`, and exits cleanly.
-- To extend an active or expired ephemeral cell's deadline, run `cell renew --state-dir <dir>
-  --ttl <duration>` and restart the service.
-
-```mermaid
-stateDiagram-v2
-    [*] --> Starting : Start ephemeral cell
-    Starting --> Active : Write deadline.json
-    Active --> Active : Restart (reuses deadline.json)
-    Active --> Active : cell renew --ttl
-    Active --> Expiring : Deadline elapsed
-    Expiring --> Deregistered : Close sessions + Deregister()
-    Deregistered --> [*]
-```
-
-## Persistent cell teardown
-
-Because `SIGTERM` only calls `Close()` on persistent cells, decommissioning a persistent cell is
-an explicit two-step operation:
-
-1. Stop the running `cell` process so the state directory is unlocked.
-2. Run `cell deregister --config <path> --state-dir <dir>` to load the persisted node key and log
-   out of the overlay control plane.
-
-On Kubernetes, `warden` attaches a finalizer to persistent `Cell` resources. When the `Cell` is
-deleted, `warden` scales the Deployment down and runs a one-shot `Job` executing `cell deregister`
-before removing the finalizer.
-
-Drivers without a control-plane logout RPC (`wireguard` and `netbird`) report
-`Caps.Deregister = false`; `cell deregister` logs a notice and exits cleanly so teardown workflows
-remain uniform.
+| Explicit teardown | `Deregister()`, then `Close()` | Stop process, then run `cell deregister` |
 
 ```mermaid
 stateDiagram-v2
     state "State Unlocked" as Unlocked
-    [*] --> Running : Persistent Cell active
-    Running --> Stopping : Stop process / delete Cell
-    Stopping --> Unlocked : Close() / scale to 0
-    Unlocked --> Deregistering : cell deregister / finalizer Job
-    Deregistering --> Removed : Logout (or no-op if unsupported)
-    Removed --> [*] : Finalizer removed
+    [*] --> Running : Start cell (ephemeral writes deadline.json)
+    Running --> Running : Ephemeral restart (reuses deadline.json) or cell renew
+    Running --> Deregistering : SIGTERM or TTL expiry (ephemeral)
+    Deregistering --> Removed : Close sessions + Driver.Deregister() + Close()
+    Running --> Stopped : SIGTERM (persistent)
+    Stopped --> Running : Restart (identity preserved)
+    Stopped --> Unlocked : Process stopped / K8s Deployment scaled to 0
+    Unlocked --> Removed : cell deregister / K8s finalizer Job
+    Removed --> [*]
 ```
 
-## TLS certificate reload
+*Ephemeral cells always deregister on shutdown or TTL expiry; persistent cells preserve identity
+across restarts and deregister only after the process stops and unlocks `--state-dir`.*
+
+## Ephemeral TTLs
+
+Ephemeral cells default to a `24h` lifetime. Override with `spec.lifecycle.ttl` (for example,
+`8h` or `24h`):
+
+- On first startup, `cell` writes the computed expiry timestamp to `deadline.json` inside
+  `--state-dir` so a crash or restart never silently extends the TTL.
+- Passing `--expires-at <RFC3339>` overrides the persisted deadline (used by `warden` and
+  `cell up`).
+- When the deadline elapses, the runtime cancels the context, closes active TCP, UDP,
+  TLS-passthrough, and HTTP/gRPC sessions promptly, calls `Deregister()`, and exits cleanly.
+- To extend an active or expired ephemeral cell, run `cell renew --state-dir <dir> --ttl <duration>`
+  and restart the service.
+
+## Persistent cell teardown
+
+Decommissioning a persistent cell is a two-step operation because `SIGTERM` only calls `Close()`:
+
+1. Stop the running `cell` process so `--state-dir` is unlocked.
+2. Run `cell deregister --config <path> --state-dir <dir>` to load the persisted node key and log
+   out of the overlay control plane.
+
+On Kubernetes, `warden` attaches a finalizer to persistent `Cell` resources. Deleting the `Cell`
+scales the `Deployment` to `0`, waits for pods to terminate, runs a one-shot `Job` executing
+`cell deregister`, and removes the finalizer only after the `Job` completes.
+
+Drivers without a control-plane logout RPC (`wireguard` and `netbird`) report
+`Caps.Deregister = false`; `cell deregister` logs a notice and exits cleanly so teardown
+automation remains uniform.
+
+## Reload, rotation, and backup boundaries
+
+Changes take effect through live reload, file polling, or a full process restart depending on the
+field:
 
 | Change | How it takes effect |
 | --- | --- |
-| Routes, source policies, UI ACLs and enabled UI ceilings | SIGHUP or UI reload |
-| File-backed route server certificate and key | File polling or explicit reload |
+| Routes, source policies, UI ACLs, and enabled UI ceilings | `SIGHUP` or Admin UI reload |
+| File-backed route server certificate and key | File polling or explicit reload (`SIGHUP`) |
 | Upstream client mTLS certificate and key | File polling |
-| Client CA, upstream CA, auth input or systemd credential | Restart for a guaranteed refresh |
-| Identity, role, cell enablement, lifecycle, default bind, health, metrics, telemetry, UI listener or auth | Restart |
-
-The manifest is validated before certificate refresh. A certificate refresh failure after
-a committed manifest is reported separately in the logs. Use the last known manifest
-to recover, then verify readiness. Back up YAML, UI changes and identity independently.
-Restore an identity only after stopping its original process. Keep the absolute deadline
-when restoring ephemeral state. Never use the UI bundle to migrate an identity.
+| Client CA, upstream CA, auth input, or systemd credential | Process restart for a guaranteed refresh |
+| Identity, role, cell enablement, lifecycle, default bind, health, metrics, telemetry, UI listener, or UI auth | Process restart |
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Loaded : Load server cert and key
-    Loaded --> Reloading : File change (cert-manager)
-    Loaded --> Reloading : SIGHUP signal
-    Reloading --> Loaded : Swap store (conns stay open)
-    Loaded --> Restarting : systemd credential update
+    [*] --> Loaded : Load manifest and server certs
+    Loaded --> Reloading : File change (cert-manager) or SIGHUP
+    Reloading --> Loaded : Validate manifest + swap cert store (conns stay open)
+    Loaded --> Restarting : Restart-only field or systemd credential update
     Restarting --> Loaded : Service restart
 ```
+
+*Manifest validation always runs before certificate refresh so invalid edits never disturb live
+listeners.*
+
+Operational rules for reload and backup:
+
+- **Partial reload failure:** if certificate refresh fails after a manifest reload commits, the
+  error is logged separately. Restore the last known manifest and verify `/readyz`.
+- **Independent backups:** back up the YAML manifest, `ui-state.json`, and overlay identity files
+  independently. Never use a `cell state export` bundle to migrate an overlay identity.
+- **Identity restoration:** stop the original process before restoring a persisted identity so two
+  processes never share one node key. Keep `deadline.json` intact when restoring ephemeral state.

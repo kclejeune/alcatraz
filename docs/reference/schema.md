@@ -1,15 +1,15 @@
 # Cell CRD Reference
 
-A **Cell** is Alcatraz's declarative configuration unit for one isolated overlay proxy process.
-All deployment targets share the same Kubernetes-style schema, `alcatraz.kclj.io/v1alpha1`
-(`kind: Cell`), published both as a Kubernetes Custom Resource Definition (CRD,
-`cells.alcatraz.kclj.io`) and as a standalone JSON Schema (`schema/cell.v1alpha1.json`) for
-NixOS, Docker Compose, and CLI workflows.
+A **Cell** (`alcatraz.kclj.io/v1alpha1`, `kind: Cell`) is the declarative configuration unit for
+one isolated overlay proxy process. The same schema drives the Kubernetes Custom Resource
+Definition (`cells.alcatraz.kclj.io`) and the standalone JSON Schema
+([download `cell.v1alpha1.json`](https://alcatraz.kclj.io/schema/cell.v1alpha1.json)) used by
+NixOS, Docker Compose, and the CLI.
 
-[Download the generated JSON Schema](https://alcatraz.kclj.io/schema/cell.v1alpha1.json).
-File decoding is strict. Kubernetes uses the generated structural schema and admission rules.
-Warden and the cell also validate driver options and cross-field rules. Run `cell validate`
-before submission to catch typos before Kubernetes can prune fields.
+File decoding rejects unknown fields strictly. Kubernetes enforces the structural schema and
+`ValidatingAdmissionPolicy`, while `warden` and `cell` run identical driver and cross-field
+checks. Run `cell validate` before applying manifests so typos fail before Kubernetes prunes
+unknown fields.
 
 ## Top-level structure
 
@@ -35,57 +35,55 @@ spec:
 
 ## `spec.listen`
 
-Controls the default bind address for route listeners, `health`, and `metrics`.
+Controls the default bind address for route listeners, `health`, and `metrics`. Any route,
+`health`, or `metrics` block can override `address`.
 
-- **`address`** (`string`, optional): bind IP address (e.g. `192.168.50.10`). Defaults to all
-  interfaces in the binary, which is suitable for containers and pods. On NixOS, `listen.address`
-  is required with no default so firewall rules stay scoped to the DMZ interface.
-
-Each route, `health`, and `metrics` block may override `address`.
+| Field | Type | Requirement | Behavior |
+| --- | --- | --- | --- |
+| `address` | `string` | Optional in binary; required on NixOS | Bind IP (for example, `192.168.50.10`). Defaults to all interfaces in the binary for containers and pods; required on NixOS to scope firewall rules to the DMZ interface. |
 
 ## `spec.sources`
 
 Cell-level inbound access controls inherited by every route unless overridden on the route.
 
-- **`cidrs`** (`[]string`, required): list of allowed client CIDRs (IPv4 or IPv6). Connections
-  from outside these ranges are dropped on accept (or per datagram for UDP/HTTP3).
-- **`proxyProtocol`** (`object`, optional):
-  - **`version`** (`"v2"`): PROXY protocol version. Only `v2` is supported.
-  - **`trustedProxies`** (`[]string`, required when `proxyProtocol` is set): non-empty list of
-    CIDRs allowed to send PROXY v2 headers. Peers outside `trustedProxies` are rejected
-    immediately; they are never treated as direct clients.
+| Field | Type | Requirement | Behavior |
+| --- | --- | --- | --- |
+| `cidrs` | `[]string` | Required | Allowed client IPv4/IPv6 CIDRs. Connections from unlisted addresses drop on accept (or per datagram for UDP and HTTP/3). |
+| `proxyProtocol.version` | `"v2"` | Optional | PROXY protocol version. Only `v2` is supported. |
+| `proxyProtocol.trustedProxies` | `[]string` | Required with `proxyProtocol` | Non-empty CIDR list permitted to send PROXY v2 headers. Peers outside this list drop immediately and are never treated as direct clients. |
+| `crowdsec` | `object` | Optional | CrowdSec LAPI endpoint and API key `SecretRef`. Rejected by default Kubernetes admission. |
 
 ## `spec.lifecycle`
 
-Controls node identity persistence and teardown semantics.
+Controls overlay node identity persistence and teardown semantics.
 
-- **`mode`** (`"ephemeral"` | `"persistent"`, defaults to persistent):
-  - `ephemeral`: uses in-memory or disposable state, defaults to a 24-hour TTL, and calls `Deregister()` then
-    `Close()` on `SIGTERM` or TTL expiry.
-  - `persistent`: persists driver state under `--state-dir`, calls `Close()` only on `SIGTERM` so
-    restarts preserve identity, and deregisters only on explicit teardown (`cell deregister`).
-- **`ttl`** (`duration`, optional for `ephemeral`, defaults to 24h, forbidden for `persistent`): maximum lifetime of
-  an ephemeral cell (e.g. `8h`, `24h`). Persisted to `deadline.json` in `--state-dir` across
-  restarts and renewable via `cell renew`.
+| Field | Type | Default | Behavior |
+| --- | --- | --- | --- |
+| `mode` | `"ephemeral"` \| `"persistent"` | `"persistent"` | `ephemeral` uses disposable state and calls `Deregister()` then `Close()` on `SIGTERM` or TTL expiry. `persistent` stores state in `--state-dir`, calls `Close()` only on `SIGTERM`, and deregisters only via `cell deregister`. |
+| `ttl` | Go duration | `24h` (`ephemeral`); forbidden (`persistent`) | Maximum lifetime for an ephemeral cell (for example, `8h`, `24h`). Persisted to `deadline.json` in `--state-dir` across restarts and renewable via `cell renew`. |
 
 ## `spec.overlay`
 
-Selects the userspace overlay driver and its configuration.
+Selects the userspace overlay driver and its driver-specific parameters. See
+[Overlay Drivers](drivers.md) for per-driver validation rules.
 
-- **`driver`** (`"tailscale"` | `"wireguard"` | `"netbird"`, required).
-- **`credentialsRef`** (`SecretRef`, required for every driver): single-value reference to the
-  overlay auth key or setup key.
-- **`tailscale`** (`object`): `hostname`, `controlURL` (for Headscale), `tags`.
-- **`wireguard`** (`object`): `addresses`, `mtu`, `peers[]` (`publicKey`,
-  `presharedKeyRef`, `endpoint`, `allowedIPs`, `persistentKeepalive`), and `hosts` map.
-- **`netbird`** (`object`): `deviceName`, `managementURL`, `hosts`.
-
-See [Overlay Drivers](drivers.md) for per-driver validation rules.
+| Field | Type | Requirement | Behavior |
+| --- | --- | --- | --- |
+| `driver` | `"tailscale"` \| `"wireguard"` \| `"netbird"` | Required | Userspace overlay driver. |
+| `credentialsRef` | `SecretRef` | Required | Single-value reference to the overlay auth key, private key, or setup key. |
+| `tailscale` | `object` | For `tailscale` | `hostname`, `controlURL` (Headscale), `tags`. |
+| `wireguard` | `object` | For `wireguard` | `addresses`, `mtu`, `peers[]` (`publicKey`, `presharedKeyRef`, `endpoint`, `allowedIPs`, `persistentKeepalive`), `hosts`. |
+| `netbird` | `object` | For `netbird` | `deviceName`, `managementURL`, `hosts`. |
 
 ## `spec.routes[]`
 
-Each route declares one listening port and one upstream destination. HTTP and HTTPS routes may share a listener by host and path. TLS passthrough can share
-by SNI. Shared HTTP/3 listeners are unsupported. Health, metrics and UI need their own TCP ports.
+Each route declares one listening port and one upstream destination:
+
+- Multiple `http` or `https` routes can share a `(listen.address, listen.port)` tuple by host and
+  path.
+- Multiple `tls-passthrough` routes can share a port by SNI.
+- Shared HTTP/3 listeners are unsupported.
+- `health`, `metrics`, and `ui` require dedicated TCP ports.
 
 ```yaml
 routes:
@@ -112,8 +110,8 @@ routes:
         clientKeyRef:  { name: client-tls, key: tls.key }
     auth:
       inbound:
-        mode: mtls             # none | token | trustedHeader | jwt | mtls
-        # mode-specific block: token, trustedHeader, jwt, or mtls
+        mode: mtls             # none | basic | password | token | trustedHeader | jwt | mtls | oidc | overlayIdentity
+        # mode-specific block
       upstream:
         mode: passthrough      # passthrough | injectHeader | mtls
         allowUnauthenticated: false
@@ -127,29 +125,31 @@ routes:
 
 ## `spec.health`, `spec.metrics`, and `spec.telemetry`
 
-- **`health`** (`object`, optional): exposes `/healthz` and `/readyz` on `port`, scoped by
-  `sources.cidrs`.
-- **`metrics`** (`object`, optional): exposes Prometheus `/metrics` on its own dedicated `port`
-  and `sources.cidrs` allowlist. Unset means disabled.
-- **`telemetry`** (`object`, optional): configures OpenTelemetry OTLP trace export (`otlp.endpoint`,
-  `otlp.protocol`, `otlp.insecure`, `sampleRate`, `propagateToUpstream`).
+| Block | Required | Purpose |
+| --- | --- | --- |
+| `health` | Optional | Exposes `/healthz` and `/readyz` on `port`, restricted by `sources.cidrs`. |
+| `metrics` | Optional | Exposes Prometheus `/metrics` on a dedicated `port` and `sources.cidrs` allowlist; disabled when unset. |
+| `telemetry` | Optional | Configures OpenTelemetry OTLP trace export (`otlp.endpoint`, `otlp.protocol`, `otlp.insecure`, `sampleRate`, `propagateToUpstream`). |
 
-## Health checks and live policy
+## Upstream health checks and route policy
 
-Set `upstream.healthCheck.enabled` to probe via the overlay every 30 seconds with a three-second
-timeout. Override `interval` and `timeout` with Go durations. An empty path checks TCP. A
-`path` checks HTTP status below 400 for plaintext HTTP backends using the upstream Host.
-UDP has no probe. Optional probes do not determine listener readiness.
-
-Use `limits.rateLimit.requestsPerSecond` and `burst` on L7 routes. Set
-`auth.upstream.forwardIdentity` to pass verified identity. The optional `sources.crowdsec`
-policy uses a LAPI endpoint and API key reference. Default Kubernetes admission excludes it.
-See [Admin UI](../operations/admin-ui.md) for route ownership and edit constraints.
+- **Upstream probes (`upstream.healthCheck`):** set `enabled: true` to probe the upstream through
+  the overlay every `30s` with a `3s` timeout (override `interval` and `timeout` with Go
+  durations). An empty `path` runs a TCP probe; a non-empty `path` checks for HTTP status `< 400`
+  on plaintext HTTP backends using the upstream `Host`. UDP routes have no probe. Probe status is
+  informational and does not gate listener readiness.
+- **L7 rate limiting (`limits.rateLimit`):** set `requestsPerSecond` and `burst` on L7 routes.
+- **Identity forwarding (`auth.upstream.forwardIdentity`):** forwards the verified inbound
+  identity to the upstream when explicitly enabled.
+- **Dynamic UI routes:** see [Admin UI](../operations/admin-ui.md) for route ownership and edit
+  constraints.
 
 ## `SecretRef` resolution
 
-Every `SecretRef` (`{ name, key }`) resolves to exactly one value:
+Every `SecretRef` (`{ name, key }`) resolves to exactly one value and rejects path traversal
+characters (`/`, `..`, `\`) in `name` or `key`:
 
-- **Kubernetes:** reads `Secret/<name>` key `<key>` (or the Secret name if `key` is omitted).
-- **NixOS / Compose / CLI:** reads `<secrets-dir>/<name>` (or `<secrets-dir>/<name>/<key>` if
-  `key` is set). Path traversal characters (`/`, `..`, `\`) in `name` or `key` are rejected.
+- **Kubernetes:** reads `Secret/<name>` key `<key>` (or `<name>` if `key` is omitted).
+- **NixOS, Docker Compose, and CLI:** reads `<secrets-dir>/<name>/<key>` (falling back to
+  `<secrets-dir>/<name>.<key>` and `<secrets-dir>/<name>`) when `key` is set, or
+  `<secrets-dir>/<name>` when `key` is omitted.

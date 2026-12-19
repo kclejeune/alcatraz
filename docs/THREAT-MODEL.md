@@ -1,13 +1,12 @@
 # Threat Model
 
-This document records Alcatraz's trust boundaries, threat scenarios, implemented controls, and
-residual risks as of the MVP implementation.
+Trust boundaries, threat scenarios, implemented controls, and residual risks for the Alcatraz MVP.
 
-The baseline below describes the default **dialer**. The advanced **overlay-listener**
-role intentionally accepts connections inside one trusted Tailscale or NetBird network.
-Its clients and upstreams share that network. Its operator must trust the overlay identity
-provider, choose allowed callers and apply the same off-host boundary. See
-[traffic flows](security/networking.md) before choosing a role.
+This baseline covers the default **`dialer`** role. The optional **`overlay-listener`** role
+accepts connections inside one trusted Tailscale or NetBird network where clients and upstreams
+share that network; operators choosing `overlay-listener` must trust the overlay identity
+provider, restrict allowed callers, and maintain the same off-host DMZ boundary. See
+[Networking Architecture](security/networking.md) before selecting a role.
 
 ## Trust boundaries and assets
 
@@ -40,18 +39,24 @@ flowchart TD
     DMZ -. "Blocked: DMZ -> Trusted" .-> FW
 ```
 
+*Each zone is separated by an explicit enforcement boundary: the off-host stateful firewall blocks
+DMZ-to-Trusted initiation, per-overlay process isolation prevents cross-cell pivoting, and
+prefix-checked dialing constrains outbound overlay traffic.*
+
 | Zone | Trust level | Assets |
 | --- | --- | --- |
-| Trusted network (LAN or main VPC) | Trusted | Internal hosts, services, forward-auth proxies (e.g. Authelia), client identities |
+| Trusted network (LAN or main VPC) | Trusted | Internal hosts, services, forward-auth proxies (for example, Authelia), client identities |
 | DMZ segment (VLAN, DMZ VPC, or Kubernetes namespace) | Isolated | `cell` processes, overlay credentials, TLS keys, persistent node state |
 | Third-party overlay (Tailscale, Headscale, WireGuard, NetBird) | Untrusted | Remote services reached through declared routes; remote control planes and peers |
 
 ## Out of scope
 
-Alcatraz does not defend against a compromised trusted-network consumer that holds valid
-credentials for a route, nor does it inspect or sanitize application-layer payloads returned by
-an untrusted upstream service beyond header-size and timeout limits. Off-host network direction
-control is owned by the environment's router or cloud firewall, not by the `cell` binary.
+- **Compromised trusted consumers:** Alcatraz does not defend against a compromised trusted-network
+  consumer that holds valid credentials for a route.
+- **Upstream response content:** Alcatraz does not inspect or sanitize application-layer payloads
+  returned by an untrusted upstream beyond header-size and timeout limits.
+- **Off-host direction control:** the environment's router or cloud firewall owns DMZ-to-Trusted
+  blocking, not the `cell` binary.
 
 ## Threat scenarios and controls
 
@@ -62,7 +67,7 @@ control is owned by the environment's router or cloud firewall, not by the `cell
 - **Controls:**
   - Every overlay runs in userspace netstack with no TUN device, no kernel routes, and no
     `CAP_NET_ADMIN`.
-  - Dialer cells do not bind overlay listeners.
+  - Dialer cells bind no overlay listeners.
   - `tailscale` sets `ShieldsUp=true`, `RouteAll=false`, and clears exit nodes via `EditPrefs`;
     verified by an inbound TCP port scan from a peer in `test/conformance/run-headscale.sh`.
   - `wireguard` runs `wireguard-go` with `tun/netstack` without calling `ListenTCP` and rejects
@@ -141,8 +146,10 @@ control is owned by the environment's router or cloud firewall, not by the `cell
 
 ## Verification status
 
-- [x] Prefix-enforcing dialer unit tests pass (`internal/driver`).
-- [x] WireGuard live conformance test passes (`internal/driver/wireguard/conformance_test.go`).
-- [x] Tailscale/Headscale live conformance test passes (`test/conformance/run-headscale.sh`).
-- [x] L7, UDP, QUIC/HTTP3, PROXY v2, auth, and secret-free audit/OTel tests pass.
-- [ ] Homelab NixOS isolated-VLAN canary probe and smoke test (operator verification before `v0.1.0`).
+| Check | Status | Evidence / scope |
+| --- | --- | --- |
+| Prefix-enforcing dialer unit tests | Verified | `internal/driver` unit tests |
+| WireGuard live inbound-isolation conformance | Verified | `internal/driver/wireguard/conformance_test.go` |
+| Tailscale/Headscale live inbound-isolation conformance | Verified | `test/conformance/run-headscale.sh` |
+| L7, UDP, QUIC/HTTP3, PROXY v2, auth, and secret-free telemetry tests | Verified | `go test ./...` |
+| Homelab NixOS isolated-VLAN canary probe and smoke test | Open | Operator verification before `v0.1.0` |

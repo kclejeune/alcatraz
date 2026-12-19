@@ -1,17 +1,17 @@
 # Docker Compose Deployment
 
-Use this procedure to run Alcatraz cells with Docker Compose on a dedicated DMZ host. Each cell
-runs in its own hardened container attached to a dedicated `br-alcatraz-*` bridge network.
+Deploy Alcatraz cells with Docker Compose on a dedicated DMZ host. Each cell runs in a hardened
+container attached to its own `br-alcatraz-*` bridge network.
 
 ## Prerequisites
 
-- A dedicated Linux host in a DMZ VLAN with an off-host stateful firewall blocking
+- A dedicated Linux host in a DMZ VLAN behind an off-host stateful firewall blocking
   `DMZ -> Trusted LAN`.
 - Docker Engine with Compose v2 and `nftables` enabled.
 - Overlay credentials stored in host files readable only by UID `65532` (or mounted via Docker
   secrets).
 
-## 1. Install the nftables rules
+## 1. Install the host nftables rules
 
 ```mermaid
 flowchart TD
@@ -24,10 +24,11 @@ flowchart TD
     DU -. "drop RFC1918 / CGNAT / metadata" .-> Priv["Blocked Private & Metadata Ranges"]
 ```
 
-Apply `deploy/compose/docker-user.nft` before starting any cell container. It installs rules in
-the `inet alcatraz-docker` table that block containers on `br-alcatraz-*` bridges from initiating
-connections to RFC 1918 private ranges, CGNAT (`100.64.0.0/10`), and cloud metadata
-(`169.254.0.0/16`):
+*Separate `br-alcatraz-*` bridges prevent cross-cell traffic, while the host `alcatraz-docker`
+nftables table blocks container egress to private, CGNAT, and cloud metadata ranges.*
+
+Apply `deploy/compose/docker-user.nft` before starting any cell container (or run
+`deploy/compose/up.sh` to apply and verify the rules atomically before Compose starts):
 
 ```sh
 sudo nft -f deploy/compose/docker-user.nft
@@ -39,21 +40,23 @@ Verify the rules are active:
 sudo nft list table inet alcatraz-docker
 ```
 
+Expected result: the `inet alcatraz-docker` table lists drop rules for RFC 1918, CGNAT
+(`100.64.0.0/10`), and cloud metadata (`169.254.0.0/16`) on `br-alcatraz-*` interfaces. Do not
+start containers if the table is missing.
+
 ## 2. Configure `docker-compose.yaml`
 
-The reference stack in `deploy/compose/docker-compose.yaml` runs each cell with:
+The reference stack in `deploy/compose/docker-compose.yaml` hardens each container with:
 
 - `user: "65532:65532"` (non-root distroless user)
 - `read_only: true` with a bounded `tmpfs` mount for `/tmp`
 - `cap_drop: ["ALL"]` and `security_opt: ["no-new-privileges:true"]`
 - `--require-egress-filter` so startup aborts if `169.254.169.254` is reachable
-- A dedicated bridge network (`br-alcatraz-<cell>`) per overlay so cells cannot talk to each
-  other
+- A dedicated bridge network (`br-alcatraz-<cell>`) per overlay so cells cannot reach each other
 
-Use the bundled `deploy/compose/cells/friend-ts.yaml`. Replace the upstream, source CIDRs
-and the Compose host bind address for your environment. Supply the auth key at
-`deploy/compose/secrets/friend-ts-authkey`, readable by the container user. Build from
-source before the first release.
+Edit `deploy/compose/cells/friend-ts.yaml` with your upstream host, `sources.cidrs`, and DMZ bind
+address, then place the auth key at `deploy/compose/secrets/friend-ts-authkey` readable by UID
+`65532`. Build from source until a tagged release image is published.
 
 ## 3. Start and verify
 
@@ -62,21 +65,28 @@ docker compose -f deploy/compose/docker-compose.yaml up --build -d
 docker compose -f deploy/compose/docker-compose.yaml logs -f friend-ts
 ```
 
-Check startup logs and verify readiness from the configured health client:
+Verify startup and readiness:
 
-- Check the startup logs for an egress filter error.
-- `curl -fsS http://192.168.50.10:8081/readyz` from `192.168.10.1`, the example
-  `health.sources.cidrs` client, returns `ready` with HTTP 200. Omit the port 8081 mapping
-  if you only need health checks inside the bridge network.
+- Confirm the logs show no egress-filter failure.
+- From the allowed `health.sources.cidrs` client (`192.168.10.1` in the example), verify
+  readiness:
+
+  ```sh
+  curl -fsS http://192.168.50.10:8081/readyz
+  ```
+
+  Expected output: `ready` with HTTP `200`. Omit the port `8081` host mapping if health checks
+  only run inside the bridge network.
 
 ## Teardown
 
-Run the following commands from `deploy/compose`. Retain the volume until teardown succeeds.
+Run these commands from `deploy/compose` and retain the state volume until deregistration
+succeeds:
 
 - **Ephemeral cell:** `docker compose down` sends `SIGTERM`, triggering `Deregister()` then
   `Close()`.
-- **Persistent cell:** stop the container first, then run a one-shot deregister container sharing
-  the state volume:
+- **Persistent cell:** stop the container to unlock state, run a one-shot deregister container
+  against the same volume, then remove the stack:
 
   ```sh
   docker compose stop friend-ts

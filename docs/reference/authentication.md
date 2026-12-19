@@ -1,8 +1,9 @@
 # Authentication
 
-Alcatraz separates **inbound authentication** (verifying who on the trusted network is calling
-the route) from **upstream authentication** (what credentials the cell sends to the service on
-the untrusted overlay).
+Alcatraz separates **inbound authentication** (verifying callers on the trusted network) from
+**upstream authentication** (credentials the cell sends to the service on the overlay). Inbound
+credentials are verified, recorded by identity in the audit log, and stripped before any request
+leaves the cell.
 
 ```mermaid
 flowchart TD
@@ -12,16 +13,19 @@ flowchart TD
     Up --> S["Overlay Upstream Service"]
 ```
 
+*The credential scrubber sits between inbound verification and upstream injection so trusted-side
+tokens, session cookies, and proxy headers never leak to an untrusted overlay upstream.*
+
 ## Inbound authentication modes
 
 Configure `routes[].auth.inbound`:
 
-| Mode | Protocols | Summary |
+| Mode | Protocols | Mechanism |
 | --- | --- | --- |
 | `none` | All | Source CIDR allowlist only. |
-| `basic` | HTTPS or TLS gRPC | Browser or client Basic auth with `basic.users[].username` and `passwordRef`. |
-| `password` | HTTP or HTTPS | Browser password form using `password.secretRef` and `cookieSecretRef`. Use TLS for clients. |
-| `token` | HTTPS or TLS gRPC | Constant-time bearer or header token match from a `SecretRef`. |
+| `basic` | HTTPS, TLS gRPC | HTTP Basic auth against `basic.users[].username` and `passwordRef`. |
+| `password` | HTTP, HTTPS | Browser password form with `password.secretRef` and `cookieSecretRef`; serve over TLS. |
+| `token` | HTTPS, TLS gRPC | Constant-time bearer or custom-header token match against a `SecretRef`. |
 | `trustedHeader` | `http`, `https`, `grpc` | Reads caller identity from a forward-auth proxy header (`Remote-User`, etc.). |
 | `jwt` | `http`, `https`, `grpc` | Verifies JWT signatures via JWKS, `issuer`, and `audience`. |
 | `mtls` | `https`, `grpc` | Verifies client TLS certificates against `caRef` and a SAN allowlist. |
@@ -31,12 +35,12 @@ Configure `routes[].auth.inbound`:
 ### `token`
 
 Compares the configured header (default `Authorization: Bearer <token>`) against a secret using
-constant-time comparison (`subtle.ConstantTimeCompare`). The matched token is stripped before
+constant-time comparison (`subtle.ConstantTimeCompare`), then strips the matched header before
 forwarding upstream.
 
 ### `trustedHeader`
 
-Intended for deployments behind a trusted forward-auth proxy such as Authelia or Authentik.
+Use when Alcatraz sits behind a forward-auth proxy such as Authelia or Authentik:
 
 ```yaml
 auth:
@@ -51,14 +55,14 @@ auth:
 
 - `from` is required and must constrain the proxy peer via `cidrs`, `mtls`, or both.
 - Missing or empty `userHeader` values are rejected.
-- If `sources.proxyProtocol` is enabled, `from.cidrs` is checked against the verified client
-  address.
+- Even when `sources.proxyProtocol` is enabled, `from.cidrs` verifies the transport proxy peer IP.
 
 ### `jwt`
 
 Validates `Authorization: Bearer <jwt>` against a remote JWKS endpoint (cached with background
-refresh), verifying signature, expiration, `issuer`, and `audience`. The JWT subject is recorded in
-the audit log `identity` field and the `Authorization` header is stripped before forwarding.
+refresh) or static JWKS, verifying signature, expiration, `issuer`, and `audience`. The JWT
+subject is recorded in the audit log `identity` field, and `Authorization` is stripped before
+forwarding.
 
 ### `mtls`
 
@@ -78,31 +82,25 @@ auth:
 - Matches strictly on Subject Alternative Names (`dns` and `uri`), never the legacy Subject Common
   Name (`CN`).
 - Requires at least one allowed SAN unless `anyFromCA: true` is set explicitly.
-- Because the MVP does not perform CRL or OCSP revocation checks, issue short-lived client
-  certificates.
+- Alcatraz does not perform CRL or OCSP revocation checks; issue short-lived client certificates.
 
 ## Upstream authentication modes
 
 Configure `routes[].auth.upstream`:
 
-- **`passthrough`** (default): forwards the request after stripping Alcatraz inbound credentials.
-- **`injectHeader`**: injects a static header (for example, an upstream API key from a `SecretRef`)
-  inside `httputil.ReverseProxy.Rewrite` after hop-by-hop header removal.
-- **`mtls`**: presents `auth.upstream.mtls.certRef` and `auth.upstream.mtls.keyRef` when dialing
-  the upstream TLS server.
-
-### Safety guard on credential injection
-
-If `auth.upstream.mode` injects credentials (`injectHeader` or `mtls`), Alcatraz rejects
-`auth.inbound.mode: none` at validation time unless `auth.inbound.allowUnauthenticated: true` is
-set explicitly.
+| Mode | Behavior | Guardrail |
+| --- | --- | --- |
+| `passthrough` (default) | Forwards the request after stripping Alcatraz inbound credentials. | Allowed with any inbound mode. |
+| `injectHeader` | Injects a static header (such as an API key from a `SecretRef`) inside `httputil.ReverseProxy.Rewrite` after hop-by-hop removal. | Rejects `auth.inbound.mode: none` unless `allowUnauthenticated: true` is set. |
+| `mtls` | Presents `auth.upstream.mtls.certRef` and `auth.upstream.mtls.keyRef` when dialing the upstream TLS server. | Rejects `auth.inbound.mode: none` unless `allowUnauthenticated: true` is set. |
 
 ## Credential hygiene
 
-Before forwarding any HTTP or gRPC request to an untrusted overlay upstream, Alcatraz:
+Before forwarding any HTTP or gRPC request to an overlay upstream, Alcatraz:
 
 1. Strips inbound `Authorization`, configured token headers, `trustedHeader` user/group headers,
-   and all `X-Alcatraz-*` headers.
+   common client-controlled identity/forwarding headers (`Remote-User`, `X-Forwarded-*`,
+   `X-Real-IP`, `Forwarded`), and all `X-Alcatraz-*` headers.
 2. Strips request trailers (`req.Trailer`) so hop-by-hop smuggling cannot bypass header scrubbing.
 3. Strips W3C `Traceparent` and `Tracestate` headers unless `spec.telemetry.propagateToUpstream:
    true`.

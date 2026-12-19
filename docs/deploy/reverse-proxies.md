@@ -1,8 +1,8 @@
-# Reverse Proxy Integration (Caddy, Traefik, nginx, Gateway API)
+# Reverse Proxy Integration
 
-Alcatraz keeps the `cell` binary small and focused on overlay isolation. When you want full
-edge-proxy capabilities (DNS-01 ACME providers, complex path/header rewrites, response caching,
-WAF, or forward-auth middleware), place a dedicated reverse proxy in front of Alcatraz.
+Alcatraz keeps the `cell` binary focused on overlay isolation. When you need DNS-01 ACME
+providers, path or header rewrites, response caching, WAF rules, or forward-auth middleware, place
+a dedicated reverse proxy in front of Alcatraz.
 
 ```mermaid
 flowchart TD
@@ -11,14 +11,22 @@ flowchart TD
     Cell -->|"Userspace overlay dial"| Up["Remote Overlay Service"]
 ```
 
-The edge proxy never holds overlay credentials or joins the VPN, and the cell never exposes complex
-internet-facing middleware inside the DMZ.
+*The edge proxy terminates public TLS and middleware without holding overlay credentials; the cell
+enforces source CIDR, mTLS, or PROXY v2 checks and dials only declared overlay upstreams.*
 
-## Caddy (recommended)
+## Integration matrix
 
-Caddy provides automatic HTTPS (including DNS-01 plugins), HTTP/3, and forward-auth with minimal
-configuration. Connect Caddy to Alcatraz over mTLS (or a CIDR-restricted LAN hop with
-`trustedHeader`):
+| Edge proxy | L7 auth handoff | L4 client IP preservation | Best fit |
+| --- | --- | --- | --- |
+| **Caddy** | `forward_auth` + mTLS (`trustedHeader`) | Optional plugin | Simplest automatic HTTPS, DNS-01, and HTTP/3 |
+| **Traefik** | ForwardAuth + `serversTransport` mTLS | Native TCP PROXY Protocol v2 | Docker Compose and Kubernetes stacks |
+| **nginx** | `proxy_ssl_*` mTLS | `stream` module `proxy_protocol on` | Existing nginx or NixOS DMZ hosts |
+| **Kubernetes Gateway API** | `HTTPRoute` to `alcatraz-<cell>` Service | `TLSRoute` or L4 PROXY v2 | Cluster-native ingress with `ReferenceGrant` |
+
+## Caddy
+
+Connect Caddy to Alcatraz over mTLS with `trustedHeader` so the cell verifies both the proxy's
+client certificate and the forwarded user identity:
 
 ### Cell manifest (`partner-ts.yaml`)
 
@@ -87,8 +95,7 @@ photos.example.com {
 
 ## Traefik
 
-Traefik works well in Docker Compose and Kubernetes stacks, supporting both L7 forward-auth and L4
-TCP/TLS passthrough with PROXY Protocol v2.
+Traefik supports both L7 forward-auth over mTLS and L4 TCP/TLS passthrough with PROXY Protocol v2.
 
 ### L7 HTTP with ForwardAuth (`dynamic.yaml`)
 
@@ -119,7 +126,7 @@ http:
           keyFile: /etc/traefik/certs/traefik.key
 ```
 
-### L4 TCP / TLS passthrough with PROXY Protocol v2
+### L4 TCP and TLS passthrough with PROXY Protocol v2
 
 ```yaml
 tcp:
@@ -141,7 +148,7 @@ tcp:
 ```
 
 On the cell route, set `sources.proxyProtocol.trustedProxies: [192.168.10.2/32]` so Alcatraz
-accepts the PROXY v2 header only from Traefik and evaluates `sources.cidrs` against the real client
+accepts PROXY v2 headers only from Traefik and evaluates `sources.cidrs` against the real client
 IP.
 
 ## nginx
@@ -186,9 +193,9 @@ stream {
 
 ## Kubernetes Gateway API
 
-On Kubernetes, `warden` reconciles a standard ClusterIP `Service` (`alcatraz-<cell>`) for every
-`Cell` CRD. Point any Gateway API `HTTPRoute` or `TLSRoute` directly at that `Service` (with a
-`ReferenceGrant` if the `Gateway` lives in a separate namespace):
+On Kubernetes, `warden` reconciles a ClusterIP `Service` (`alcatraz-<cell>`) for every `Cell`
+CRD. Point an `HTTPRoute` or `TLSRoute` at that `Service` (with a `ReferenceGrant` when the
+`Gateway` runs in a separate namespace):
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -212,5 +219,5 @@ spec:
           port: 8443
 ```
 
-Make sure the `Cell`'s `sources.cidrs` includes the Gateway controller pod CIDR (or enable PROXY
-Protocol v2 when using an L4 gateway).
+Include the Gateway controller pod CIDR in the `Cell`'s `sources.cidrs` (or configure PROXY
+Protocol v2 for an L4 gateway).

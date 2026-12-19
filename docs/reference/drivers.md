@@ -1,14 +1,17 @@
 # Overlay Drivers
 
-Every Alcatraz overlay driver runs entirely in userspace inside the `cell` process. Drivers
-implement a common Go interface (`internal/driver.Driver`) with four core guarantees:
+Every Alcatraz overlay driver runs in userspace inside the `cell` process and implements
+`internal/driver.Driver` with four guarantees:
 
 - **Zero kernel footprint:** no TUN device, no host routes, and no `CAP_NET_ADMIN`.
-- **Dialer by default.** Only Tailscale and NetBird support the opt-in overlay listener.
-- **Overlay-only DNS:** `Resolve()` uses the overlay's own resolver or static `hosts` map and
+- **Dialer by default:** drivers block inbound overlay traffic unless `spec.role: overlay-listener`
+  is explicitly configured (supported on Tailscale and NetBird only).
+- **Overlay-only DNS:** `Resolve()` queries the overlay's resolver or static `hosts` map and
   never falls back to the host system resolver.
 - **Prefix enforcement:** `driver.Dialer` checks every resolved IP against `Driver.Prefixes()`
-  before dialing and rejects anything outside with `ErrOutsideOverlayPrefixes`.
+  before dialing and rejects any address outside those ranges with `ErrOutsideOverlayPrefixes`.
+
+Every outbound dial passes through this prefix check before touching the userspace netstack:
 
 ```mermaid
 flowchart TD
@@ -19,19 +22,25 @@ flowchart TD
     Stack --> Peer["Remote Overlay Upstream"]
 ```
 
-| Driver | Dialer | Overlay listener | Name source | Explicit logout |
-| --- | --- | --- | --- | --- |
-| Tailscale or Headscale | Yes | Yes | Peer map | Yes |
-| WireGuard | Yes | No | Static hosts | Remote removal |
-| NetBird | Yes | Yes | Static hosts | Provider cleanup |
+*`driver.Dialer` rejects any resolved address outside the driver's declared overlay prefixes
+before opening a netstack socket, preventing poisoned overlay DNS from reaching LAN or cloud
+metadata IPs.*
 
-Dialers support all [route protocols](protocols.md). Listener cells exclude UDP and HTTP/3.
-Use the [auth matrix](authentication.md) to choose a mode for the protocol.
-A static host entry means configured. Reachability requires an independent check.
+## Driver capability matrix
+
+| Driver | Dialer | Overlay listener | Name resolution | Explicit logout (`Caps.Deregister`) | Allowed prefixes |
+| --- | --- | --- | --- | --- | --- |
+| `tailscale` (and Headscale) | Yes | Yes | Peer map (FQDN, short name, hostname) | Yes (`LocalClient.Logout`) | `100.64.0.0/10`, `fd7a:115c:a1e0::/48` |
+| `wireguard` | Yes | No | Static `hosts` map only | No (remove peer remotely) | Union of peer `allowedIPs` |
+| `netbird` | Yes | Yes | Static `hosts` map | No (ephemeral setup key cleanup) | `100.64.0.0/10` |
+
+Dialer cells support all [route protocols](protocols.md); `overlay-listener` cells exclude UDP
+and HTTP/3. See [Authentication](authentication.md) to match an inbound auth mode to each
+protocol. A static `hosts` entry records configuration only; verify reachability independently.
 
 ## Tailscale and Headscale (`driver: tailscale`)
 
-Uses `tailscale.com/tsnet` in userspace netstack mode.
+Uses `tailscale.com/tsnet` in userspace netstack mode:
 
 ```yaml
 overlay:
@@ -46,21 +55,19 @@ overlay:
       - tag:guest-proxy
 ```
 
-### Behavior and isolation
-
-- In dialer mode sets `ShieldsUp = true`, `RouteAll = false`, and clears exit node preferences via `EditPrefs`
-  before marking the cell ready.
-- Matches peer DNS names, then unique short DNS names, then unique hostnames. Arbitrary
-  split DNS and advertised subnets are outside this resolver's scope.
-- Prefixes are fixed to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`.
-- `Caps.Deregister` is `true`: calls `LocalClient.Logout` on ephemeral shutdown and on
-  `cell deregister`.
-- Verified with a live Headscale conformance test (`test/conformance/run-headscale.sh`) that scans
-  the cell from a second peer and confirms zero reachable ports.
+- **Inbound blocking:** in `dialer` mode, sets `ShieldsUp = true`, `RouteAll = false`, and clears
+  exit-node preferences via `EditPrefs` before reporting ready.
+- **Name resolution:** matches peer DNS FQDNs, then unique short DNS names, then unique hostnames.
+  Arbitrary split DNS and advertised subnet routes are outside this resolver's scope.
+- **Prefixes:** fixed to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`.
+- **Deregistration:** `Caps.Deregister` is `true`; calls `LocalClient.Logout` on ephemeral
+  shutdown and on `cell deregister`.
+- **Conformance verification:** `test/conformance/run-headscale.sh` scans the cell from a second
+  peer on a live Headscale instance and asserts zero reachable ports.
 
 ## WireGuard (`driver: wireguard`)
 
-Uses `golang.zx2c4.com/wireguard` (`wireguard-go`) paired with `tun/netstack` in pure userspace.
+Uses `golang.zx2c4.com/wireguard` (`wireguard-go`) paired with `tun/netstack` in pure userspace:
 
 ```yaml
 overlay:
@@ -81,23 +88,19 @@ overlay:
       nas.lab: 10.44.0.7
 ```
 
-### Validation rules
-
-- **No default routes:** `0.0.0.0/0` and `::/0` in `allowedIPs` are rejected at validation time so
-  `Prefixes()` never degenerates into an unrestricted dialer.
-- **Static `hosts` map:** `hosts` is the only hostname source for the WireGuard driver. Every
-  mapped IP must fall inside at least one peer's `allowedIPs`. `Resolve()` never falls back to
-  system DNS.
-- **Peer `endpoint` resolution:** a peer `endpoint` specified as a hostname is resolved once at
-  startup via the host resolver because it is a public underlay address outside the overlay.
-  Endpoints must include a numeric port and contain no whitespace or newlines (preventing UAPI
-  injection).
+- **No default routes:** validation rejects `0.0.0.0/0` and `::/0` in `allowedIPs` so `Prefixes()`
+  never expands into an unrestricted dialer.
+- **Static `hosts` map:** `hosts` is the only hostname source for WireGuard. Every mapped IP must
+  fall inside at least one peer's `allowedIPs`; `Resolve()` never falls back to system DNS.
+- **Peer `endpoint` resolution:** hostname endpoints resolve once at startup via the host resolver
+  because they are public underlay addresses outside the overlay. Endpoints must include a numeric
+  port and contain no whitespace or newlines (preventing UAPI injection).
 - **Deregistration:** WireGuard has no control-plane logout RPC (`Caps.Deregister` is `false`).
-  Revoking a peer is done on the remote peer's configuration.
+  Revoke peer access on the remote WireGuard peer.
 
 ## NetBird (`driver: netbird`)
 
-Uses `github.com/netbirdio/netbird/client/embed` in userspace netstack mode.
+Uses `github.com/netbirdio/netbird/client/embed` in userspace netstack mode:
 
 ```yaml
 overlay:
@@ -111,16 +114,14 @@ overlay:
     managementURL: https://api.netbird.io # or self-hosted management URL
 ```
 
-### Behavior and isolation
+- **Inbound blocking:** in `dialer` mode, initializes `embed.New` with `BlockInbound: true`,
+  `BlockLANAccess: true`, and `DisableClientRoutes: true`, dropping incoming peer traffic
+  regardless of remote NetBird ACLs.
+- **State persistence:** leaves `StatePath` and `ConfigPath` unset for ephemeral cells (in-memory
+  state) and writes them under `--state-dir` for persistent cells.
+- **Prefixes:** fixed to `100.64.0.0/10` (NetBird CGNAT range).
+- **Deregistration:** `Caps.Deregister` is `false`; the embedded client exposes no immediate peer
+  logout RPC, so ephemeral cells rely on NetBird ephemeral setup key cleanup after `Close()`.
 
-- In dialer mode runs `embed.New` with `BlockInbound: true`, `BlockLANAccess: true`, and
-  `DisableClientRoutes: true`, dropping all incoming peer traffic regardless of remote NetBird
-  ACLs.
-- Leaves `StatePath` and `ConfigPath` unset for ephemeral cells (in-memory state) and sets them
-  under `--state-dir` for persistent cells.
-- `Prefixes()` returns `100.64.0.0/10` (NetBird CGNAT range).
-- `Caps.Deregister` is `false`: NetBird's embedded client does not expose an immediate peer logout
-  RPC; ephemeral cells rely on NetBird ephemeral setup key cleanup after `Close()`.
-
-For implementation details and the `go.mod` `circl` replace note, see the
-[NetBird Embedded Client Evaluation](../spikes/netbird-embed.md).
+See [NetBird Embedded Client](../spikes/netbird-embed.md) for implementation details and the
+`go.mod` `circl` replace requirement.

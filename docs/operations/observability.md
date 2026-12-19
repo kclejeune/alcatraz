@@ -1,8 +1,8 @@
 # Observability
 
-Alcatraz exposes three independent telemetry surfaces: structured JSON audit logs, a dedicated
-Prometheus `/metrics` listener, and optional OpenTelemetry OTLP tracing. Secrets, tokens, JWTs,
-and header values are never emitted to any of them.
+Alcatraz exposes three independent telemetry surfaces: structured JSON audit logs on `stdout`, a
+dedicated Prometheus `/metrics` listener, and optional OpenTelemetry OTLP tracing. Secrets,
+tokens, JWTs, and header values are never emitted to any of them.
 
 ```mermaid
 flowchart TD
@@ -13,14 +13,21 @@ flowchart TD
     Cell -. "traceparent stripped" .-> Up["Untrusted Overlay Upstream"]
 ```
 
+*Each telemetry sink is isolated from the untrusted overlay: audit and operational logs stay on
+local stdio, `/metrics` binds its own CIDR-allowlisted port, and OTLP trace headers are stripped
+before upstream dialing by default.*
+
 ## JSON audit log
 
-Completed L4 connections and L7 requests reaching a route handler produce newline-delimited
-JSON events on stdout. Early responses within that handler use `middleware` as the close
-reason. Rejections before dispatch may have no route attribution. Admin mutations include
-an action, actor when available, result and process-local generation. The UI retains the last
-100 events. Output is synchronous and slow consumers can delay request completion. Failed
-writes increment `auditFailures` in UI status. Operational logs go to stderr.
+Every completed L4 connection and L7 request reaching a route handler emits one newline-delimited
+JSON event to `stdout`. Operational logs write to `stderr`.
+
+- **Early rejections:** responses terminated inside route middleware record `closeReason:
+  "middleware"`; rejections before route dispatch may have no route attribution.
+- **Admin mutations:** UI and reload mutations record an `action`, `actor` (when available),
+  `result`, and process-local `generation`. The embedded Admin UI retains the last 100 events.
+- **Synchronous output:** audit writes are synchronous, so a stalled `stdout` collector can delay
+  request completion. Failed writes increment `auditFailures` in UI status.
 
 ```json
 {
@@ -43,14 +50,16 @@ writes increment `auditFailures` in UI status. Operational logs go to stderr.
 }
 ```
 
-- `proxy` is populated only when `sources.proxyProtocol` parsed a PROXY v2 header; `source` always
-  holds the verified client IP.
-- `identity` records the authenticated caller (JWT `sub`, mTLS SAN, or `trustedHeader` user).
-- `traceId` and `spanId` are included when OpenTelemetry tracing is enabled.
+| Field | Populated when | Value |
+| --- | --- | --- |
+| `source` | Always | Verified client IP (from PROXY v2 if enabled, otherwise the TCP/UDP peer). |
+| `proxy` | `sources.proxyProtocol` active | Transport TCP peer IP that sent the PROXY v2 header. |
+| `identity` | Inbound auth verified | Authenticated caller (JWT `sub`, mTLS SAN, OIDC user, or `trustedHeader` user). |
+| `traceId`, `spanId` | OpenTelemetry enabled | Active trace and span identifiers for correlation. |
 
 ## Prometheus metrics
 
-Prometheus metrics are served on their own dedicated listener (`spec.metrics`), separate from
+Prometheus `/metrics` runs on its own dedicated listener (`spec.metrics`), separate from
 `spec.health`, because metrics expose route names and peer counts. Leaving `spec.metrics` unset
 disables the listener.
 
@@ -63,19 +72,18 @@ spec:
       cidrs: [192.168.10.5/32]
 ```
 
-### Exported metrics
-
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `alcatraz_route_upstream_reachable` | Gauge | `cell`, `route` | Latest probe result. The series disappears when the probe is removed. |
+| `alcatraz_route_upstream_reachable` | Gauge | `cell`, `route` | Latest upstream probe result (`1` reachable, `0` unreachable); series disappears when the probe is removed. |
 | `alcatraz_route_connections_total` | Counter | `cell`, `route`, `protocol`, `status` | Total connections or requests handled per route. |
-| `alcatraz_route_bytes_total` | Counter | `cell`, `route`, `direction` | Total bytes transferred (`in` / `out`). |
+| `alcatraz_route_bytes_total` | Counter | `cell`, `route`, `direction` | Total bytes transferred (`in` or `out`). |
 | `alcatraz_driver_up` | Gauge | `cell`, `driver` | `1` when the overlay driver is up, `0` otherwise. |
 | `alcatraz_driver_peers` | Gauge | `cell`, `driver` | Current number of overlay peers visible to the cell. |
 | `alcatraz_driver_last_handshake_timestamp_seconds` | Gauge | `cell`, `driver` | Unix timestamp of the most recent overlay handshake (`0` if unavailable). |
 | `alcatraz_driver_key_expiry_timestamp_seconds` | Gauge | `cell`, `driver` | Unix timestamp of overlay node key expiry (`0` if non-expiring). |
 
-Counters accumulate per route name for the process lifetime, including a reused name.
+Counters accumulate per route name for the process lifetime, including if a route name is removed
+and reused.
 
 ## OpenTelemetry tracing
 
@@ -93,12 +101,10 @@ spec:
     propagateToUpstream: false
 ```
 
-### Redaction
-
 - **Collector placement:** point `otlp.endpoint` at a collector inside the DMZ or over an explicit
-  egress path. Never open a DMZ-to-LAN rule just for telemetry.
+  egress path. Never open a DMZ-to-LAN rule for telemetry.
 - **No upstream trace leakage by default:** `propagateToUpstream` defaults to `false`, and the L7
-  proxy strips incoming `Traceparent` and `Tracestate` headers so internal trace IDs are not
-  exposed to untrusted overlay services.
+  proxy strips incoming `Traceparent` and `Tracestate` headers so internal trace IDs do not reach
+  untrusted overlay services.
 - **No PII or secrets in spans:** spans record cell name, route name, protocol, status, and byte
   counts, never auth tokens, headers, or query strings.

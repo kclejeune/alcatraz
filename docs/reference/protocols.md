@@ -1,18 +1,21 @@
 # Protocols and Routing
 
-Each entry in `spec.routes` binds one local listener on the trusted-network side and forwards
-connections to one declared `upstream.host:upstream.port` over the overlay driver.
+Each entry in `spec.routes` binds a local listener on the trusted-network side and forwards
+connections to one declared `upstream.host:upstream.port` through the overlay driver.
 
-## Supported protocols
+## Protocol matrix
 
-| Protocol | Layer | TLS termination | Notes |
+| Protocol | Layer | Inbound TLS termination | Behavior |
 | --- | --- | --- | --- |
-| `tcp` | L4 | None | Raw bidirectional byte stream; closes promptly on context cancel. |
+| `tcp` | L4 | None | Raw bidirectional byte stream; closes promptly on context cancellation. |
 | `udp` | L4 | None | Stateful NAT session table keyed by client `addr:port` with idle expiry and session cap. |
-| `tls-passthrough` | L4.5 | None | Peeks ClientHello SNI and rejects missing or unlisted names without terminating TLS. |
-| `http` | L7 | None | HTTP/1.1 reverse proxy with header stripping, auth, and audit logging. |
-| `https` | L7 | Terminates inbound TLS | Supports HTTP/1.1, HTTP/2, and optional QUIC/HTTP3 (`listen.http3: true`). |
-| `grpc` | L7 | Optional (`listen.tls`) | HTTP/2 (`h2c` without TLS, or TLS) preserving streaming and response trailers. |
+| `tls-passthrough` | L4.5 | None | Peeks `ClientHello` SNI and rejects missing or unlisted names without terminating TLS. |
+| `http` | L7 | None | HTTP/1.1 reverse proxy with header stripping, inbound auth, and audit logging. |
+| `https` | L7 | Terminates inbound TLS | HTTP/1.1, HTTP/2, and optional QUIC/HTTP3 (`listen.http3: true`). |
+| `grpc` | L7 | Optional (`listen.tls`) | HTTP/2 (`h2c` without TLS, or TLS) preserving streaming bodies and response trailers. |
+
+Every accepted connection or datagram passes through PROXY v2 verification (if enabled) and source
+CIDR filtering before protocol handling begins:
 
 ```mermaid
 flowchart TD
@@ -29,6 +32,9 @@ flowchart TD
     L7 --> Dial
 ```
 
+*Source CIDR and PROXY v2 checks gate every protocol path before application bytes are read or an
+upstream dial is attempted.*
+
 ## L4 protocols
 
 ### `tcp`
@@ -44,54 +50,52 @@ overlay UDP socket:
 
 - Validates every incoming datagram's source IP against `sources.cidrs` before creating or looking
   up a session.
-- Enforces `limits.maxConns` as the maximum number of concurrent NAT sessions and expires idle
-  sessions after `limits.idleTimeout` (default `60s`).
+- Caps concurrent NAT sessions with `limits.maxConns` and expires idle sessions after
+  `limits.idleTimeout` (default `60s`).
 - Supports `auth.inbound.mode: none` only.
 
 ### `tls-passthrough`
 
 Inspects the TLS `ClientHello` record on accepted connections without terminating TLS:
 
-- `listen.sni` is required and must be non-empty.
-- Connections with no SNI extension or an SNI not in `listen.sni` are rejected before dialing
-  upstream.
-- Because the client supplies the SNI in plaintext, `listen.sni` is routing validation, not
-  authentication. The upstream service performs TLS authentication end to end.
+- Requires a non-empty `listen.sni` list.
+- Rejects connections with no SNI extension or an unlisted SNI before dialing upstream.
+- Treats `listen.sni` as routing validation, not authentication, because the client sends SNI in
+  plaintext. The upstream service performs TLS authentication end to end.
 
 ## L7 protocols
 
 ### `http` and `https`
 
-Uses a hardened `httputil.ReverseProxy` backed by `driver.Dialer`:
+Runs a hardened `httputil.ReverseProxy` backed by `driver.Dialer`:
 
 - Terminates inbound TLS on `https` routes using `listen.tls.certRef` and `listen.tls.keyRef`.
 - Supports `upstream.tls.mode: reoriginate` with custom `serverName`, `caRef`, and optional
-  upstream client certificates (`clientCertRef` / `clientKeyRef`).
+  upstream client certificates (`clientCertRef` and `clientKeyRef`).
 - Strips inbound auth headers, `X-Alcatraz-*`, hop-by-hop headers, request trailers, and W3C
   `Traceparent`/`Tracestate` (unless `spec.telemetry.propagateToUpstream: true`).
 
-### QUIC / HTTP3 (`listen.http3: true`)
+### QUIC and HTTP/3 (`listen.http3: true`)
 
 Available on `https` routes:
 
 - Binds a UDP listener on the same address and port alongside the TCP listener and advertises
   `Alt-Svc: h3=":port"; ma=86400` on TCP HTTPS responses.
 - Enforces `sources.cidrs` per UDP datagram before QUIC handshake packets reach `quic-go`.
-- Uses the same TLS certificate loader (reloaded on `SIGHUP` and file change) and inbound auth
-  pipeline as TCP HTTPS.
-- `sources.proxyProtocol` is rejected on `http3: true` routes because PROXY Protocol v2 is TCP
-  only.
+- Shares the TLS certificate loader (reloaded on `SIGHUP` and file change) and inbound auth
+  pipeline with TCP HTTPS.
+- Rejects `sources.proxyProtocol` because PROXY Protocol v2 is TCP only.
 
 ### `grpc`
 
-Configures an HTTP/2 reverse proxy (TLS when `listen.tls` is present, or `h2c` cleartext HTTP/2
-when omitted) that flushes streaming bodies immediately and forwards gRPC status trailers without
+Runs an HTTP/2 reverse proxy (TLS when `listen.tls` is set, or `h2c` cleartext HTTP/2 when
+omitted) that flushes streaming bodies immediately and forwards gRPC status trailers without
 buffering.
 
 ## PROXY Protocol v2
 
-When Alcatraz sits behind a TCP load balancer or NLB that does not preserve client source IPs,
-configure `sources.proxyProtocol`:
+Configure `sources.proxyProtocol` when a TCP load balancer or NLB sits in front of Alcatraz and
+does not preserve client source IPs:
 
 ```yaml
 sources:
@@ -101,13 +105,10 @@ sources:
     trustedProxies: [192.168.50.2/32]
 ```
 
-Rules:
-
 - `trustedProxies` must be non-empty.
-- A connection from a peer outside `trustedProxies` is rejected synchronously before reading any
-  PROXY header bytes; it is never treated as a direct client.
+- Peers outside `trustedProxies` are rejected synchronously before any PROXY header bytes are
+  read; they are never treated as direct clients.
 - PROXY header parsing runs in a bounded worker pool with a short read deadline so a slow proxy
   cannot stall the accept loop.
-- After parsing, the client address from the PROXY v2 header is used for `sources.cidrs`,
-  `trustedHeader.from.cidrs`, and the audit log's `source` field. The real TCP peer is logged in
-  the audit event's `proxy` field.
+- The parsed client IP is evaluated against `sources.cidrs` and recorded in the audit log's
+  `source` field, while the transport TCP peer is logged in the `proxy` field.

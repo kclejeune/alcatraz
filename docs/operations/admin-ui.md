@@ -19,6 +19,10 @@ permits.
 All mutating endpoints require the `X-Alcatraz-UI: 1` header in addition to the configured inbound
 authentication (`oidc`, `mtls`, `jwt`, `trustedHeader`, `token`, `password`, or `basic`).
 
+For UI mutations behind a TLS-terminating edge, set `spec.ui.publicOrigin` to the public
+HTTPS origin for header or token authentication. Password authentication uses
+`password.publicOrigin` and OIDC uses its configured redirect origin.
+
 Set `spec.ui.allowedUpstreams` to restrict which overlay hostnames, globs, or CIDRs delegated
 editors can target via the UI (and which overlay peers appear in `GET /api/peers`).
 
@@ -88,14 +92,18 @@ spec:
         allowedDomains: [example.com]
 ```
 
-## Ownership
+## Route ownership and persistence
 
-YAML owns declared routes. A toggle overrides the enabled flag until reset. Removing a
-route on a successful reload discards its override. Renaming is removal plus creation.
-UI-created routes live in `ui-state.json`. Kubernetes ephemeral pods lose it upon replacement.
-Host firewall rules, published ports, Services and NetworkPolicies are generated from declared
-settings. A new local listener may require a separate deployment update to be reachable.
-Use the [state commands](../getting-started/cli.md) to review changes before promoting them.
+- **Declarative routes:** `Cell` YAML owns declared routes. Toggling a declared route in the UI
+  overrides its `enabled` flag until reset; removing the route on a reload discards the override.
+  Renaming a declared route behaves as removal plus creation.
+- **Dynamic routes:** UI-created routes persist in `ui-state.json` under `--state-dir`. Ephemeral
+  Kubernetes pods lose `ui-state.json` when replaced.
+- **Network publication:** host firewall rules, published ports, Kubernetes `Service` objects,
+  and `NetworkPolicy` rules are generated from declared YAML settings. A dynamic route on a new
+  local port may require a separate deployment update to become reachable.
+- **Promotion:** use the [`cell state` commands](../getting-started/cli.md) to export, review,
+  and promote dynamic routes into YAML.
 
 ## Views
 
@@ -139,6 +147,58 @@ and `tls-passthrough`) and select a target directly from discovered overlay peer
 ![Alcatraz Admin UI add route modal](../images/ui/add-route-modal-light.png#gh-light-mode-only)
 ![Alcatraz Admin UI add route modal](../images/ui/add-route-modal-dark.png#gh-dark-mode-only)
 
+### Reusable OIDC clients and delegated authentication
+
+Declare credentials once under `spec.oidcClients`. The following fragment enables a named
+client for dynamic routes and fixes the headers and trusted proxy for header authentication.
+Merge these fields into an existing Cell with an authenticated UI.
+
+```yaml
+spec:
+  oidcClients:
+    corp:
+      issuer: https://idp.example.com
+      clientID: apps
+      clientSecretRef: { name: corp-sso, key: client }
+      cookieSecretRef: { name: corp-sso, key: cookie }
+      redirectURL: https://app.example.com/app/callback
+      sessionTTL: 2h
+      allowedGroups: [ops, engineering]
+  ui:
+    dynamicOIDCClients: [corp]
+    dynamicTrustedHeader:
+      userHeader: Remote-User
+      groupsHeader: Remote-Groups
+      from: { cidrs: ["192.168.50.5/32"] }
+```
+
+Use `{ mode: oidc, oidc: { clientRef: corp } }` in `auth.inbound` or `spec.ui.auth`.
+Inline OIDC remains supported for declarative configuration. A declarative override can
+replace the redirect URL, scopes or TTL. Providing any allowlist replaces all three inherited
+lists. The UI requires a claim allowlist for public OIDC access. Redirects require HTTPS
+except on loopback. Use a dedicated callback per public origin and register it with the IdP.
+On shared listeners the callback and its `/logout` suffix must belong to the protected path.
+
+Only route editors see approved authentication profiles in `/api/status`. Both dynamic
+profiles are disabled by default. Dynamic OIDC clients need a default redirect URL.
+Editors inherit that URL, scopes and TTL. They may narrow a configured allowlist using
+exact entries in the same category. An unrestricted client allows any authenticated user
+unless the route adds restrictions. The trusted-header profile must match exactly.
+Use dedicated proxy addresses (/24 or narrower for IPv4 and /64 or narrower for IPv6).
+The proxy must replace incoming identity headers.
+
+Check persisted routes before tightening these settings. Startup and reload reject incompatible
+routes, including unauthenticated routes that would inherit public source CIDRs. Change or
+remove those routes before removing their approval.
+
+Routes sharing a named client and redirect URL share sessions and logout. Each request applies
+the receiving route's claim restrictions and maximum lifetime. The Admin UI has an independent
+session. Send a POST to `/_alcatraz/logout` or the callback path with `/logout` appended.
+Cookies span ports on a host. Use separate hostnames for different trust boundaries.
+Changing a named client or rotating its secrets requires restarting the Cell. Route-only
+reloads preserve named-client sessions. Restarting or rebuilding an inline authenticator
+invalidates its sessions. Revocation state is process-local, so replicas cannot share sessions.
+
 ### Audit log
 
 The **Audit** tab displays recent connection and request events scoped to the caller's route ACLs,
@@ -152,7 +212,7 @@ with filters by route, HTTP status code, source IP, and authenticated identity (
 
 When running multiple isolated cells across different overlay networks (Tailscale, WireGuard,
 NetBird), `warden` can serve a read-only **Fleet Dashboard** using the same embedded UI. Each cell
-keeps its own Admin UI, ACLs, and permission ceiling — the fleet view aggregates status and routes
+keeps its own Admin UI, ACLs, and permission ceiling; the fleet view aggregates status and routes
 and links directly into each cell's UI.
 
 ### Kubernetes (`warden run --fleet-listen` / `--fleet-config`)
@@ -170,7 +230,7 @@ Kubernetes, pass `--fleet-config` and `--fleet-secrets-dir` with explicit `sourc
 `auth`, and `tls` (or a narrowly scoped `trustedEdge.cidrs` policy).
 
 In Kubernetes, each cell's Admin UI is published on its own dedicated internal Service
-(`alcatraz-<cell>-ui`, defaulting to `ClusterIP`) governed independently by `spec.ui.exposure`,
+(`alcui-<cell>`, defaulting to `ClusterIP`) governed independently by `spec.ui.exposure`,
 never on the cell's data-plane Service (`spec.exposure`). Set the optional
 `alcatraz.kclj.io/ui-url` annotation on a `Cell` resource to enable direct **Open Cell Admin UI**
 links from the fleet view.
@@ -183,7 +243,7 @@ links from the fleet view.
   and higher modes, and requires at least one of `allowedEmails`, `allowedDomains`, or
   `allowedGroups` when using OIDC.
 - **Explicit dynamic route auth:** Creating a route in the Admin UI requires selecting an inbound
-  authentication mode (`trustedHeader` for HTTP/gRPC or explicit `none` with confirmation). Public
+  authentication mode (approved `trustedHeader` for HTTP/gRPC, approved `oidc` for HTTP, or explicit `none` with confirmation). Public
   dynamic routes with `auth.inbound.mode: none` are rejected unless
   `spec.ui.allowUnauthenticatedDynamicRoutes: true` is configured.
 - **Browser and CSRF hardening:** The embedded SPA uses SHA-256 script hashes (no `'unsafe-inline'`
@@ -195,7 +255,7 @@ links from the fleet view.
 
 For NixOS, Docker Compose, or multi-host deployments, run `warden fleet` with a YAML config listing
 each cell's Admin UI endpoint. Non-loopback bindings require `sources.cidrs`, authenticated `auth`,
-and `tls` (or `trustedEdge.enabled: true` with non-wildcard `trustedEdge.cidrs`). Authenticated
+and `tls` (or `trustedEdge.enabled: true` with `trustedEdge.cidrs` restricted to /24 or narrower for IPv4 and /64 or narrower for IPv6). Authenticated
 cell polls disable HTTP redirects and require `https://` for off-host endpoints unless explicitly
 overridden.
 

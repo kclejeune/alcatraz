@@ -1,12 +1,12 @@
 # Kubernetes Deployment
 
-Alcatraz provides a native Kubernetes integration built around the `alcatraz.kclj.io/v1alpha1`
-`Cell` CustomResourceDefinition (CRD) and the `warden` controller.
+Deploy Alcatraz cells on Kubernetes using the `alcatraz.kclj.io/v1alpha1` `Cell`
+CustomResourceDefinition (CRD) and the `warden` controller.
 
-Configure `spec.health` and allow the kubelet probe source to get a runtime Ready condition.
-Without a health endpoint an available Deployment reports `Unverified` and Ready remains false.
-Warden waits for observed scale-down before reporting Disabled or Expired. Inspect
-`status.conditions[].message` for reconciliation errors and recovery instructions.
+Configure `spec.health` and allow the kubelet probe source CIDR so `warden` can report a runtime
+`Ready` condition. Without a health endpoint, an available `Deployment` reports `Unverified` and
+`Ready` stays `False`. `warden` waits for observed scale-down before reporting `Disabled` or
+`Expired`. Check `status.conditions[].message` for reconciliation errors and recovery steps.
 
 ## Architecture
 
@@ -20,6 +20,9 @@ flowchart TB
     Warden -->|"reconciles"| NP["NetworkPolicy (default-deny + egress filter)"]
     Warden -->|"on persistent delete"| Job["Finalizer Job (cell deregister)"]
 ```
+
+*`warden` enforces admission and isolation primitives before pods start, carries no application
+traffic, and runs a deregister `Job` before releasing the finalizer on persistent cells.*
 
 - **`warden`** watches `Cell` resources and reconciles a hardened `ServiceAccount`, `Deployment`,
   `Service`, and default-deny `NetworkPolicy` per cell. `warden` carries no data-plane traffic.
@@ -103,7 +106,7 @@ spec:
           mode: none
 ```
 
-## What `warden` reconciles
+## Reconciled resources
 
 For every `Cell`, `warden` creates and maintains:
 
@@ -111,7 +114,16 @@ For every `Cell`, `warden` creates and maintains:
 - **`Deployment`:** `runAsNonRoot: true`, UID `65532`, `readOnlyRootFilesystem: true`,
   `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `seccompProfile.type:
   RuntimeDefault`, projected Secret volumes mounted read-only, and a writable state mount.
-- **`Service`:** exposes declared route ports (TCP and UDP for `udp` or `http3: true` routes).
+- **`Service`** exposes declared route ports (TCP and UDP for `udp` or `http3: true` routes).
+  The data Service uses `alcatraz-<cell>`. The Admin UI gets a separate `alcui-<cell>` Service
+  that defaults to `ClusterIP`. Configure publication independently through `spec.ui.exposure`.
+  Names exceeding 63 characters use a role-specific prefix and a hash of the Cell name.
+  During upgrades, point UI ingress and DNS at the dedicated Service. If an earlier preview
+  created `alcatraz-<cell>-ui`, verify ownership before retiring it because that name can
+  belong to another Cell. Warden checks management labels and the Cell UID before modifying
+  Services. Existing data Services with matching warden labels acquire a UID on reconciliation.
+  The `spec.oidcClients` secret references are projected into the Cell pod. Restart it after
+  credential rotation. Use `--require-image-digest` with a complete SHA-256 image digest.
 - **`NetworkPolicy`:** default-deny ingress except from `sources.cidrs` on declared route ports
   (and `health`/`metrics` CIDRs on their ports), plus egress blocking RFC 1918, CGNAT, and
   `169.254.0.0/16`.

@@ -22,12 +22,12 @@ const repo = config.github ?? "https://github.com/kclejeune/alcatraz";
 
 const quickstart = {
   yaml: cellYaml,
-  cli: `go build -o ./bin/cell ./cmd/cell
+  cli: `go build -o ./bin/alcatraz ./cmd/alcatraz
 cp examples/quickstart.yaml cell.yaml
 # Edit the peer address and supply secrets/partner-ts-authkey
-./bin/cell validate -c cell.yaml
-./bin/cell doctor --offline -c cell.yaml --secrets-dir ./secrets
-./bin/cell -c cell.yaml --secrets-dir ./secrets --state-dir ./state`,
+./bin/alcatraz cell validate -c cell.yaml
+./bin/alcatraz cell doctor --offline -c cell.yaml --secrets-dir ./secrets
+./bin/alcatraz cell -c cell.yaml --secrets-dir ./secrets --state-dir ./state`,
   nixos: `# Convert the edited manifest first with yq -o=json cell.yaml > partner-ts.json
 # In a NixOS module with inputs and pkgs in scope
 imports = [ inputs.alcatraz.nixosModules.default ];
@@ -155,12 +155,13 @@ const targets = [
               Pre-release · Apache-2.0
             </a>
             <h1 class="az-title mt-6 text-foreground">
-              Use a partner’s API. <span class="az-gradient">Keep your servers off their VPN.</span>
+              Reach any overlay network.
+              <span class="az-gradient block">Join none of them.</span>
             </h1>
             <p class="mt-6 max-w-xl text-[1.0625rem] leading-relaxed text-muted-foreground">
-              One isolated cell joins each partner network and forwards the services you choose.
-              Clients use an ordinary URL or SSH port. You provide an isolated segment and
-              off-host firewall rules that prevent new connections back into your network.
+              Each isolated cell joins one overlay in userspace and exposes only the services you
+              declare on a local port. Clients connect to an ordinary URL or TCP port while an
+              off-host stateful firewall blocks new connections back into your LAN or VPC.
             </p>
             <div class="mt-8 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
               <LinkButton
@@ -226,8 +227,9 @@ const targets = [
                 One cell per network
               </h2>
               <p class="mt-2.5 text-[0.9375rem] leading-relaxed text-muted-foreground">
-                Each overlay runs in its own userspace process. Your machines connect to the cell,
-                and the cell dials only the upstreams you declare.
+                Each overlay runs in a separate userspace process with its own credentials and
+                identity. Trusted clients open connections to the cell; the cell dials only
+                declared upstreams inside the overlay's IP prefixes.
               </p>
             </div>
             <a href={href("/security/architecture/")} class="az-link shrink-0 text-sm">
@@ -384,7 +386,7 @@ const targets = [
         <div class="mx-auto max-w-6xl px-4 py-16 sm:px-6">
           <p class="az-eyebrow">Capabilities</p>
           <h2 id="capabilities-heading" class="az-h2 mt-2 max-w-2xl">
-            Built into one binary
+            Single-binary data plane
           </h2>
           <div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {capabilities.map((cap) => (

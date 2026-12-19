@@ -211,10 +211,10 @@ Usage:
 
 Available Commands:
   completion  Generate the autocompletion script for the specified shell
-  fleet       Run the standalone read-only multi-cell Fleet Dashboard
+  fleet       Serve the read-only multi-cell Fleet Dashboard by polling cell Admin UI APIs
   help        Help about any command
   render      Render hardened Kubernetes manifests for a Cell YAML resource
-  run         Run the live warden Kubernetes controller loop
+  run         Run the live Kubernetes Cell controller
   version     Print warden version
 
 Flags:
@@ -226,7 +226,7 @@ Use "warden [command] --help" for more information about a command.
 ### `warden fleet`
 
 ```text
-Run the standalone read-only multi-cell Fleet Dashboard
+Serve the read-only multi-cell Fleet Dashboard by polling cell Admin UI APIs
 
 Usage:
   warden fleet [flags]
@@ -246,19 +246,19 @@ Usage:
   warden render [flags]
 
 Flags:
-  -c, --config string          Path to Cell YAML file
+  -c, --config string          Path to Cell YAML resource
       --deregister-job         Render the persistent-cell deregister Job
       --expires-at string      Required RFC3339 deadline for ephemeral cells
   -h, --help                   help for render
-      --image string           Cell container image (default "ghcr.io/kclejeune/alcatraz-cell:v0.1.0")
-  -n, --namespace string       Target Kubernetes namespace
+      --image string           Cell container image (default "ghcr.io/kclejeune/alcatraz:v0.1.0")
+  -n, --namespace string       Target namespace override (defaults to metadata.namespace)
       --require-image-digest   Require --image to be pinned by @sha256: digest
 ```
 
 ### `warden run`
 
 ```text
-Run the live warden Kubernetes controller loop
+Run the live Kubernetes Cell controller
 
 Usage:
   warden run [flags]
@@ -268,7 +268,7 @@ Flags:
       --fleet-listen string        Optional loopback address:port (or override with --fleet-config) to serve the read-only Fleet Dashboard over watched Cell CRs
       --fleet-secrets-dir string   Directory for secret files referenced by --fleet-config
   -h, --help                       help for run
-      --image string               Cell container image (default "ghcr.io/kclejeune/alcatraz-cell:v0.1.0")
+      --image string               Cell container image (default "ghcr.io/kclejeune/alcatraz:v0.1.0")
       --kubeconfig string          Path to kubeconfig (defaults to in-cluster config)
       --namespaces strings         Namespaces to watch (empty watches all namespaces)
       --require-image-digest       Require --image to be pinned by @sha256: digest
