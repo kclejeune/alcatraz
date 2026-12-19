@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -59,7 +60,18 @@ func ValidateDynamicRoutePolicy(r v1alpha1.RouteSpec) error {
 		return errors.New("dynamic routes cannot configure trustedHeader mTLS CA secret bindings")
 	}
 	if r.Auth.Inbound.OIDC != nil {
-		return errors.New("dynamic routes cannot configure OIDC secret bindings")
+		o := r.Auth.Inbound.OIDC
+		if strings.TrimSpace(o.ClientRef) == "" ||
+			strings.TrimSpace(o.Issuer) != "" ||
+			strings.TrimSpace(o.ClientID) != "" ||
+			strings.TrimSpace(o.ClientSecretRef.Name) != "" ||
+			strings.TrimSpace(o.ClientSecretRef.Key) != "" ||
+			strings.TrimSpace(o.CookieSecretRef.Name) != "" ||
+			strings.TrimSpace(o.CookieSecretRef.Key) != "" {
+			return errors.New(
+				"dynamic routes can only use OIDC via a pre-configured spec.oidcClients clientRef (inline OIDC secrets and issuer are not permitted)",
+			)
+		}
 	}
 	if r.Auth.Inbound.Password != nil {
 		return errors.New("dynamic routes cannot configure password secret bindings")
@@ -85,6 +97,56 @@ func ValidateDynamicRoutePolicy(r v1alpha1.RouteSpec) error {
 		return errors.New("dynamic routes cannot configure upstream health checks")
 	}
 	return nil
+}
+
+// validateDynamicAuth runs on writes and every reconciliation, including persisted state.
+func validateDynamicAuth(spec *v1alpha1.CellSpec, r v1alpha1.RouteSpec) error {
+	ui := spec.UI
+	if ui == nil {
+		ui = &v1alpha1.UISpec{}
+	}
+	a := r.Auth.Inbound
+	switch a.Mode {
+	case v1alpha1.InboundAuthNone:
+		if !ui.AllowUnauthenticatedDynamicRoutes &&
+			v1alpha1.IsPublicExposure(r.EffectiveSources(spec.Sources), spec.Exposure) {
+			return errors.New(
+				"unauthenticated dynamic routes on public bindings require spec.ui.allowUnauthenticatedDynamicRoutes: true",
+			)
+		}
+	case v1alpha1.InboundAuthTrustedHeader:
+		if ui.DynamicTrustedHeader == nil ||
+			!reflect.DeepEqual(ui.DynamicTrustedHeader, a.TrustedHeader) {
+			return errors.New("dynamic routes require the operator-approved trustedHeader profile")
+		}
+	case v1alpha1.InboundAuthOIDC:
+		o := a.OIDC
+		if o == nil || !slices.Contains(ui.DynamicOIDCClients, o.ClientRef) {
+			return errors.New("OIDC client is not approved for dynamic routes")
+		}
+		c, ok := spec.OIDCClients[o.ClientRef]
+		if !ok || c.RedirectURL == "" || (o.RedirectURL != "" && o.RedirectURL != c.RedirectURL) ||
+			len(o.Scopes) > 0 ||
+			o.SessionTTL.Duration != 0 {
+			return errors.New(
+				"dynamic OIDC routes must inherit client redirect URL, scopes and session TTL",
+			)
+		}
+		if c.Merge(nil).HasAllowlist() &&
+			(!subset(o.AllowedGroups, c.AllowedGroups) || !subset(o.AllowedEmails, c.AllowedEmails) || !subset(o.AllowedDomains, c.AllowedDomains)) {
+			return errors.New("dynamic OIDC allowlists must be subsets of client allowlists")
+		}
+	}
+	return nil
+}
+
+func subset(values, allowed []string) bool {
+	for _, v := range values {
+		if !slices.Contains(allowed, v) {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateAllowedUpstream verifies that host matches at least one entry in allowedUpstreams
@@ -401,6 +463,9 @@ func (st State) Merged(cfg *v1alpha1.Cell) (*v1alpha1.Cell, error) {
 	merged.Spec.Routes = slices.Clone(cfg.Spec.Routes)
 	for _, r := range st.DynamicRoutes {
 		if err := ValidateDynamicRoutePolicy(r); err != nil {
+			return nil, err
+		}
+		if err := validateDynamicAuth(&cfg.Spec, r); err != nil {
 			return nil, err
 		}
 		if cfg.Spec.UI != nil {

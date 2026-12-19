@@ -1,5 +1,13 @@
 export type UIMode = 'off' | 'view' | 'toggle' | 'routes' | 'networks' | 'admin';
 
+export interface TrustedHeaderProfile {
+  userHeader: string;
+  groupsHeader?: string;
+  from: { cidrs: string[] };
+  allowedUsers?: string[];
+  allowedGroups?: string[];
+}
+
 export interface CellStatusResponse {
   mode?: 'cell' | 'fleet';
   expiresAt?: string;
@@ -22,6 +30,8 @@ export interface CellStatusResponse {
   canCreateRoute?: boolean;
   canReload?: boolean;
   allowUnauthenticatedDynamicRoutes?: boolean;
+  oidcClients?: string[];
+  dynamicTrustedHeader?: TrustedHeaderProfile;
 }
 
 export interface FleetRouteBrief {
@@ -181,11 +191,12 @@ export interface NewRouteInput {
     inbound: {
       mode: string;
       allowUnauthenticated?: boolean;
-      trustedHeader?: {
-        userHeader: string;
-        groupsHeader?: string;
-        from: { cidrs: string[] };
-        allowedUsers?: string[];
+      trustedHeader?: TrustedHeaderProfile;
+      oidc?: {
+        clientRef: string;
+        redirectURL?: string;
+        allowedEmails?: string[];
+        allowedDomains?: string[];
         allowedGroups?: string[];
       };
     };

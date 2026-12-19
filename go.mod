@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	github.com/caddyserver/certmagic v0.21.3
 	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/distribution/reference v0.6.0
 	github.com/netbirdio/netbird v0.85.2
 	github.com/prometheus/client_golang v1.24.1
 	github.com/quic-go/quic-go v0.64.0
@@ -135,6 +136,7 @@ require (
 	github.com/netbirdio/go-nat v0.0.0-20260821095157-6b2c8c5c74e8 // indirect
 	github.com/netbirdio/ice/v4 v4.0.0-20261021152109-d0e5dfacb548 // indirect
 	github.com/netbirdio/wireguard-go v0.0.0-20261021152105-0de46b309cdb // indirect
+	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/petermattis/goid v0.0.0-20250303134427-723919f7f203 // indirect
 	github.com/pion/dtls/v3 v3.1.14 // indirect
 	github.com/pion/logging v0.2.4 // indirect

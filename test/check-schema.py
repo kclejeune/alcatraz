@@ -43,3 +43,23 @@ listener.update(protocol="https", tls={
 check(fixture)
 listener["port"] = 65536
 check(fixture, valid=False)
+
+fixture = yaml.safe_load(Path("examples/quickstart.yaml").read_text())
+spec = fixture["spec"]
+client = {
+    "issuer": "https://issuer.example.com",
+    "clientID": "app",
+    "clientSecretRef": {"name": "client"},
+    "cookieSecretRef": {"name": "cookie"},
+    "redirectURL": "https://app.example.com/callback",
+}
+spec["oidcClients"] = {"corp": client}
+auth = spec["routes"][0]["auth"]["inbound"]
+auth.update(mode="oidc", oidc=client.copy())
+check(fixture)
+auth["oidc"] = {"clientRef": "corp"}
+check(fixture)
+for invalid in [{}, {"issuer": client["issuer"]}, {"clientRef": "corp", **client},
+                {"clientRef": "corp", "cookieSecretRef": {"name": "other"}}]:
+    auth["oidc"] = invalid
+    check(fixture, valid=False)

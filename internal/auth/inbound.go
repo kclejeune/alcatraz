@@ -48,6 +48,9 @@ func NewInbound(
 	case v1alpha1.InboundAuthTrustedHeader:
 		return newTrustedHeaderAuth(spec.TrustedHeader, resolver)
 	case v1alpha1.InboundAuthJWT:
+		if spec.JWT == nil {
+			return nil, errors.New("jwt config is required")
+		}
 		return newJWTAuth(spec.JWT, resolver)
 	case v1alpha1.InboundAuthMTLS:
 		v, err := tlsutil.NewMTLSVerifier(resolver, spec.MTLS)
@@ -81,6 +84,9 @@ type tokenAuth struct {
 }
 
 func newTokenAuth(cfg *v1alpha1.TokenAuthConfig, resolver secrets.Resolver) (*tokenAuth, error) {
+	if cfg == nil || len(cfg.Tokens) == 0 {
+		return nil, errors.New("tokens are required")
+	}
 	header := cfg.Header
 	if header == "" {
 		header = "X-Alcatraz-Token"
@@ -128,6 +134,10 @@ func newTrustedHeaderAuth(
 	cfg *v1alpha1.TrustedHeaderAuthConfig,
 	resolver secrets.Resolver,
 ) (*trustedHeaderAuth, error) {
+	if cfg == nil || cfg.From == nil || (cfg.From.MTLS == nil && len(cfg.From.CIDRs) == 0) ||
+		strings.TrimSpace(cfg.UserHeader) == "" {
+		return nil, errors.New("trustedHeader requires userHeader and a trusted proxy")
+	}
 	a := &trustedHeaderAuth{
 		userHeader:    cfg.UserHeader,
 		groupsHeader:  cfg.GroupsHeader,

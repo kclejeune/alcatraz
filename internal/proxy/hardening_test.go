@@ -19,6 +19,8 @@ import (
 func TestL7Route_StripsForgedIdentityHeadersAndEnforcesBodyLimit(t *testing.T) {
 	var sawHeaders http.Header
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Set-Cookie", "app=ok; Path=/")
+		w.Header().Add("Set-Cookie", "alcatraz_oidc_session_scope=spoof; Path=/")
 		sawHeaders = r.Header.Clone()
 		_, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -71,6 +73,7 @@ func TestL7Route_StripsForgedIdentityHeadersAndEnforcesBodyLimit(t *testing.T) {
 	// 1. Forged identity and forwarding headers are stripped before reaching upstream.
 	req := httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader("small"))
 	req.RemoteAddr = "127.0.0.1:40000"
+	req.Header.Set("Cookie", "alcatraz_oidc_session_scope=secret; app=ok")
 	req.Header.Set("Remote-User", "root")
 	req.Header.Set("X-Forwarded-User", "admin")
 	req.Header.Set("X-Real-IP", "10.0.0.1")
@@ -86,6 +89,10 @@ func TestL7Route_StripsForgedIdentityHeadersAndEnforcesBodyLimit(t *testing.T) {
 		}
 	}
 
+	if sawHeaders.Get("Cookie") != "app=ok" || len(rec.Header().Values("Set-Cookie")) != 1 ||
+		rec.Header().Get("Set-Cookie") != "app=ok; Path=/" {
+		t.Fatal("reserved cookies leaked")
+	}
 	// 2. Oversized request body fails against MaxRequestBodyBytes.
 	bigReq := httptest.NewRequest(
 		http.MethodPost,
@@ -93,17 +100,24 @@ func TestL7Route_StripsForgedIdentityHeadersAndEnforcesBodyLimit(t *testing.T) {
 		strings.NewReader(strings.Repeat("a", 128)),
 	)
 	bigReq.RemoteAddr = "127.0.0.1:40001"
-	for _, upgrade := range []string{"", "websocket"} {
+	for _, upgrade := range []string{"", "websocket", "chunked"} {
 		// A client-supplied Upgrade header must not lift the body limit.
 		req := bigReq.Clone(bigReq.Context())
 		req.Body = io.NopCloser(strings.NewReader(strings.Repeat("a", 128)))
-		if upgrade != "" {
+		if upgrade == "chunked" {
+			req.ContentLength = -1
+			req.TransferEncoding = []string{"chunked"}
+		} else if upgrade != "" {
 			req.Header.Set("Upgrade", upgrade)
 		}
 		bigRec := httptest.NewRecorder()
 		handler.ServeHTTP(bigRec, req)
-		if bigRec.Code == http.StatusOK {
-			t.Fatalf("expected oversized body to be rejected with Upgrade %q, got 200", upgrade)
+		if bigRec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf(
+				"expected oversized body to be rejected with Upgrade %q, got %d",
+				upgrade,
+				bigRec.Code,
+			)
 		}
 	}
 }
@@ -185,5 +199,56 @@ func TestL7Route_WebSocketOutlivesRequestLimits(t *testing.T) {
 	got := make([]byte, 4)
 	if _, err := io.ReadFull(br, got); err != nil || string(got) != "ping" {
 		t.Fatalf("session did not outlive request limits: got %q err=%v", got, err)
+	}
+}
+
+func TestUnsuccessfulUpgradeTimeout(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second):
+		}
+	}))
+	defer upstream.Close()
+	route := v1alpha1.RouteSpec{
+		Name:     "slow",
+		Listen:   v1alpha1.RouteListenSpec{Protocol: v1alpha1.ProtocolHTTP},
+		Upstream: v1alpha1.UpstreamSpec{Host: "100.64.0.20", Port: 80},
+		Auth: v1alpha1.RouteAuthSpec{
+			Inbound: v1alpha1.InboundAuthSpec{Mode: v1alpha1.InboundAuthNone},
+		},
+		Limits: &v1alpha1.RouteLimits{
+			RequestTimeout: v1alpha1.Duration{Duration: 100 * time.Millisecond},
+		},
+	}
+	l7, err := proxy.NewL7Route(
+		"cell",
+		route,
+		"127.0.0.1",
+		"",
+		nil,
+		driver.NewDialer(&localForwardDriver{targetAddr: upstream.Listener.Addr().String()}),
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cleanup := l7.BuildHandler(t.Context(), 0)
+	defer cleanup()
+	for _, upgrade := range []bool{false, true} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		if upgrade {
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "websocket")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusGatewayTimeout {
+			t.Errorf("upgrade %v: got %d", upgrade, rec.Code)
+		}
 	}
 }

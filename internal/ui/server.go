@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"path"
 	"regexp"
 	"sort"
@@ -73,7 +72,15 @@ type Server struct {
 	routeStats     func(routeName string) (metrics.RouteStats, bool)
 	certInfo       func(routeName string) *tlsutil.CertInfo
 	certReloader   *tlsutil.CertReloader
+	oidcClients    map[string]*auth.OIDCClient
 	logger         *slog.Logger
+}
+
+// SetOIDCClients registers the cell's reusable instance-level OIDC clients for spec.ui.auth.
+func (s *Server) SetOIDCClients(clients map[string]*auth.OIDCClient) {
+	s.cfgMu.Lock()
+	s.oidcClients = clients
+	s.cfgMu.Unlock()
 }
 
 // SetProbeStatus registers an optional callback returning upstream reachability probe results.
@@ -203,7 +210,12 @@ func (s *Server) Start(
 		return nil, nil, fmt.Errorf("wrap ui listener: %w", err)
 	}
 
-	handler, inAuth, err := WrapInboundAuth(s.Handler(), s.uiCfg.Auth, resolver)
+	handler, inAuth, err := WrapInboundAuthWithOIDCClients(
+		s.Handler(),
+		s.uiCfg.Auth,
+		s.oidcClients,
+		resolver,
+	)
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, fmt.Errorf("init ui auth: %w", err)
@@ -304,21 +316,25 @@ func (s *Server) runMutation(
 		http.Error(out, "missing X-Alcatraz-UI header", http.StatusForbidden)
 		return
 	}
-	// Defense-in-depth CSRF checks: reject cross-origin Fetch Metadata and mismatched Origin
-	// headers when sent by a browser.
-	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" &&
-		!strings.EqualFold(sfs, "same-origin") && !strings.EqualFold(sfs, "none") {
+	cfg, uiCfg, _ := s.configSnapshot()
+	origin := ""
+	if uiCfg != nil && uiCfg.Auth != nil {
+		origin = uiCfg.PublicOrigin
+		switch uiCfg.Auth.Mode {
+		case v1alpha1.InboundAuthPassword:
+			if pw := uiCfg.Auth.Password; pw != nil {
+				origin = pw.PublicOrigin
+			}
+		case v1alpha1.InboundAuthOIDC:
+			if o, err := cfg.Spec.ResolveOIDC(uiCfg.Auth.OIDC); err == nil && o != nil {
+				origin = o.RedirectURL
+			}
+		}
+	}
+	if !auth.SameOrigin(r, origin) {
 		http.Error(out, "cross-origin mutation rejected", http.StatusForbidden)
 		return
 	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
-			http.Error(out, "origin mismatch", http.StatusForbidden)
-			return
-		}
-	}
-	_, uiCfg, _ := s.configSnapshot()
 	if uiCfg == nil || ModeRank(uiCfg.Mode) < ModeRank(minMode) {
 		var cur v1alpha1.UIMode
 		if uiCfg != nil {
@@ -414,7 +430,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.drv != nil {
 		st = s.drv.Status()
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{
+	status := map[string]any{
 		"cell":                              cfg.Metadata.Name,
 		"generation":                        s.generation.Load(),
 		"auditFailures":                     s.auditor.Failures(),
@@ -435,7 +451,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"canCreateRoute":                    acl.CanCreateAnyRoute(p, provider),
 		"canReload":                         acl.CanReload(p, provider),
 		"allowUnauthenticatedDynamicRoutes": uiCfg.AllowUnauthenticatedDynamicRoutes,
-	})
+	}
+	if acl.CanCreateAnyRoute(p, provider) {
+		names := append([]string{}, uiCfg.DynamicOIDCClients...)
+		sort.Strings(names)
+		status["oidcClients"] = names
+		status["dynamicTrustedHeader"] = uiCfg.DynamicTrustedHeader
+	}
+	WriteJSON(w, http.StatusOK, status)
 }
 
 type routeSummary struct {
@@ -823,17 +846,9 @@ func validateRouteCandidate(
 		}
 	}
 
-	if candidate.Auth.Inbound.Mode == v1alpha1.InboundAuthNone &&
-		(cfg.Spec.UI == nil || !cfg.Spec.UI.AllowUnauthenticatedDynamicRoutes) {
-		effSources := candidate.EffectiveSources(cfg.Spec.Sources)
-		if v1alpha1.IsPublicExposure(effSources, cfg.Spec.Exposure) {
-			return &httpError{
-				http.StatusForbidden,
-				"unauthenticated dynamic routes on public bindings require spec.ui.allowUnauthenticatedDynamicRoutes: true",
-			}
-		}
+	if err := validateDynamicAuth(&cfg.Spec, candidate); err != nil {
+		return &httpError{http.StatusForbidden, err.Error()}
 	}
-
 	cand := *cfg
 	cand.Spec.Routes = append(all, candidate)
 	if err := cand.Validate(); err != nil {

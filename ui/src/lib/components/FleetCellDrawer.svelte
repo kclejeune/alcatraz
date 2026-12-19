@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { FleetCellSummary } from '$lib/api';
-  import { HEALTH_STYLE, routeHealth, safeExternalURL } from '$lib/util';
+  import type { FleetCellSummary } from '../api';
+  import { HEALTH_STYLE, routeHealth, safeExternalURL } from '../util';
   import Drawer from './Drawer.svelte';
 
   interface Props {

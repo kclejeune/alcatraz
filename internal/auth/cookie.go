@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ const maxRevokedSessions = 4096
 
 // sessionMeta is the lifecycle metadata embedded in every sealed session cookie.
 type sessionMeta struct {
+	IssuedAt  time.Time `json:"iat"`
 	SessionID string    `json:"jti"`
 	Epoch     uint64    `json:"epoch,omitempty"`
 	ExpiresAt time.Time `json:"exp"`
@@ -43,7 +45,8 @@ func (r *sessionRevoker) Issue(ttl time.Duration) (sessionMeta, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return sessionMeta{SessionID: id, Epoch: r.epoch, ExpiresAt: time.Now().UTC().Add(ttl)}, nil
+	now := time.Now().UTC()
+	return sessionMeta{IssuedAt: now, SessionID: id, Epoch: r.epoch, ExpiresAt: now.Add(ttl)}, nil
 }
 
 // Active reports whether a session is identified, unexpired, from the current epoch, and not
@@ -118,13 +121,71 @@ func setAuthPageHeaders(h http.Header) {
 	setNoStoreHeaders(h)
 }
 
-// rejectCrossSite writes a 403 and returns true when a browser marks the request as cross-site.
-func rejectCrossSite(w http.ResponseWriter, r *http.Request, action string) bool {
-	if !strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+// SameOrigin checks browser-supplied signals against the configured public origin,
+// never against client-controlled forwarding headers. Non-browser clients may omit both.
+func SameOrigin(r *http.Request, publicURL string) bool {
+	site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if site != "" && site != "same-origin" && site != "none" {
 		return false
 	}
-	http.Error(w, "cross-site "+action+" rejected", http.StatusForbidden)
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 {
+		return true
+	}
+	if len(origins) != 1 {
+		return false
+	}
+	scheme, host := "http", r.Host
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if publicURL != "" {
+		u, err := url.Parse(publicURL)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		scheme, host = u.Scheme, u.Host
+	}
+	// Browsers omit the default port when serializing an origin.
+	if (scheme == "https" && strings.HasSuffix(host, ":443")) ||
+		(scheme == "http" && strings.HasSuffix(host, ":80")) {
+		host = host[:strings.LastIndexByte(host, ':')]
+	}
+	return strings.EqualFold(origins[0], scheme+"://"+host)
+}
+
+func rejectCrossSite(w http.ResponseWriter, r *http.Request, action, publicURL string) bool {
+	if SameOrigin(r, publicURL) {
+		return false
+	}
+	http.Error(w, "cross-origin "+action+" rejected", http.StatusForbidden)
 	return true
+}
+
+func scopedCookie(base, scope string) string {
+	hash := sha256.Sum256([]byte(scope))
+	return base + "_" + base64.RawURLEncoding.EncodeToString(hash[:16])
+}
+
+func reservedCookie(name string) bool {
+	for _, base := range []string{pwdSessionCookie, oidcSessionCookie, oidcStateCookie} {
+		if name == base || strings.HasPrefix(name, base+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+// StripAuthSetCookies prevents upstream responses from replacing host-wide auth cookies.
+func StripAuthSetCookies(h http.Header) {
+	values := h.Values("Set-Cookie")
+	h.Del("Set-Cookie")
+	for _, v := range values {
+		name, _, _ := strings.Cut(v, "=")
+		if !reservedCookie(strings.TrimSpace(name)) {
+			h.Add("Set-Cookie", v)
+		}
+	}
 }
 
 // newCookieAEAD derives an AES-256-GCM AEAD from a cookie secret. label prefixes errors (e.g.
@@ -185,8 +246,7 @@ func StripSessionCookies(r *http.Request) {
 	cookies := r.Cookies()
 	kept := make([]string, 0, len(cookies))
 	for _, c := range cookies {
-		switch c.Name {
-		case pwdSessionCookie, oidcSessionCookie, oidcStateCookie:
+		if reservedCookie(c.Name) {
 			continue
 		}
 		if s := c.String(); s != "" {

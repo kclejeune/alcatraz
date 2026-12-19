@@ -1,16 +1,18 @@
 <script lang="ts">
-  import type { NewRouteInput, PeerInfo, RouteSummary } from '$lib/api';
-  import { buildNewRouteAuth, errorMessage, isL7Protocol, newRouteAuthForm, splitList } from '$lib/util';
+  import type { NewRouteInput, PeerInfo, RouteSummary, TrustedHeaderProfile } from '../api';
+  import { buildNewRouteAuth, errorMessage, isL7Protocol, newRouteAuthForm, splitList } from '../util';
 
   interface Props {
     open: boolean;
     editRoute?: RouteSummary | null;
     peers?: PeerInfo[];
+    oidcClients?: string[];
+    trustedHeader?: TrustedHeaderProfile;
     onclose: () => void;
     onsubmit: (input: NewRouteInput, isEdit: boolean) => Promise<void>;
   }
 
-  let { open, editRoute = null, peers = [], onclose, onsubmit }: Props = $props();
+  let { open, editRoute = null, peers = [], oidcClients = [], trustedHeader, onclose, onsubmit }: Props = $props();
 
   let name = $state('');
   let protocol = $state('tcp');
@@ -67,9 +69,9 @@
     authForm = newRouteAuthForm();
   });
 
-  // Reset trustedHeader selection if user switches from an L7 protocol to an L4 protocol.
+  // Reset L7-only auth selection if user switches from an L7 protocol to an L4 protocol.
   $effect(() => {
-    if (!isL7Form && authForm.authMode === 'trustedHeader') {
+    if ((!isL7Form && authForm.authMode === 'trustedHeader') || (protocol !== 'http' && authForm.authMode === 'oidc')) {
       authForm.authMode = '';
       authForm.confirmUnauthenticated = false;
     }
@@ -103,7 +105,7 @@
       const burst = Number(rateBurst) || 10;
       const auth = isEdit
         ? undefined
-        : buildNewRouteAuth({ protocol, ...authForm });
+        : buildNewRouteAuth({ protocol, trustedHeader, ...authForm });
       await onsubmit(
         {
           name: name.trim(),
@@ -294,35 +296,42 @@
                 <select bind:value={authForm.authMode} required class="field field-select">
                   <option value="">Select authentication mode…</option>
                   {#if isL7Form}
-                    <option value="trustedHeader">trustedHeader — Verified reverse-proxy identity header</option>
+                    {#if protocol === 'http' && oidcClients.length > 0}
+                      <option value="oidc">oidc — Instance-level OIDC client</option>
+                    {/if}
+                    {#if trustedHeader}<option value="trustedHeader">trustedHeader — Verified reverse-proxy identity header</option>{/if}
                   {/if}
                   <option value="none">none — Unauthenticated (source CIDRs only)</option>
                 </select>
               </label>
 
               {#if authForm.authMode === 'trustedHeader'}
+                <p class="mt-3 text-sm">Uses the configured proxy and {trustedHeader?.userHeader} header.</p>
+              {:else if authForm.authMode === 'oidc'}
                 <div class="mt-3 grid gap-3 sm:grid-cols-2">
                   <label class="block">
-                    {@render fieldLabel('User header', 'Required')}
-                    <input bind:value={authForm.trustedUserHeader} required placeholder="Remote-User" class="field" />
+                    {@render fieldLabel('OIDC client', 'Required')}
+                    <select bind:value={authForm.oidcClientRef} required class="field field-select">
+                      <option value="">Select OIDC client…</option>
+                      {#each oidcClients as client}
+                        <option value={client}>{client}</option>
+                      {/each}
+                    </select>
                   </label>
-                  <label class="block">
-                    {@render fieldLabel('Groups header', 'Optional')}
-                    <input bind:value={authForm.trustedGroupsHeader} placeholder="Remote-Groups" class="field" />
-                  </label>
+
                 </div>
-                <label class="mt-3 block">
-                  {@render fieldLabel('Trusted proxy CIDRs', 'Required, comma-separated')}
-                  <input bind:value={authForm.trustedProxyCidrs} required placeholder="127.0.0.1/32" class="field" />
-                </label>
-                <div class="mt-3 grid gap-3 sm:grid-cols-2">
+                <div class="mt-3 grid gap-3 sm:grid-cols-3">
                   <label class="block">
-                    {@render fieldLabel('Allowed users', 'Optional')}
-                    <input bind:value={authForm.trustedAllowedUsers} placeholder="alice@example.com" class="field" />
+                    {@render fieldLabel('Allowed emails', 'Optional')}
+                    <input bind:value={authForm.oidcAllowedEmails} placeholder="alice@example.com" class="field" />
+                  </label>
+                  <label class="block">
+                    {@render fieldLabel('Allowed domains', 'Optional')}
+                    <input bind:value={authForm.oidcAllowedDomains} placeholder="example.com" class="field" />
                   </label>
                   <label class="block">
                     {@render fieldLabel('Allowed groups', 'Optional')}
-                    <input bind:value={authForm.trustedAllowedGroups} placeholder="ops, sre" class="field" />
+                    <input bind:value={authForm.oidcAllowedGroups} placeholder="ops, sre" class="field" />
                   </label>
                 </div>
               {:else if authForm.authMode === 'none'}

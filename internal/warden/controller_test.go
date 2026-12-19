@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -357,5 +358,58 @@ func TestFleetDoesNotTrustOldPhaseAfterFailedStatusWrite(t *testing.T) {
 				t.Fatalf("stale fleet snapshot: %+v", got)
 			}
 		})
+	}
+}
+
+func TestServicesAreDisjointAndOwned(t *testing.T) {
+	c, obj, client := fakeController(t)
+	ctx := t.Context()
+	for _, name := range []string{"foo", "foo-ui", strings.Repeat("a", 63)} {
+		if serviceName(name, true) == serviceName(name+"-ui", false) ||
+			len(serviceName(name, true)) > 63 ||
+			len(serviceName(name, false)) > 63 {
+			t.Fatal(name)
+		}
+	}
+	obj.SetName("foo")
+	svc := &core.Service{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "test",
+			Name:      serviceName("foo", true),
+			Labels:    cellLabels("foo"),
+		},
+	}
+	if err := c.applyService(ctx, obj, true, svc); err != nil {
+		t.Fatal(err)
+	}
+	other := obj.DeepCopy()
+	other.SetName("foo-ui")
+	other.SetUID("other")
+	if err := c.applyService(ctx, other, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	api := client.Resource(serviceGVR).Namespace("test")
+	if _, err := api.Get(ctx, svc.Name, metav1.GetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	other.SetName("foo")
+	if c.applyService(ctx, other, true, nil) == nil ||
+		c.applyService(ctx, other, true, svc) == nil {
+		t.Fatal("foreign service modified")
+	}
+	if err := c.applyService(ctx, obj, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.Get(ctx, svc.Name, metav1.GetOptions{}); err == nil {
+		t.Fatal("owned service not deleted")
+	}
+}
+
+func TestRejectMalformedDigests(t *testing.T) {
+	for _, image := range []string{"foo@sha256:", "foo@sha256:1234", "bad name@sha256:" + strings.Repeat("a", 64), "repo@sha256:" + strings.Repeat("g", 64)} {
+		if checkImageDigest(image) == nil {
+			t.Errorf("accepted %q", image)
+		}
 	}
 }

@@ -270,6 +270,87 @@
           ],
           "type": "object"
         },
+        "oidcClients": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "allowedDomains": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "allowedEmails": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "allowedGroups": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "clientID": {
+                "type": "string"
+              },
+              "clientSecretRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              },
+              "cookieSecretRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              },
+              "issuer": {
+                "type": "string"
+              },
+              "redirectURL": {
+                "type": "string"
+              },
+              "scopes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sessionTTL": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "issuer",
+              "clientID",
+              "clientSecretRef",
+              "cookieSecretRef"
+            ],
+            "type": "object"
+          },
+          "type": "object"
+        },
         "overlay": {
           "additionalProperties": false,
           "properties": {
@@ -641,6 +722,51 @@
                       },
                       "oidc": {
                         "additionalProperties": false,
+                        "oneOf": [
+                          {
+                            "not": {
+                              "anyOf": [
+                                {
+                                  "required": [
+                                    "issuer"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "clientID"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "clientSecretRef"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "cookieSecretRef"
+                                  ]
+                                }
+                              ]
+                            },
+                            "required": [
+                              "clientRef"
+                            ]
+                          },
+                          {
+                            "not": {
+                              "required": [
+                                "clientRef"
+                              ]
+                            },
+                            "required": [
+                              "issuer",
+                              "clientID",
+                              "clientSecretRef",
+                              "cookieSecretRef",
+                              "redirectURL"
+                            ]
+                          }
+                        ],
                         "properties": {
                           "allowedDomains": {
                             "items": {
@@ -661,6 +787,10 @@
                             "type": "array"
                           },
                           "clientID": {
+                            "type": "string"
+                          },
+                          "clientRef": {
+                            "minLength": 1,
                             "type": "string"
                           },
                           "clientSecretRef": {
@@ -709,13 +839,6 @@
                             "type": "string"
                           }
                         },
-                        "required": [
-                          "issuer",
-                          "clientID",
-                          "clientSecretRef",
-                          "redirectURL",
-                          "cookieSecretRef"
-                        ],
                         "type": "object"
                       },
                       "overlayIdentity": {
@@ -1739,6 +1862,51 @@
                 },
                 "oidc": {
                   "additionalProperties": false,
+                  "oneOf": [
+                    {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "issuer"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "clientID"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "clientSecretRef"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "cookieSecretRef"
+                            ]
+                          }
+                        ]
+                      },
+                      "required": [
+                        "clientRef"
+                      ]
+                    },
+                    {
+                      "not": {
+                        "required": [
+                          "clientRef"
+                        ]
+                      },
+                      "required": [
+                        "issuer",
+                        "clientID",
+                        "clientSecretRef",
+                        "cookieSecretRef",
+                        "redirectURL"
+                      ]
+                    }
+                  ],
                   "properties": {
                     "allowedDomains": {
                       "items": {
@@ -1759,6 +1927,10 @@
                       "type": "array"
                     },
                     "clientID": {
+                      "type": "string"
+                    },
+                    "clientRef": {
+                      "minLength": 1,
                       "type": "string"
                     },
                     "clientSecretRef": {
@@ -1807,13 +1979,6 @@
                       "type": "string"
                     }
                   },
-                  "required": [
-                    "issuer",
-                    "clientID",
-                    "clientSecretRef",
-                    "redirectURL",
-                    "cookieSecretRef"
-                  ],
                   "type": "object"
                 },
                 "overlayIdentity": {
@@ -2026,6 +2191,97 @@
               ],
               "type": "object"
             },
+            "dynamicOIDCClients": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "dynamicTrustedHeader": {
+              "additionalProperties": false,
+              "properties": {
+                "allowedGroups": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "allowedUsers": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "from": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cidrs": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "mtls": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "allowedSANs": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "dns": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "uri": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "anyFromCA": {
+                          "type": "boolean"
+                        },
+                        "caRef": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "caRef"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
+                "groupsHeader": {
+                  "type": "string"
+                },
+                "userHeader": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "userHeader",
+                "from"
+              ],
+              "type": "object"
+            },
             "exposure": {
               "additionalProperties": false,
               "properties": {
@@ -2059,6 +2315,9 @@
               "maximum": 65535,
               "minimum": 1,
               "type": "integer"
+            },
+            "publicOrigin": {
+              "type": "string"
             },
             "sources": {
               "additionalProperties": false,

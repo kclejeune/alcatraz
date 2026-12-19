@@ -11,7 +11,6 @@ export default defineConfig({
     tailwindcss(),
     sveltekit({
       preprocess: vitePreprocess(),
-      alias: { $lib: 'src/lib' },
       version: { name: 'alcatraz' },
       adapter: adapter({
         pages: '../internal/ui/dist',

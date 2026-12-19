@@ -58,7 +58,7 @@ func describe(t reflect.Type, kube bool) schema {
 				ft = map[string]reflect.Type{"tailscale": reflect.TypeFor[tailscale.Config](), "wireguard": reflect.TypeFor[wireguard.Config](), "netbird": reflect.TypeFor[netbird.Config]()}[key]
 			}
 			child := describe(ft, kube)
-			if opts != "omitempty" || key == "credentialsRef" {
+			if !strings.Contains(opts, "omitempty") || key == "credentialsRef" {
 				required = append(required, key)
 			}
 			switch key {
@@ -94,6 +94,21 @@ func describe(t reflect.Type, kube bool) schema {
 		}
 		if len(required) > 0 {
 			obj["required"] = required
+		}
+		if t == reflect.TypeFor[api.OIDCAuthConfig]() {
+			inline := []string{"issuer", "clientID", "clientSecretRef", "cookieSecretRef"}
+			props["clientRef"].(schema)["minLength"] = 1
+			forbidden := []schema{}
+			for _, k := range inline {
+				forbidden = append(forbidden, schema{"required": []string{k}})
+			}
+			obj["oneOf"] = []schema{
+				{"required": []string{"clientRef"}, "not": schema{"anyOf": forbidden}},
+				{
+					"required": append(inline, "redirectURL"),
+					"not":      schema{"required": []string{"clientRef"}},
+				},
+			}
 		}
 		return obj
 	case reflect.String:

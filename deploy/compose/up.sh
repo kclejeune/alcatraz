@@ -20,6 +20,11 @@ for arg in "$@"; do
   esac
 done
 
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: python3 is required for active rule verification" >&2
+  exit 1
+fi
+
 if ! command -v nft >/dev/null 2>&1; then
   echo "error: nft (nftables) is required to enforce Docker Compose host egress isolation" >&2
   exit 1
@@ -32,14 +37,42 @@ fi
 
 if [[ "$VERIFY_ONLY" -eq 0 ]]; then
   echo "Installing host nftables rules from $NFT_FILE..."
-  nft -c -f "$NFT_FILE"
-  nft -f "$NFT_FILE"
+  # Replacing the dedicated table in a single transaction avoids duplicate rules.
+  install_rules() {
+    echo "destroy table inet alcatraz-docker"
+    cat "$NFT_FILE"
+  }
+  install_rules | nft -c -f -
+  install_rules | nft -f -
 fi
 
 echo "Verifying active inet alcatraz-docker nftables table and chains..."
-nft list table inet alcatraz-docker >/dev/null
-nft list chain inet alcatraz-docker docker-user-egress >/dev/null
-nft list chain inet alcatraz-docker docker-host-input >/dev/null
+# Compare every hooked chain and rule in order, tolerating only harmless
+# formatting differences and nft's reordering of anonymous address sets.
+python3 - "$NFT_FILE" <<'PYTHON'
+import pathlib
+import re
+import subprocess
+import sys
+
+
+def normalize(text):
+    text = re.sub(r"#.*", "", text)
+    text = " ".join(text.split())
+    text = re.sub(r"\s*;\s*", ";", text)
+    text = text.replace("related,established", "established,related")
+    return re.sub(r"\{([^{}]*?/[^{}]*)\}",
+                  lambda m: "{" + ",".join(sorted(x.strip() for x in m[1].split(","))) + "}",
+                  text)
+
+
+expected = pathlib.Path(sys.argv[1]).read_text()
+actual = subprocess.check_output(
+    ["nft", "-n", "-y", "list", "table", "inet", "alcatraz-docker"], text=True
+)
+if normalize(expected) != normalize(actual):
+    sys.exit("Active nftables hooks or rules differ from the configured isolation policy")
+PYTHON
 
 if [[ "$VERIFY_ONLY" -eq 1 ]]; then
   echo "OK: inet alcatraz-docker nftables rules are active."

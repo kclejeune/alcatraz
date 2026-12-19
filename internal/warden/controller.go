@@ -445,10 +445,10 @@ func (c *Controller) reconcileOne(
 	if err := c.apply(ctx, saGVR, ns, saName, plan.ServiceAccount); err != nil {
 		return err
 	}
-	if err := c.applyService(ctx, ns, saName, plan.Service); err != nil {
+	if err := c.applyService(ctx, obj, false, plan.Service); err != nil {
 		return err
 	}
-	if err := c.applyService(ctx, ns, saName+"-ui", plan.UIService); err != nil {
+	if err := c.applyService(ctx, obj, true, plan.UIService); err != nil {
 		return err
 	}
 	if err := c.apply(ctx, deployGVR, ns, saName, plan.Deployment); err != nil {
@@ -615,14 +615,17 @@ func (c *Controller) handleDelete(
 			return e
 		}
 	}
+	for _, ui := range []bool{false, true} {
+		if err := c.applyService(ctx, obj, ui, nil); err != nil {
+			return err
+		}
+	}
 	type target struct {
 		gvr  schema.GroupVersionResource
 		name string
 	}
 	targets := []target{
 		{deployGVR, saName},
-		{serviceGVR, saName},
-		{serviceGVR, saName + "-ui"},
 		{netpolGVR, saName + "-isolation"},
 		{cmGVR, saName + "-config"},
 		{saGVR, saName},
@@ -683,16 +686,73 @@ func DesiredJSON(doc any) ([]byte, error) {
 	return json.Marshal(desired)
 }
 
-// applyService applies svc, or deletes a previously applied Service of that name when svc is nil.
-func (c *Controller) applyService(ctx context.Context, ns, name string, svc *core.Service) error {
-	if svc != nil {
-		return c.apply(ctx, serviceGVR, ns, name, svc)
+// applyService uses a create or a version-checked apply, so a concurrent replacement
+// cannot be overwritten. Legacy data Services predate the Cell UID annotation.
+func (c *Controller) applyService(
+	ctx context.Context,
+	obj *unstructured.Unstructured,
+	ui bool,
+	svc *core.Service,
+) error {
+	ns, cell := obj.GetNamespace(), obj.GetName()
+	name := serviceName(cell, ui)
+	api := c.client.Resource(serviceGVR).Namespace(ns)
+	live, err := api.Get(ctx, name, metav1.GetOptions{})
+	missing := apierrors.IsNotFound(err)
+	if err != nil && !missing {
+		return err
 	}
-	err := c.client.Resource(serviceGVR).Namespace(ns).Delete(ctx, name, metav1.DeleteOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
+	const uidKey = "alcatraz.kclj.io/cell-uid"
+	if !missing {
+		for key, value := range cellLabels(cell) {
+			if live.GetLabels()[key] != value {
+				return fmt.Errorf("service %s is not owned by Cell %s", name, cell)
+			}
+		}
+		uid := live.GetAnnotations()[uidKey]
+		if (uid != "" || ui) && uid != string(obj.GetUID()) {
+			return fmt.Errorf("service %s belongs to a different Cell UID", name)
+		}
+		if owner := metav1.GetControllerOf(live); owner != nil && owner.UID != obj.GetUID() {
+			return fmt.Errorf("service %s has another controller", name)
+		}
 	}
-	return err
+	if svc == nil {
+		if missing {
+			return nil
+		}
+		uid, version := live.GetUID(), live.GetResourceVersion()
+		err = api.Delete(
+			ctx,
+			name,
+			metav1.DeleteOptions{
+				Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version},
+			},
+		)
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	desired := svc.DeepCopy()
+	if desired.Annotations == nil {
+		desired.Annotations = map[string]string{}
+	}
+	desired.Annotations[uidKey] = string(obj.GetUID())
+	if missing {
+		data, err := DesiredJSON(desired)
+		if err != nil {
+			return err
+		}
+		u := &unstructured.Unstructured{}
+		if err = json.Unmarshal(data, u); err != nil {
+			return err
+		}
+		_, err = api.Create(ctx, u, metav1.CreateOptions{FieldManager: fieldManager})
+		return err
+	}
+	desired.ResourceVersion = live.GetResourceVersion()
+	return c.apply(ctx, serviceGVR, ns, name, desired)
 }
 
 func (c *Controller) apply(

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -34,5 +35,17 @@ func TestProbeEgress_DetectsReachableCanary(t *testing.T) {
 			!strings.Contains(err.Error(), "invalid egress canary target") {
 			t.Fatalf("expected invalid canary target error for %q, got %v", bad, err)
 		}
+	}
+}
+
+func TestProbeInconclusive(t *testing.T) {
+	if expectedDenial(&net.DNSError{IsTimeout: true}, false) ||
+		expectedDenial(syscall.ECONNREFUSED, false) ||
+		expectedDenial(syscall.EMFILE, true) {
+		t.Fatal("probe errors must not pass")
+	}
+	if !expectedDenial(context.DeadlineExceeded, false) ||
+		!expectedDenial(syscall.ECONNREFUSED, true) {
+		t.Fatal("expected unreachable target")
 	}
 }

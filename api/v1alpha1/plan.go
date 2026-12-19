@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/kclejeune/alcatraz/api/overlay/wireguard"
@@ -118,6 +119,17 @@ func (c *Cell) References() []Reference {
 			if v.Type().Elem().Kind() == reflect.Struct {
 				for i := 0; i < v.Len(); i++ {
 					visit(v.Index(i), fmt.Sprintf("%s[%d]", path, i))
+				}
+			}
+		case reflect.Map:
+			if v.Type().Key().Kind() == reflect.String && v.Type().Elem().Kind() == reflect.Struct {
+				keys := make([]string, 0, v.Len())
+				for _, k := range v.MapKeys() {
+					keys = append(keys, k.String())
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					visit(v.MapIndex(reflect.ValueOf(k)), fmt.Sprintf("%s[%q]", path, k))
 				}
 			}
 		}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -65,6 +66,8 @@ func ProbeEgress(ctx context.Context, extraTargets []string) error {
 					"egress filter check failed: forbidden target %s is reachable",
 					target,
 				)
+			} else if !expectedDenial(err, i < len(metadataEndpoints)) {
+				errs[i] = fmt.Errorf("egress probe for %s inconclusive: %w", target, err)
 			}
 		})
 	}
@@ -88,4 +91,17 @@ func validateTarget(target string) error {
 		return fmt.Errorf("invalid port %q", port)
 	}
 	return nil
+}
+
+// A configured canary must be listening. A refused connection can indicate a
+// broken canary. Metadata services, on the other hand, may simply be absent.
+func expectedDenial(err error, metadata bool) bool {
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ETIMEDOUT) ||
+		errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) ||
+		(metadata && errors.Is(err, syscall.ECONNREFUSED))
 }

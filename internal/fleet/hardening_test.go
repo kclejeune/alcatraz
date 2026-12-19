@@ -30,8 +30,12 @@ func TestValidateListenerSecurity(t *testing.T) {
 	narrowEdge := &TrustedEdgeConfig{Enabled: true, CIDRs: []string{"10.0.0.5/32"}}
 	passwordAuth := func(origin string) *v1alpha1.InboundAuthSpec {
 		return &v1alpha1.InboundAuthSpec{
-			Mode:     v1alpha1.InboundAuthPassword,
-			Password: &v1alpha1.PasswordAuthConfig{PublicOrigin: origin},
+			Mode: v1alpha1.InboundAuthPassword,
+			Password: &v1alpha1.PasswordAuthConfig{
+				PublicOrigin:    origin,
+				SecretRef:       v1alpha1.SecretRef{Name: "pw"},
+				CookieSecretRef: v1alpha1.SecretRef{Name: "key"},
+			},
 		}
 	}
 
@@ -236,6 +240,33 @@ func TestPollingSource_DisablesRedirectsAndValidatesURLs(t *testing.T) {
 		}
 		if c.Name == "plaintext-offhost-token" && !strings.Contains(c.Error, "https://") {
 			t.Errorf("expected https:// requirement error for %q, got %q", c.Name, c.Error)
+		}
+	}
+}
+
+func TestRejectInvalidListenerAuth(t *testing.T) {
+	for _, in := range []v1alpha1.InboundAuthSpec{
+		{Mode: v1alpha1.InboundAuthToken},
+		{Mode: v1alpha1.InboundAuthJWT},
+		{Mode: v1alpha1.InboundAuthTrustedHeader, TrustedHeader: &v1alpha1.TrustedHeaderAuthConfig{UserHeader: "Remote-User", From: &v1alpha1.TrustedProxySpec{}}},
+		{Mode: v1alpha1.InboundAuthMTLS, MTLS: &v1alpha1.MTLSAuthConfig{CARef: v1alpha1.SecretRef{Name: "ca"}}},
+		{Mode: v1alpha1.InboundAuthOIDC, OIDC: &v1alpha1.OIDCAuthConfig{Issuer: "http://idp.example", RedirectURL: "http://fleet.example/cb", ClientID: "app", ClientSecretRef: v1alpha1.SecretRef{Name: "cs"}, CookieSecretRef: v1alpha1.SecretRef{Name: "ck"}}},
+	} {
+		sec := ListenerSecurity{
+			Sources:     &v1alpha1.SourcePolicy{CIDRs: []string{"10.1.2.3/32"}},
+			TrustedEdge: &TrustedEdgeConfig{Enabled: true, CIDRs: []string{"10.1.2.3/32"}},
+			Auth:        &in,
+		}
+		if err := sec.validate(":9090"); err == nil {
+			t.Errorf("accepted invalid %s", in.Mode)
+		}
+	}
+	for _, raw := range []string{"::ffff:0.0.0.0/96", "::/1", "10.0.0.0/8"} {
+		sec := ListenerSecurity{
+			TrustedEdge: &TrustedEdgeConfig{Enabled: true, CIDRs: []string{raw}},
+		}
+		if err := sec.validate("127.0.0.1:9090"); err == nil {
+			t.Errorf("accepted %s", raw)
 		}
 	}
 }

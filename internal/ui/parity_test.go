@@ -141,6 +141,7 @@ func TestUIParity_UpdatePeersAuditAndLiveSummary(t *testing.T) {
 			},
 		},
 	}
+	cfg.Spec.UI.DynamicTrustedHeader = dyn.Auth.Inbound.TrustedHeader
 	raw, _ := json.Marshal(dyn)
 	req := httptest.NewRequest(http.MethodPost, "/api/routes", bytes.NewReader(raw))
 	req.Header.Set("X-Alcatraz-UI", "1")

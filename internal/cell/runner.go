@@ -20,6 +20,7 @@ import (
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 	"github.com/kclejeune/alcatraz/internal/audit"
+	"github.com/kclejeune/alcatraz/internal/auth"
 	"github.com/kclejeune/alcatraz/internal/driver"
 	"github.com/kclejeune/alcatraz/internal/egress"
 	"github.com/kclejeune/alcatraz/internal/httpserver"
@@ -276,6 +277,11 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		}
 	}
 
+	oidcClients, err := auth.BuildOIDCClients(cfg.Spec.OIDCClients, resolver, nil)
+	if err != nil {
+		return abortStartup(fmt.Errorf("init oidc clients: %w", err))
+	}
+
 	prober := newUpstreamProber(cfg.Metadata.Name, dialer, collector, logger)
 	rm = &routeManager{
 		cfg:          cfg,
@@ -284,6 +290,7 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		dialer:       dialer,
 		overlayLn:    overlayLn,
 		resolver:     resolver,
+		oidcClients:  oidcClients,
 		auditor:      auditor,
 		collector:    collector,
 		tp:           tp,
@@ -347,6 +354,7 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 		uiSrv.SetProbeStatus(prober.Status)
 		uiSrv.SetRouteStats(collector.RouteStats)
 		uiSrv.SetCertInfo(rm.CertInfo)
+		uiSrv.SetOIDCClients(oidcClients)
 		serveUI, stopUI, err := uiSrv.Start(runCtx, cellBindAddr, opts.StateDir, resolver)
 		if err != nil {
 			return abortStartup(err)
@@ -474,6 +482,10 @@ func RestartFields(a, b *v1alpha1.Cell) []string {
 				l, r := *x, *y
 				l.ACLs, r.ACLs = nil, nil
 				l.AllowedUpstreams, r.AllowedUpstreams = nil, nil
+				// Dynamic policy is validated against the full persisted state before publication.
+				l.DynamicOIDCClients, r.DynamicOIDCClients = nil, nil
+				l.DynamicTrustedHeader, r.DynamicTrustedHeader = nil, nil
+				l.AllowUnauthenticatedDynamicRoutes = r.AllowUnauthenticatedDynamicRoutes
 				if l.Mode != "" && l.Mode != v1alpha1.UIModeOff && r.Mode != "" &&
 					r.Mode != v1alpha1.UIModeOff {
 					l.Mode = r.Mode

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -83,7 +84,12 @@ func (c *Cell) Validate() error {
 		}
 	}
 	if c.Spec.UI != nil {
-		if err := validateUI("spec.ui", c.Spec.UI, usedTCPPorts); err != nil {
+		if err := validateUI("spec.ui", c.Spec.UI, c.Spec.OIDCClients, usedTCPPorts); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(c.Spec.OIDCClients) > 0 {
+		if err := validateOIDCClients("spec.oidcClients", c.Spec.OIDCClients); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -174,6 +180,7 @@ func (c *Cell) Validate() error {
 			c.Spec.EffectiveRole(),
 			c.Spec.Sources,
 			c.Spec.Exposure,
+			c.Spec.OIDCClients,
 			seenNames,
 			bound.tcp, bound.udp, bound.shared,
 		); err != nil {
@@ -181,6 +188,13 @@ func (c *Cell) Validate() error {
 		}
 	}
 
+	for _, g := range c.ListenerGroups() {
+		if len(g.Entries) > 1 {
+			if err := c.Spec.validateCallbacks(g); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
 	// Prevent HTTP Basic credentials cached by browsers for an origin (RFC 7617 §2.2) from being
 	// sent to an unauthenticated sibling route sharing the same listener and hostname.
 	cellAddr := ""
@@ -628,7 +642,65 @@ type sharedPortState struct {
 	keys     map[string]string // lowercased host or SNI -> route path
 }
 
-func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
+func validateOIDCClients(path string, clients map[string]OIDCClientConfig) error {
+	var errs []error
+	names := make([]string, 0, len(clients))
+	for name := range clients {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		c := clients[name]
+		p := fmt.Sprintf("%s[%q]", path, name)
+		if strings.TrimSpace(name) == "" || !isValidRouteName(name) {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s: client name %q must be a valid DNS-like label (letters, digits, '.', '_', '-')",
+					path,
+					name,
+				),
+			)
+		}
+		if !ValidOIDCIssuer(c.Issuer) {
+			errs = append(errs, fmt.Errorf("%s.issuer must use https://", p))
+		}
+		if strings.TrimSpace(c.ClientID) == "" {
+			errs = append(errs, fmt.Errorf("%s.clientID is required", p))
+		}
+		if strings.TrimSpace(c.ClientSecretRef.Name) == "" {
+			errs = append(errs, fmt.Errorf("%s.clientSecretRef.name is required", p))
+		}
+		if strings.TrimSpace(c.CookieSecretRef.Name) == "" {
+			errs = append(errs, fmt.Errorf("%s.cookieSecretRef.name is required", p))
+		}
+		if c.RedirectURL != "" {
+			if !ValidOIDCRedirect(c.RedirectURL) {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"%s.redirectURL must be a valid https:// URL with path (http:// allowed only for loopback)",
+						p,
+					),
+				)
+			}
+		}
+		if c.SessionTTL.Duration < 0 {
+			errs = append(errs, fmt.Errorf("%s.sessionTTL must be non-negative", p))
+		}
+		errs = append(errs, blankEntryErrs(p+".allowedEmails", c.AllowedEmails)...)
+		errs = append(errs, blankEntryErrs(p+".allowedDomains", c.AllowedDomains)...)
+		errs = append(errs, blankEntryErrs(p+".allowedGroups", c.AllowedGroups)...)
+	}
+	return errors.Join(errs...)
+}
+
+func validateUI(
+	path string,
+	ui *UISpec,
+	oidcClients map[string]OIDCClientConfig,
+	usedPorts map[int]string,
+) error {
 	var errs []error
 	switch ui.Mode {
 	case "", UIModeOff:
@@ -646,6 +718,49 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 	if ui.Exposure != nil {
 		if err := validateExposure(path+".exposure", ui.Exposure); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	if ui.PublicOrigin != "" {
+		u, err := url.Parse(ui.PublicOrigin)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+			(u.Path != "" && u.Path != "/") ||
+			strings.ContainsAny(ui.PublicOrigin, "?#") {
+			errs = append(errs, fmt.Errorf("%s.publicOrigin must be an HTTPS origin", path))
+		}
+	}
+	for _, ref := range ui.DynamicOIDCClients {
+		c, ok := oidcClients[ref]
+		if !ok || c.RedirectURL == "" {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.dynamicOIDCClients: %q requires a configured client with redirectURL",
+					path,
+					ref,
+				),
+			)
+		}
+	}
+	if h := ui.DynamicTrustedHeader; h != nil {
+		if h.From == nil || h.From.MTLS != nil || len(h.From.CIDRs) == 0 ||
+			strings.TrimSpace(h.UserHeader) == "" {
+			errs = append(
+				errs,
+				fmt.Errorf("%s.dynamicTrustedHeader requires userHeader and from.cidrs only", path),
+			)
+		} else {
+			for _, raw := range h.From.CIDRs {
+				if !NarrowProxyPrefix(raw) {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.dynamicTrustedHeader: invalid or broad proxy prefix %q",
+							path,
+							raw,
+						),
+					)
+				}
+			}
 		}
 	}
 	publicUI := IsPublicExposure(ui.Sources, ui.Exposure)
@@ -686,18 +801,31 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 			Sources: ui.Sources,
 			Auth:    RouteAuthSpec{Inbound: *ui.Auth},
 		}
-		if err := validateRouteAuth(path+".auth", synthetic, CellRoleDialer, publicUI); err != nil {
+		if err := validateRouteAuth(
+			path+".auth",
+			synthetic,
+			CellRoleDialer,
+			publicUI,
+			oidcClients,
+		); err != nil {
 			errs = append(errs, err)
 		}
-		if publicUI && ui.Auth.Mode == InboundAuthOIDC && ui.Auth.OIDC != nil &&
-			!ui.Auth.OIDC.HasAllowlist() {
-			errs = append(
-				errs,
-				fmt.Errorf(
-					"%s.auth.oidc must specify at least one of allowedEmails, allowedDomains, or allowedGroups for public Admin UI exposure",
-					path,
-				),
-			)
+		if publicUI && ui.Auth.Mode == InboundAuthOIDC && ui.Auth.OIDC != nil {
+			resolved := ui.Auth.OIDC
+			if ref := strings.TrimSpace(ui.Auth.OIDC.ClientRef); ref != "" {
+				if client, ok := oidcClients[ref]; ok {
+					resolved = client.Merge(ui.Auth.OIDC)
+				}
+			}
+			if !resolved.HasAllowlist() {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"%s.auth.oidc must specify at least one of allowedEmails, allowedDomains, or allowedGroups for public Admin UI exposure",
+						path,
+					),
+				)
+			}
 		}
 	}
 	if publicUI && mutatingUI && len(ui.ACLs) == 0 {
@@ -771,6 +899,7 @@ func validateRoute(
 	cellRole CellRole,
 	cellSources *SourcePolicy,
 	cellExposure *ExposureSpec,
+	oidcClients map[string]OIDCClientConfig,
 	seenNames map[string]struct{},
 	usedTCPPorts map[int]string,
 	usedUDPPorts map[int]string,
@@ -1192,7 +1321,7 @@ func validateRoute(
 	}
 
 	publicRoute := IsPublicExposure(effSources, cellExposure)
-	if err := validateRouteAuth(path+".auth", r, cellRole, publicRoute); err != nil {
+	if err := validateRouteAuth(path+".auth", r, cellRole, publicRoute, oidcClients); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -1253,7 +1382,13 @@ func validateMTLSConfig(path string, m *MTLSAuthConfig) error {
 	return errors.Join(errs...)
 }
 
-func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole, publicExposure bool) error {
+func validateRouteAuth(
+	path string,
+	r *RouteSpec,
+	cellRole CellRole,
+	publicExposure bool,
+	oidcClients map[string]OIDCClientConfig,
+) error {
 	var errs []error
 	in := &r.Auth.Inbound
 	isL7 := r.Listen.IsL7()
@@ -1424,32 +1559,100 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole, publicExpos
 		if in.OIDC == nil {
 			errs = append(errs, fmt.Errorf("%s.inbound.oidc is required", path))
 		} else {
-			if !isHTTPSURL(in.OIDC.Issuer) {
-				errs = append(errs, fmt.Errorf("%s.inbound.oidc.issuer must use https://", path))
+			effective := in.OIDC
+			if ref := strings.TrimSpace(in.OIDC.ClientRef); ref != "" {
+				if strings.TrimSpace(in.OIDC.Issuer) != "" {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.oidc.issuer cannot be set together with clientRef",
+							path,
+						),
+					)
+				}
+				if strings.TrimSpace(in.OIDC.ClientID) != "" {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.oidc.clientID cannot be set together with clientRef",
+							path,
+						),
+					)
+				}
+				if strings.TrimSpace(in.OIDC.ClientSecretRef.Name) != "" ||
+					strings.TrimSpace(in.OIDC.ClientSecretRef.Key) != "" {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.oidc.clientSecretRef cannot be set together with clientRef",
+							path,
+						),
+					)
+				}
+				if strings.TrimSpace(in.OIDC.CookieSecretRef.Name) != "" ||
+					strings.TrimSpace(in.OIDC.CookieSecretRef.Key) != "" {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.oidc.cookieSecretRef cannot be set together with clientRef",
+							path,
+						),
+					)
+				}
+				client, ok := oidcClients[ref]
+				if !ok {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.oidc.clientRef %q does not match any entry in spec.oidcClients",
+							path,
+							ref,
+						),
+					)
+					effective = nil
+				} else {
+					effective = client.Merge(in.OIDC)
+				}
+			} else {
+				if !ValidOIDCIssuer(in.OIDC.Issuer) {
+					errs = append(
+						errs,
+						fmt.Errorf("%s.inbound.oidc.issuer must use https://", path),
+					)
+				}
+				if strings.TrimSpace(in.OIDC.ClientID) == "" {
+					errs = append(errs, fmt.Errorf("%s.inbound.oidc.clientID is required", path))
+				}
+				if strings.TrimSpace(in.OIDC.ClientSecretRef.Name) == "" {
+					errs = append(
+						errs,
+						fmt.Errorf("%s.inbound.oidc.clientSecretRef.name is required", path),
+					)
+				}
+				if strings.TrimSpace(in.OIDC.CookieSecretRef.Name) == "" {
+					errs = append(
+						errs,
+						fmt.Errorf("%s.inbound.oidc.cookieSecretRef.name is required", path),
+					)
+				}
 			}
-			if strings.TrimSpace(in.OIDC.ClientID) == "" {
-				errs = append(errs, fmt.Errorf("%s.inbound.oidc.clientID is required", path))
+			if effective != nil {
+				if strings.TrimSpace(effective.RedirectURL) == "" {
+					errs = append(errs, fmt.Errorf("%s.inbound.oidc.redirectURL is required", path))
+				} else if !ValidOIDCRedirect(effective.RedirectURL) {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.oidc.redirectURL must be a valid URL with path",
+							path,
+						),
+					)
+				}
 			}
-			if strings.TrimSpace(in.OIDC.ClientSecretRef.Name) == "" {
+			if in.OIDC.SessionTTL.Duration < 0 {
 				errs = append(
 					errs,
-					fmt.Errorf("%s.inbound.oidc.clientSecretRef.name is required", path),
-				)
-			}
-			if strings.TrimSpace(in.OIDC.RedirectURL) == "" {
-				errs = append(errs, fmt.Errorf("%s.inbound.oidc.redirectURL is required", path))
-			} else if u, err := url.Parse(strings.TrimSpace(in.OIDC.RedirectURL)); err != nil ||
-				(u.Scheme != "https" && (r.Listen.Protocol != ProtocolHTTP || u.Scheme != "http")) ||
-				u.Host == "" || u.Path == "" {
-				errs = append(
-					errs,
-					fmt.Errorf("%s.inbound.oidc.redirectURL must be a valid URL with path", path),
-				)
-			}
-			if strings.TrimSpace(in.OIDC.CookieSecretRef.Name) == "" {
-				errs = append(
-					errs,
-					fmt.Errorf("%s.inbound.oidc.cookieSecretRef.name is required", path),
+					fmt.Errorf("%s.inbound.oidc.sessionTTL must be non-negative", path),
 				)
 			}
 			errs = append(
@@ -1531,8 +1734,10 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole, publicExpos
 			}
 			if po := strings.TrimSpace(in.Password.PublicOrigin); po != "" {
 				u, err := url.Parse(po)
-				if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") ||
-					u.RawQuery != "" || u.Fragment != "" {
+				if err != nil || u.Hostname() == "" || u.User != nil ||
+					(u.Path != "" && u.Path != "/") ||
+					u.RawQuery != "" ||
+					u.Fragment != "" {
 					errs = append(
 						errs,
 						fmt.Errorf(
@@ -1541,7 +1746,8 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole, publicExpos
 							in.Password.PublicOrigin,
 						),
 					)
-				} else if u.Scheme != "https" && (u.Scheme != "http" || !IsLoopbackEndpoint(u.Host)) {
+				} else if u.Scheme != "https" &&
+					(u.Scheme != "http" || !IsLoopbackEndpoint(u.Host)) {
 					errs = append(
 						errs,
 						fmt.Errorf(
@@ -1741,4 +1947,108 @@ func canonicalShareHost(hostport string) string {
 		hostport = host
 	}
 	return strings.ToLower(strings.TrimSuffix(hostport, "."))
+}
+
+// NarrowProxyPrefix restricts trusted edges to a subnet no larger than /24 or /64.
+func NarrowProxyPrefix(raw string) bool {
+	p, err := netip.ParsePrefix(raw)
+	if err != nil {
+		return false
+	}
+	if p.Addr().Is4In6() {
+		return p.Bits() >= 120
+	}
+	if p.Addr().Is4() {
+		return p.Bits() >= 24
+	}
+	return p.Bits() >= 64
+}
+
+func ValidOIDCIssuer(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
+		!strings.ContainsAny(raw, "?#")
+}
+
+func ValidOIDCRedirect(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || strings.Contains(u.Path, "//") || strings.ContainsAny(u.Path, ";\\") ||
+		strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
+		return false
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return u.Hostname() != "" && u.Path != "" && u.User == nil &&
+		!strings.Contains(raw, "#") &&
+		(u.Scheme == "https" || (u.Scheme == "http" && IsLoopbackEndpoint(u.Hostname())))
+}
+
+// ValidateListenerAuth applies the same inbound policy to Fleet and Cell HTTP listeners.
+// A terminating edge can protect bearer credentials but cannot authenticate a TLS peer locally.
+func ValidateListenerAuth(in InboundAuthSpec, tls *ListenerTLSConfig, edge, public bool) error {
+	proto := ProtocolHTTP
+	if tls != nil {
+		if err := validateListenerTLS("tls", tls); err != nil {
+			return err
+		}
+		proto = ProtocolHTTPS
+	} else if edge && (in.Mode == InboundAuthToken || in.Mode == InboundAuthBasic) {
+		proto = ProtocolHTTPS
+	}
+	return validateRouteAuth(
+		"auth",
+		&RouteSpec{
+			Listen: RouteListenSpec{Protocol: proto, TLS: tls},
+			Auth:   RouteAuthSpec{Inbound: in},
+		},
+		CellRoleDialer,
+		public,
+		nil,
+	)
+}
+
+// Shared listeners dispatch by longest prefix before authentication. A callback must
+// reach its own route, including when a more specific sibling is disabled.
+func (s *CellSpec) validateCallbacks(g ListenerGroup) error {
+	for _, entry := range g.Entries {
+		r := entry.Route
+		if r.Auth.Inbound.Mode != InboundAuthOIDC {
+			continue
+		}
+		o, err := s.ResolveOIDC(r.Auth.Inbound.OIDC)
+		if err != nil || o == nil || !ValidOIDCRedirect(o.RedirectURL) {
+			continue
+		}
+		u, _ := url.Parse(o.RedirectURL)
+		host := canonicalShareHost(u.Host)
+		for _, path := range []string{u.Path, strings.TrimRight(u.Path, "/") + "/logout"} {
+			if sharedPathOwner(g, host, path) != r.Name {
+				return fmt.Errorf(
+					"route %q: OIDC callback and logout must dispatch to their own host and path on shared listener",
+					r.Name,
+				)
+			}
+		}
+	}
+	return nil
+}
+
+func sharedPathOwner(g ListenerGroup, host, path string) string {
+	owner, best := "", -1
+	for _, other := range g.Entries {
+		for _, key := range buildShareKeys(&other.Route) {
+			h, prefix, ok := strings.Cut(key, "|")
+			if !ok || h != host {
+				continue
+			}
+			if (prefix == "/" || path == prefix || strings.HasPrefix(path, prefix+"/")) &&
+				len(prefix) > best {
+				owner, best = other.Route.Name, len(prefix)
+			}
+		}
+	}
+	return owner
 }

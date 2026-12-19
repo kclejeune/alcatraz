@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { AuditEvent, RouteSummary } from '$lib/api';
-  import { auditLabel, auditOk, formatBytes } from '$lib/util';
+  import type { AuditEvent, RouteSummary } from '../api';
+  import { auditLabel, auditOk, formatBytes } from '../util';
   import Drawer from './Drawer.svelte';
   import RouteOverrides from './RouteOverrides.svelte';
   import RouteSwitch from './RouteSwitch.svelte';

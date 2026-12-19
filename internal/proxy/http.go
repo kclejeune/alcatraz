@@ -41,7 +41,10 @@ const (
 	defaultMaxHeaderBytes        = 64 << 10 // 64 KiB
 )
 
-type inboundStripCtxKey struct{}
+type (
+	inboundStripCtxKey struct{}
+	handshakeTimerKey  struct{}
+)
 
 // L7Route serves http, https, and grpc (h2c or TLS) routes with inbound/upstream auth,
 // per-route limits, audit logging, and Prometheus metrics.
@@ -93,6 +96,27 @@ func NewL7Route(
 	tp *telemetry.Provider,
 	logger *slog.Logger,
 ) (*L7Route, error) {
+	return NewL7RouteWithOIDCClients(
+		cellName, route, bindAddr, stateDir, sources, dialer, resolver, nil, auditor, m, tp, logger,
+	)
+}
+
+// NewL7RouteWithOIDCClients builds an L7Route using optional cell-level reusable OIDC clients for
+// routes that specify auth.inbound.oidc.clientRef.
+func NewL7RouteWithOIDCClients(
+	cellName string,
+	route v1alpha1.RouteSpec,
+	bindAddr string,
+	stateDir string,
+	sources *v1alpha1.SourcePolicy,
+	dialer *driver.Dialer,
+	resolver secrets.Resolver,
+	oidcClients map[string]*auth.OIDCClient,
+	auditor *audit.Logger,
+	m *metrics.Collector,
+	tp *telemetry.Provider,
+	logger *slog.Logger,
+) (*L7Route, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -107,10 +131,16 @@ func NewL7Route(
 	switch route.Auth.Inbound.Mode {
 	case v1alpha1.InboundAuthOIDC:
 		var err error
-		oidcAuth, err = auth.NewOIDCAuthenticator(route.Auth.Inbound.OIDC, resolver, nil)
+		oidcAuth, err = auth.NewOIDCAuthenticatorWithClients(
+			route.Auth.Inbound.OIDC,
+			oidcClients,
+			resolver,
+			nil,
+		)
 		if err != nil {
 			return nil, fmt.Errorf("route %q oidc auth: %w", route.Name, err)
 		}
+		oidcAuth.ScopeInlineCookie(cellName + "|" + route.Name)
 		inAuth, _ = auth.NewInbound(
 			v1alpha1.InboundAuthSpec{Mode: v1alpha1.InboundAuthNone},
 			resolver,
@@ -121,6 +151,7 @@ func NewL7Route(
 		if err != nil {
 			return nil, fmt.Errorf("route %q password auth: %w", route.Name, err)
 		}
+		passwordAuth.ScopeCookie(cellName + "|" + route.Name)
 		inAuth, _ = auth.NewInbound(
 			v1alpha1.InboundAuthSpec{Mode: v1alpha1.InboundAuthNone},
 			resolver,
@@ -397,9 +428,28 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 					Inject(pr.In.Context(), propagation.HeaderCarrier(pr.Out.Header))
 			}
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+		ModifyResponse: func(resp *http.Response) error {
+			auth.StripAuthSetCookies(resp.Header)
+			if resp.StatusCode == http.StatusSwitchingProtocols &&
+				strings.EqualFold(resp.Header.Get("Upgrade"), "websocket") {
+				if timer, ok := resp.Request.Context().Value(handshakeTimerKey{}).(*time.Timer); ok &&
+					!timer.Stop() {
+					return context.DeadlineExceeded
+				}
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
 			r.logger.Warn("upstream proxy error", "error", err)
-			http.Error(w, "bad gateway", http.StatusBadGateway)
+			var maxBytesErr *http.MaxBytesError
+			switch {
+			case errors.As(err, &maxBytesErr):
+				http.Error(w, "request entity too large", http.StatusRequestEntityTooLarge)
+			case errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(req.Context()), context.DeadlineExceeded):
+				http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+			default:
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+			}
 		},
 	}
 
@@ -512,22 +562,33 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			}
 		}
 
-		// WebSocket sessions outlive request deadlines. Handshakes carry no body, so a request
-		// cannot escape the slow-body limits just by sending an Upgrade header.
-		isUpgrade := strings.EqualFold(req.Header.Get("Upgrade"), "websocket") &&
+		// Keep the timeout until the transport confirms a WebSocket switch.
+		upgrade := strings.EqualFold(req.Header.Get("Upgrade"), "websocket") &&
 			req.ContentLength == 0
-		if r.limits.readTimeout > 0 && !isUpgrade {
+		if r.limits.readTimeout > 0 && req.ContentLength != 0 {
 			rc := http.NewResponseController(w)
 			_ = rc.SetReadDeadline(time.Now().Add(r.limits.readTimeout))
 			defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
 		}
-		if r.limits.requestTimeout > 0 && !isUpgrade {
-			var cancelReq context.CancelFunc
-			spanCtx, cancelReq = context.WithTimeout(spanCtx, r.limits.requestTimeout)
-			defer cancelReq()
+		if timeout := r.limits.requestTimeout; timeout > 0 {
+			if upgrade {
+				handshake, cancel := context.WithCancelCause(spanCtx)
+				defer cancel(nil)
+				timer := time.AfterFunc(timeout, func() { cancel(context.DeadlineExceeded) })
+				defer timer.Stop()
+				spanCtx = context.WithValue(handshake, handshakeTimerKey{}, timer)
+			} else {
+				var cancel context.CancelFunc
+				spanCtx, cancel = context.WithTimeout(spanCtx, timeout)
+				defer cancel()
+			}
 		}
-		if r.limits.maxRequestBodyBytes > 0 {
-			req.Body = http.MaxBytesReader(w, req.Body, r.limits.maxRequestBodyBytes)
+		if limit := r.limits.maxRequestBodyBytes; limit > 0 {
+			if req.ContentLength > limit {
+				http.Error(w, "request entity too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			req.Body = http.MaxBytesReader(w, req.Body, limit)
 		}
 
 		bodyCounter := &countingReadCloser{ReadCloser: req.Body}

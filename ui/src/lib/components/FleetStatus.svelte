@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { FleetSnapshot } from '$lib/api';
+  import type { FleetSnapshot } from '../api';
   let { fleet }: { fleet: FleetSnapshot | null } = $props();
-  import { fleetRouteCounts } from '$lib/util';
+  import { fleetRouteCounts } from '../util';
   let counts = $derived(fleetRouteCounts(fleet?.cells ?? []));
   let spec = $derived(counts.configOnly);
 </script>

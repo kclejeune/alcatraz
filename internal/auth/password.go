@@ -47,6 +47,8 @@ func (b *loginAttemptBucket) roll(now time.Time) {
 // PasswordAuthenticator guards an HTTP/HTTPS route with a lightweight PIN or password login form
 // and an AES-256-GCM encrypted session cookie.
 type PasswordAuthenticator struct {
+	cookieName   string
+	publicOrigin string
 	passwordHash [32]byte
 	aead         cipher.AEAD
 	sessionAAD   []byte
@@ -121,6 +123,11 @@ func NewPasswordAuthenticator(
 		),
 	)
 	return &PasswordAuthenticator{
+		cookieName: scopedCookie(
+			pwdSessionCookie,
+			cfg.PublicOrigin+"|"+loginPath+"|"+cfg.SecretRef.Name+"|"+cfg.SecretRef.Key,
+		),
+		publicOrigin: cfg.PublicOrigin,
 		passwordHash: pwdHash,
 		aead:         aead,
 		sessionAAD:   aad,
@@ -130,6 +137,12 @@ func NewPasswordAuthenticator(
 		title:        title,
 		sessionTTL:   ttl,
 	}, nil
+}
+
+// ScopeCookie separates independent password listeners on the same browser host.
+// Call once during construction, before publishing the handler.
+func (p *PasswordAuthenticator) ScopeCookie(listener string) {
+	p.cookieName = scopedCookie(pwdSessionCookie, p.cookieName+"|"+listener)
 }
 
 // Middleware wraps next with password/PIN login enforcement and strips the session cookie before
@@ -159,13 +172,13 @@ func (p *PasswordAuthenticator) Middleware(next http.Handler) http.Handler {
 
 func (p *PasswordAuthenticator) handleLogout(w http.ResponseWriter, r *http.Request) {
 	setAuthPageHeaders(w.Header())
-	if rejectCrossSite(w, r, "logout") {
+	if rejectCrossSite(w, r, "logout", p.publicOrigin) {
 		return
 	}
 	if sess, ok := p.readSession(r); ok {
 		p.revoker.Revoke(sess)
 	}
-	setAuthCookie(w, r, pwdSessionCookie, "", p.secureCookie, -1)
+	setAuthCookie(w, r, p.cookieName, "", p.secureCookie, -1)
 	http.Redirect(w, r, p.loginPath, http.StatusFound)
 }
 
@@ -174,7 +187,7 @@ func (p *PasswordAuthenticator) handleLogin(w http.ResponseWriter, r *http.Reque
 
 	if r.Method == http.MethodPost {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second))
-		if rejectCrossSite(w, r, "login") {
+		if rejectCrossSite(w, r, "login", p.publicOrigin) {
 			return
 		}
 		if !p.allowLoginAttempt(r.RemoteAddr) {
@@ -203,7 +216,7 @@ func (p *PasswordAuthenticator) handleLogin(w http.ResponseWriter, r *http.Reque
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		setAuthCookie(w, r, pwdSessionCookie, sealed, p.secureCookie, int(p.sessionTTL.Seconds()))
+		setAuthCookie(w, r, p.cookieName, sealed, p.secureCookie, int(p.sessionTTL.Seconds()))
 		http.Redirect(w, r, returnTo, http.StatusFound)
 		return
 	}
@@ -288,7 +301,7 @@ button{width:100%%;padding:10px;border:0;border-radius:8px;background:#0369a1;co
 
 // readSession returns the request's session if it is authentic, unexpired, and not revoked.
 func (p *PasswordAuthenticator) readSession(r *http.Request) (sessionMeta, bool) {
-	c, err := r.Cookie(pwdSessionCookie)
+	c, err := r.Cookie(p.cookieName)
 	if err != nil {
 		return sessionMeta{}, false
 	}

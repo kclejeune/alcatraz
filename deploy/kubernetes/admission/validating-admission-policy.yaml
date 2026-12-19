@@ -31,21 +31,35 @@ spec:
         object.spec.routes.all(r, !has(r.sources) || !has(r.sources.crowdsec))
       message: "CrowdSec LAPI bouncers are blocked by default admission policy to prevent arbitrary secret exfiltration to untrusted LAPI URLs; customize this policy to allowlist your LAPI URL and secret name if needed"
     - expression: >-
+        object.spec.routes.all(r,
+          !has(r.auth.inbound.oidc) || !has(r.auth.inbound.oidc.clientRef) ||
+          (has(object.spec.oidcClients) && r.auth.inbound.oidc.clientRef in object.spec.oidcClients)
+        ) &&
+        (!has(object.spec.ui) || !has(object.spec.ui.auth) || !has(object.spec.ui.auth.oidc) ||
+          !has(object.spec.ui.auth.oidc.clientRef) ||
+          (has(object.spec.oidcClients) && object.spec.ui.auth.oidc.clientRef in object.spec.oidcClients))
+      message: "OIDC clientRef must name a configured spec.oidcClients entry"
+    - expression: >-
         !has(object.spec.telemetry) ||
         !has(object.spec.telemetry.otlp) ||
         !has(object.spec.telemetry.otlp.insecure) ||
         !object.spec.telemetry.otlp.insecure ||
-        object.spec.telemetry.otlp.endpoint.startsWith('127.0.0.1:') ||
-        object.spec.telemetry.otlp.endpoint.startsWith('localhost:') ||
-        object.spec.telemetry.otlp.endpoint.startsWith('[::1]:')
+        (
+          has(object.spec.telemetry.otlp.endpoint) &&
+          (
+            object.spec.telemetry.otlp.endpoint.startsWith('127.0.0.1:') ||
+            object.spec.telemetry.otlp.endpoint.startsWith('localhost:') ||
+            object.spec.telemetry.otlp.endpoint.startsWith('[::1]:')
+          )
+        )
       message: "Insecure OTLP telemetry export is only allowed for loopback collectors; use TLS for off-host endpoints"
     - expression: >-
         !has(object.spec.ui) ||
         !has(object.spec.ui.mode) ||
         !(object.spec.ui.mode in ['toggle', 'routes', 'networks', 'admin']) ||
         (
-          (!has(object.spec.ui.exposure) || !(object.spec.ui.exposure.serviceType in ['LoadBalancer', 'NodePort'])) &&
-          (!has(object.spec.ui.sources) || !object.spec.ui.sources.cidrs.exists(c, c == '0.0.0.0/0' || c == '::/0'))
+          (!has(object.spec.ui.exposure) || !has(object.spec.ui.exposure.serviceType) || !(object.spec.ui.exposure.serviceType in ['LoadBalancer', 'NodePort'])) &&
+          (!has(object.spec.ui.sources) || !has(object.spec.ui.sources.cidrs) || !object.spec.ui.sources.cidrs.exists(c, c == '0.0.0.0/0' || c == '::/0'))
         ) ||
         (
           has(object.spec.ui.auth) &&

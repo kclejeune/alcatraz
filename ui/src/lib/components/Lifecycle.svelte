@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { CellStatusResponse } from '$lib/api';
+  import type { CellStatusResponse } from '../api';
   let { status }: { status: CellStatusResponse } = $props();
   const local = (date: string) => new Date(date).toLocaleString();
 </script>

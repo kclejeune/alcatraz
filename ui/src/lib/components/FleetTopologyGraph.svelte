@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { FleetCellSummary } from '$lib/api';
-  import { bezier, cellKey, groupByCidr, nodeY as layoutY, onActivateKey, truncate } from '$lib/util';
+  import type { FleetCellSummary } from '../api';
+  import { bezier, cellKey, groupByCidr, nodeY as layoutY, onActivateKey, truncate } from '../util';
 
   interface Props {
     cells: FleetCellSummary[];

@@ -89,8 +89,31 @@ func TestCSRFOriginAndFetchMetadataChecks(t *testing.T) {
 		t.Fatalf("expected 403 on mismatched Origin, got %d", recBadOrigin.Code)
 	}
 
+	wrongScheme := httptest.NewRequest(
+		http.MethodPost,
+		"http://ui.example.com:9099/api/routes/ssh/toggle",
+		nil,
+	)
+	wrongScheme.Header.Set("X-Alcatraz-UI", "1")
+	wrongScheme.Header.Set("Origin", "https://ui.example.com:9099")
+	rejected := httptest.NewRecorder()
+	h.ServeHTTP(rejected, wrongScheme)
+	if rejected.Code != http.StatusForbidden {
+		t.Fatal("scheme mismatch allowed")
+	}
+	edge := testCellWithUI(v1alpha1.UIModeToggle)
+	edge.Spec.UI.PublicOrigin = "https://ui.example.com:9099"
+	accepted := httptest.NewRecorder()
+	NewServer(edge, nil, store, nil, nil, nil).Handler().ServeHTTP(accepted, wrongScheme)
+	if accepted.Code != http.StatusOK {
+		t.Fatal("configured edge origin rejected")
+	}
 	// Same-origin Fetch Metadata + matching Origin succeeds.
-	reqOK := httptest.NewRequest(http.MethodPost, "/api/routes/ssh/toggle", nil)
+	reqOK := httptest.NewRequest(
+		http.MethodPost,
+		"https://ui.example.com:9099/api/routes/ssh/toggle",
+		nil,
+	)
 	reqOK.Host = "ui.example.com:9099"
 	reqOK.Header.Set("X-Alcatraz-UI", "1")
 	reqOK.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -195,5 +218,195 @@ func TestWithLimits_ConcurrencyAndRateCap(t *testing.T) {
 	rateLimited.ServeHTTP(r2, req2)
 	if r2.Code != http.StatusTooManyRequests {
 		t.Fatalf("second request expected 429, got %d", r2.Code)
+	}
+}
+
+func TestDynamicRoute_AllowsOIDCClientRefAndBlocksInlineOIDC(t *testing.T) {
+	cfg := testCellWithUI(v1alpha1.UIModeRoutes)
+	cfg.Spec.UI.DynamicOIDCClients = []string{"corp-sso"}
+	cfg.Spec.OIDCClients = map[string]v1alpha1.OIDCClientConfig{
+		"corp-sso": {
+			Issuer:          "https://idp.example.com",
+			ClientID:        "alcatraz-cell",
+			ClientSecretRef: v1alpha1.SecretRef{Name: "oidc-client"},
+			CookieSecretRef: v1alpha1.SecretRef{Name: "oidc-cookie"},
+			RedirectURL:     "https://apps.example.com/_alcatraz/callback",
+		},
+	}
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(cfg, nil, store, nil, nil, nil)
+	h := srv.Handler()
+
+	// /api/status lists configured oidcClients.
+	stRec := httptest.NewRecorder()
+	h.ServeHTTP(stRec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if stRec.Code != http.StatusOK || !strings.Contains(stRec.Body.String(), `"corp-sso"`) {
+		t.Fatalf(
+			"expected oidcClients in /api/status, got %d body=%q",
+			stRec.Code,
+			stRec.Body.String(),
+		)
+	}
+
+	// Dynamic route using pre-configured clientRef succeeds.
+	okBody := `{
+		"name": "grafana-oidc",
+		"listen": {"port": 8091, "protocol": "http"},
+		"upstream": {"host": "100.64.0.20", "port": 3000},
+		"sources": {"cidrs": ["192.168.10.0/24"]},
+		"auth": {"inbound": {"mode": "oidc", "oidc": {"clientRef": "corp-sso", "allowedGroups": ["ops"]}}}
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/routes", strings.NewReader(okBody))
+	req.Header.Set("X-Alcatraz-UI", "1")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf(
+			"expected 201 for dynamic route with oidc clientRef, got %d body=%q",
+			rec.Code,
+			rec.Body.String(),
+		)
+	}
+
+	// Dynamic route with inline OIDC issuer/secrets is still rejected (403).
+	badInline := `{
+		"name": "evil-oidc",
+		"listen": {"port": 8092, "protocol": "http"},
+		"upstream": {"host": "100.64.0.20", "port": 3000},
+		"sources": {"cidrs": ["192.168.10.0/24"]},
+		"auth": {"inbound": {"mode": "oidc", "oidc": {"issuer": "https://evil.example.com", "clientID": "x", "clientSecretRef": {"name": "s"}, "cookieSecretRef": {"name": "c"}, "redirectURL": "https://a.example.com/cb"}}}
+	}`
+	req2 := httptest.NewRequest(http.MethodPost, "/api/routes", strings.NewReader(badInline))
+	req2.Header.Set("X-Alcatraz-UI", "1")
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf(
+			"expected 403 for inline OIDC dynamic route, got %d body=%q",
+			rec2.Code,
+			rec2.Body.String(),
+		)
+	}
+
+	// Dynamic route with unknown clientRef is rejected (400).
+	badRef := `{
+		"name": "unknown-oidc",
+		"listen": {"port": 8093, "protocol": "http"},
+		"upstream": {"host": "100.64.0.20", "port": 3000},
+		"sources": {"cidrs": ["192.168.10.0/24"]},
+		"auth": {"inbound": {"mode": "oidc", "oidc": {"clientRef": "nope"}}}
+	}`
+	req3 := httptest.NewRequest(http.MethodPost, "/api/routes", strings.NewReader(badRef))
+	req3.Header.Set("X-Alcatraz-UI", "1")
+	req3.Header.Set("Content-Type", "application/json")
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusForbidden {
+		t.Fatalf(
+			"expected 403 for unknown oidc clientRef, got %d body=%q",
+			rec3.Code,
+			rec3.Body.String(),
+		)
+	}
+}
+
+func TestDynamicAuthOnRestartAndReload(t *testing.T) {
+	cfg := testCellWithUI(v1alpha1.UIModeRoutes)
+	r := cfg.Spec.Routes[0]
+	r.Name = "dynamic"
+	r.Listen.Port++
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.UpsertDynamicRouteValidated(r, nil); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := reopened.Snapshot()
+	if _, err = state.Merged(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Spec.Sources.CIDRs = []string{"0.0.0.0/0"}
+	if _, err = state.Merged(cfg); err == nil {
+		t.Fatal("accepted inherited public CIDRs")
+	}
+	cfg.Spec.UI.AllowUnauthenticatedDynamicRoutes = true
+	if _, err = state.Merged(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Spec.UI.AllowUnauthenticatedDynamicRoutes = false
+	if _, err = state.Merged(cfg); err == nil {
+		t.Fatal("ignored removed opt-in")
+	}
+}
+
+func TestDynamicAuthDelegation(t *testing.T) {
+	cfg := testCellWithUI(v1alpha1.UIModeRoutes)
+	u := cfg.Spec.UI
+	u.DynamicOIDCClients = []string{"corp"}
+	cfg.Spec.OIDCClients = map[string]v1alpha1.OIDCClientConfig{
+		"corp": {RedirectURL: "https://app.example/cb", AllowedGroups: []string{"ops"}},
+	}
+	for _, o := range []v1alpha1.OIDCAuthConfig{
+		{ClientRef: "admin"},
+		{ClientRef: "corp", Scopes: []string{"other"}},
+		{ClientRef: "corp", AllowedDomains: []string{"elsewhere.test"}},
+		{ClientRef: "corp", RedirectURL: "https://other.example/cb"},
+		{ClientRef: "corp", SessionTTL: v1alpha1.Duration{Duration: 1}},
+	} {
+		r := v1alpha1.RouteSpec{
+			Auth: v1alpha1.RouteAuthSpec{
+				Inbound: v1alpha1.InboundAuthSpec{Mode: v1alpha1.InboundAuthOIDC, OIDC: &o},
+			},
+		}
+		if validateDynamicAuth(&cfg.Spec, r) == nil {
+			t.Errorf("accepted unauthorized override %+v", o)
+		}
+	}
+	h := &v1alpha1.TrustedHeaderAuthConfig{
+		UserHeader: "Remote-User",
+		From:       &v1alpha1.TrustedProxySpec{CIDRs: []string{"10.0.0.1/32"}},
+	}
+	u.DynamicTrustedHeader = h
+	other := *h
+	other.From = &v1alpha1.TrustedProxySpec{CIDRs: []string{"0.0.0.0/0"}}
+	r := v1alpha1.RouteSpec{
+		Auth: v1alpha1.RouteAuthSpec{
+			Inbound: v1alpha1.InboundAuthSpec{
+				Mode:          v1alpha1.InboundAuthTrustedHeader,
+				TrustedHeader: &other,
+			},
+		},
+	}
+	if validateDynamicAuth(&cfg.Spec, r) == nil {
+		t.Fatal("accepted unapproved proxy")
+	}
+	u.Mode = v1alpha1.UIModeView
+	store, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	NewServer(
+		cfg,
+		nil,
+		store,
+		nil,
+		nil,
+		nil,
+	).Handler().
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "oidcClients") {
+		t.Fatalf("unexpected view status %s", rec.Body.String())
 	}
 }

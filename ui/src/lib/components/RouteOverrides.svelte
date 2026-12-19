@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { RouteSummary } from '$lib/api';
+  import type { RouteSummary } from '../api';
 
   let { route, onreset, pending }: {
     route: RouteSummary;

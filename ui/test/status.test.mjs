@@ -33,23 +33,27 @@ test('new dynamic routes require explicit auth selection and none confirmation',
     protocol: 'http',
     authMode: '',
     confirmUnauthenticated: false,
-    trustedUserHeader: 'Remote-User',
-    trustedGroupsHeader: '',
-    trustedProxyCidrs: '127.0.0.1/32',
-    trustedAllowedUsers: '',
-    trustedAllowedGroups: '',
+    oidcClientRef: '',
+    oidcAllowedEmails: '',
+    oidcAllowedDomains: '',
+    oidcAllowedGroups: '',
   };
   assert.throws(() => buildNewRouteAuth(base), /Select an inbound authentication mode/);
   assert.throws(() => buildNewRouteAuth({ ...base, authMode: 'none' }), /Explicitly confirm/);
   assert.deepEqual(buildNewRouteAuth({ ...base, authMode: 'none', confirmUnauthenticated: true }), {
     inbound: { mode: 'none', allowUnauthenticated: true },
   });
+  assert.throws(() => buildNewRouteAuth({ ...base, authMode: 'trustedHeader' }), /profile/);
   assert.deepEqual(
     buildNewRouteAuth({
       ...base,
       authMode: 'trustedHeader',
-      trustedGroupsHeader: 'Remote-Groups',
-      trustedAllowedGroups: 'ops, sre',
+      trustedHeader: {
+        userHeader: 'Remote-User',
+        groupsHeader: 'Remote-Groups',
+        from: { cidrs: ['127.0.0.1/32'] },
+        allowedGroups: ['ops', 'sre'],
+      },
     }),
     {
       inbound: {
@@ -67,4 +71,31 @@ test('new dynamic routes require explicit auth selection and none confirmation',
     () => buildNewRouteAuth({ ...base, protocol: 'tcp', authMode: 'trustedHeader' }),
     /only supported on HTTP or gRPC/,
   );
+  assert.throws(
+    () => buildNewRouteAuth({ ...base, authMode: 'oidc' }),
+    /Select an instance-level OIDC client/,
+  );
+  assert.deepEqual(
+    buildNewRouteAuth({
+      ...base,
+      authMode: 'oidc',
+      oidcClientRef: 'corp-sso',
+      oidcAllowedGroups: 'ops, sre',
+    }),
+    {
+      inbound: {
+        mode: 'oidc',
+        oidc: {
+          clientRef: 'corp-sso',
+          allowedGroups: ['ops', 'sre'],
+        },
+      },
+    },
+  );
+  for (const protocol of ['tcp', 'grpc']) {
+    assert.throws(
+      () => buildNewRouteAuth({ ...base, protocol, authMode: 'oidc', oidcClientRef: 'corp-sso' }),
+      /only supported on HTTP or HTTPS/,
+    );
+  }
 });

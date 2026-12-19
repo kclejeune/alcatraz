@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { CellStatusResponse, RouteSummary } from '$lib/api';
-  import { HEALTH_STYLE, bezier, groupByCidr, nodeY as layoutY, onActivateKey, routeHealth, truncate } from '$lib/util';
+  import type { CellStatusResponse, RouteSummary } from '../api';
+  import { HEALTH_STYLE, bezier, groupByCidr, nodeY as layoutY, onActivateKey, routeHealth, truncate } from '../util';
   import RouteSwitch from './RouteSwitch.svelte';
 
   interface Props {

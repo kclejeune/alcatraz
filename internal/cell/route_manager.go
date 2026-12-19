@@ -81,6 +81,7 @@ type routeManager struct {
 	dialer       *driver.Dialer
 	overlayLn    driver.OverlayListener
 	resolver     secrets.Resolver
+	oidcClients  map[string]*auth.OIDCClient
 	auditor      *audit.Logger
 	collector    *metrics.Collector
 	tp           *telemetry.Provider
@@ -500,7 +501,7 @@ func (rm *routeManager) newL7RouteLocked(
 	bindAddr string,
 	effSources *v1alpha1.SourcePolicy,
 ) (*proxy.L7Route, error) {
-	l7, err := proxy.NewL7Route(
+	l7, err := proxy.NewL7RouteWithOIDCClients(
 		cfg.Metadata.Name,
 		r,
 		bindAddr,
@@ -508,6 +509,7 @@ func (rm *routeManager) newL7RouteLocked(
 		effSources,
 		rm.dialer,
 		rm.resolver,
+		rm.oidcClients,
 		rm.auditor,
 		rm.collector,
 		rm.tp,

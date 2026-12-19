@@ -2,6 +2,8 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -99,20 +101,21 @@ type Cell struct {
 
 // CellSpec defines the desired state of a Cell.
 type CellSpec struct {
-	Enabled   *bool           `json:"enabled,omitempty"`
-	Role      CellRole        `json:"role,omitempty"`
-	Listen    *ListenDefaults `json:"listen,omitempty"`
-	Metrics   *EndpointConfig `json:"metrics,omitempty"`
-	Health    *EndpointConfig `json:"health,omitempty"`
-	UI        *UISpec         `json:"ui,omitempty"`
-	Telemetry *TelemetrySpec  `json:"telemetry,omitempty"`
-	Overlay   OverlaySpec     `json:"overlay"`
-	Lifecycle LifecycleSpec   `json:"lifecycle,omitempty"`
-	Isolation string          `json:"isolation,omitempty"`
-	Sources   *SourcePolicy   `json:"sources,omitempty"`
-	Exposure  *ExposureSpec   `json:"exposure,omitempty"`
-	Resources *CellResources  `json:"resources,omitempty"`
-	Routes    []RouteSpec     `json:"routes"`
+	Enabled     *bool                       `json:"enabled,omitempty"`
+	Role        CellRole                    `json:"role,omitempty"`
+	Listen      *ListenDefaults             `json:"listen,omitempty"`
+	Metrics     *EndpointConfig             `json:"metrics,omitempty"`
+	Health      *EndpointConfig             `json:"health,omitempty"`
+	UI          *UISpec                     `json:"ui,omitempty"`
+	Telemetry   *TelemetrySpec              `json:"telemetry,omitempty"`
+	Overlay     OverlaySpec                 `json:"overlay"`
+	Lifecycle   LifecycleSpec               `json:"lifecycle,omitempty"`
+	Isolation   string                      `json:"isolation,omitempty"`
+	Sources     *SourcePolicy               `json:"sources,omitempty"`
+	Exposure    *ExposureSpec               `json:"exposure,omitempty"`
+	Resources   *CellResources              `json:"resources,omitempty"`
+	OIDCClients map[string]OIDCClientConfig `json:"oidcClients,omitempty"`
+	Routes      []RouteSpec                 `json:"routes"`
 }
 
 // CellResources configures Kubernetes container resource requests/limits and ephemeral state
@@ -140,16 +143,19 @@ func (s *CellSpec) EffectiveRole() CellRole {
 
 // UISpec configures the opt-in embedded Admin UI with a declarative mode ceiling.
 type UISpec struct {
-	Mode                              UIMode             `json:"mode,omitempty"`
-	Address                           string             `json:"address,omitempty"`
-	Port                              int                `json:"port,omitempty"`
-	Sources                           *SourcePolicy      `json:"sources,omitempty"`
-	Auth                              *InboundAuthSpec   `json:"auth,omitempty"`
-	TLS                               *ListenerTLSConfig `json:"tls,omitempty"`
-	Exposure                          *ExposureSpec      `json:"exposure,omitempty"`
-	ACLs                              []UIACLRule        `json:"acls,omitempty"`
-	AllowedUpstreams                  []string           `json:"allowedUpstreams,omitempty"`
-	AllowUnauthenticatedDynamicRoutes bool               `json:"allowUnauthenticatedDynamicRoutes,omitempty"`
+	PublicOrigin                      string                   `json:"publicOrigin,omitempty"`
+	Mode                              UIMode                   `json:"mode,omitempty"`
+	Address                           string                   `json:"address,omitempty"`
+	Port                              int                      `json:"port,omitempty"`
+	Sources                           *SourcePolicy            `json:"sources,omitempty"`
+	Auth                              *InboundAuthSpec         `json:"auth,omitempty"`
+	TLS                               *ListenerTLSConfig       `json:"tls,omitempty"`
+	Exposure                          *ExposureSpec            `json:"exposure,omitempty"`
+	ACLs                              []UIACLRule              `json:"acls,omitempty"`
+	AllowedUpstreams                  []string                 `json:"allowedUpstreams,omitempty"`
+	DynamicOIDCClients                []string                 `json:"dynamicOIDCClients,omitempty"`
+	DynamicTrustedHeader              *TrustedHeaderAuthConfig `json:"dynamicTrustedHeader,omitempty"`
+	AllowUnauthenticatedDynamicRoutes bool                     `json:"allowUnauthenticatedDynamicRoutes,omitempty"`
 }
 
 // UIAction is a permission granted by a UI ACL rule (always capped by spec.ui.mode).
@@ -488,14 +494,90 @@ type PasswordAuthConfig struct {
 	PublicOrigin    string    `json:"publicOrigin,omitempty"`
 }
 
-// OIDCAuthConfig authenticates browser callers via OIDC Authorization Code + PKCE flow.
-type OIDCAuthConfig struct {
+// OIDCClientConfig defines a reusable instance-level OIDC client under spec.oidcClients.
+// Routes and spec.ui.auth can reference it by name via oidc.clientRef to share issuer, client
+// credentials, cookie encryption key, and discovery/JWKS caches across multiple listeners.
+type OIDCClientConfig struct {
 	Issuer          string    `json:"issuer"`
 	ClientID        string    `json:"clientID"`
 	ClientSecretRef SecretRef `json:"clientSecretRef"`
-	RedirectURL     string    `json:"redirectURL"`
+	RedirectURL     string    `json:"redirectURL,omitempty"`
 	Scopes          []string  `json:"scopes,omitempty"`
 	CookieSecretRef SecretRef `json:"cookieSecretRef"`
+	SessionTTL      Duration  `json:"sessionTTL,omitempty"`
+	AllowedEmails   []string  `json:"allowedEmails,omitempty"`
+	AllowedDomains  []string  `json:"allowedDomains,omitempty"`
+	AllowedGroups   []string  `json:"allowedGroups,omitempty"`
+}
+
+// Merge returns the effective OIDCAuthConfig produced by applying per-route or per-UI overrides
+// on top of this instance-level client definition. If override specifies any allowlist (emails,
+// domains, or groups), it replaces the client's default allowlists rather than widening them.
+func (c OIDCClientConfig) Merge(override *OIDCAuthConfig) *OIDCAuthConfig {
+	out := &OIDCAuthConfig{
+		Issuer:          c.Issuer,
+		ClientID:        c.ClientID,
+		ClientSecretRef: c.ClientSecretRef,
+		RedirectURL:     c.RedirectURL,
+		Scopes:          append([]string(nil), c.Scopes...),
+		CookieSecretRef: c.CookieSecretRef,
+		SessionTTL:      c.SessionTTL,
+		AllowedEmails:   append([]string(nil), c.AllowedEmails...),
+		AllowedDomains:  append([]string(nil), c.AllowedDomains...),
+		AllowedGroups:   append([]string(nil), c.AllowedGroups...),
+	}
+	if override == nil {
+		return out
+	}
+	out.ClientRef = strings.TrimSpace(override.ClientRef)
+	if strings.TrimSpace(override.RedirectURL) != "" {
+		out.RedirectURL = override.RedirectURL
+	}
+	if len(override.Scopes) > 0 {
+		out.Scopes = append([]string(nil), override.Scopes...)
+	}
+	if override.SessionTTL.Duration > 0 {
+		out.SessionTTL = override.SessionTTL
+	}
+	if override.HasAllowlist() {
+		out.AllowedEmails = append([]string(nil), override.AllowedEmails...)
+		out.AllowedDomains = append([]string(nil), override.AllowedDomains...)
+		out.AllowedGroups = append([]string(nil), override.AllowedGroups...)
+	}
+	return out
+}
+
+// ResolveOIDC resolves cfg against s.OIDCClients when cfg.ClientRef is set, or returns cfg as-is
+// for inline OIDC configurations.
+func (s *CellSpec) ResolveOIDC(cfg *OIDCAuthConfig) (*OIDCAuthConfig, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	ref := strings.TrimSpace(cfg.ClientRef)
+	if ref == "" {
+		return cfg, nil
+	}
+	if s == nil {
+		return nil, fmt.Errorf("unknown oidc clientRef %q", ref)
+	}
+	client, ok := s.OIDCClients[ref]
+	if !ok {
+		return nil, fmt.Errorf("unknown oidc clientRef %q", ref)
+	}
+	return client.Merge(cfg), nil
+}
+
+// OIDCAuthConfig authenticates browser callers via OIDC Authorization Code + PKCE flow.
+// Either configure issuer/clientID/clientSecretRef/cookieSecretRef inline, or set clientRef to
+// reuse a named instance-level client from spec.oidcClients.
+type OIDCAuthConfig struct {
+	ClientRef       string    `json:"clientRef,omitempty"`
+	Issuer          string    `json:"issuer,omitempty"`
+	ClientID        string    `json:"clientID,omitempty"`
+	ClientSecretRef SecretRef `json:"clientSecretRef,omitempty,omitzero"`
+	RedirectURL     string    `json:"redirectURL,omitempty"`
+	Scopes          []string  `json:"scopes,omitempty"`
+	CookieSecretRef SecretRef `json:"cookieSecretRef,omitempty,omitzero"`
 	SessionTTL      Duration  `json:"sessionTTL,omitempty"`
 	AllowedEmails   []string  `json:"allowedEmails,omitempty"`
 	AllowedDomains  []string  `json:"allowedDomains,omitempty"`

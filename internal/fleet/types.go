@@ -252,14 +252,28 @@ func (s ListenerSecurity) validate(addr string) error {
 			if err != nil {
 				return fmt.Errorf("trustedEdge.cidrs: invalid CIDR %q: %w", cidr, err)
 			}
-			if pfx.Bits() == 0 {
-				return fmt.Errorf("trustedEdge.cidrs must not contain wildcard prefix %q", cidr)
+			if pfx.Bits() == 0 || !v1alpha1.NarrowProxyPrefix(cidr) {
+				return fmt.Errorf(
+					"trustedEdge.cidrs must not contain wildcard prefix or broad network %q",
+					cidr,
+				)
 			}
 		}
 	}
 
+	validateAuth := func() error {
+		if s.Auth == nil || s.Auth.Mode == "" {
+			return nil
+		}
+		return v1alpha1.ValidateListenerAuth(
+			*s.Auth,
+			s.TLS,
+			s.TrustedEdge.active(),
+			v1alpha1.IsPublicExposure(s.Sources, nil),
+		)
+	}
 	if v1alpha1.IsLoopbackEndpoint(addr) {
-		return nil
+		return validateAuth()
 	}
 	if s.Sources == nil || len(s.Sources.CIDRs) == 0 {
 		return fmt.Errorf("non-loopback fleet listener %q requires sources.cidrs", addr)
@@ -278,7 +292,7 @@ func (s ListenerSecurity) validate(addr string) error {
 		)
 	}
 	if s.TLS != nil {
-		return nil
+		return validateAuth()
 	}
 	if !s.TrustedEdge.active() {
 		return fmt.Errorf(
@@ -293,5 +307,5 @@ func (s ListenerSecurity) validate(addr string) error {
 			addr,
 		)
 	}
-	return nil
+	return validateAuth()
 }

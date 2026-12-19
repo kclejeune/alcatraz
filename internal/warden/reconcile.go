@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/distribution/reference"
 	apps "k8s.io/api/apps/v1"
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
@@ -24,7 +25,7 @@ import (
 
 const (
 	FinalizerName    = "alcatraz.kclj.io/deregister"
-	DefaultCellImage = "ghcr.io/kclejeune/alcatraz-cell:v0.1.0"
+	DefaultCellImage = "ghcr.io/kclejeune/alcatraz:v0.1.0"
 	NonRootUID       = int64(65532)
 )
 
@@ -87,6 +88,7 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 	}
 
 	args := []string{
+		"cell",
 		"--config", "/etc/alcatraz/cell.yaml",
 		"--state-dir", "/var/lib/alcatraz",
 		"--secrets-dir", "/run/secrets",
@@ -214,11 +216,12 @@ func BuildPlan(cell *v1alpha1.Cell, cfg RenderConfig) (*ReconcilePlan, error) {
 	var service *core.Service
 	if len(servicePorts) > 0 {
 		service = buildService(meta, labels, servicePorts, cell.Spec.Exposure)
+		service.Name = serviceName(cell.Metadata.Name, false)
 	}
 	var uiService *core.Service
 	if u := cell.Spec.UI; u.IsEnabled() {
 		uiMeta := meta
-		uiMeta.Name += "-ui"
+		uiMeta.Name = serviceName(cell.Metadata.Name, true)
 		uiPorts := []core.ServicePort{{
 			Name:       "admin-ui",
 			Port:       int32(u.Port),
@@ -325,6 +328,7 @@ func BuildDeregisterJob(cell *v1alpha1.Cell, cfg RenderConfig) *batch.Job {
 			"deregister",
 			image,
 			[]string{
+				"cell",
 				"deregister",
 				"--config",
 				"/etc/alcatraz/cell.yaml",
@@ -381,15 +385,38 @@ func (cfg RenderConfig) resolve(cell *v1alpha1.Cell) (ns, image string) {
 	return ns, image
 }
 
+// CheckImageDigest rejects images not pinned by an immutable @sha256: digest.
+func CheckImageDigest(image string) error {
+	return checkImageDigest(cmp.Or(image, DefaultCellImage))
+}
+
 // checkImageDigest rejects images referenced by a mutable tag.
 func checkImageDigest(image string) error {
-	if !strings.Contains(image, "@sha256:") {
+	ref, err := reference.ParseNormalizedNamed(image)
+	digested, ok := ref.(reference.Digested)
+	if err != nil || !ok || digested.Digest().Algorithm() != "sha256" {
 		return fmt.Errorf("cell image %q must be pinned by @sha256: digest", image)
 	}
 	return nil
 }
 
-// cellResourceName returns the name shared by a Cell's ServiceAccount, Deployment, and Service
+// Service names occupy disjoint namespaces, even for names ending in "-ui".
+func serviceName(cell string, ui bool) string {
+	prefix := "alcatraz-"
+	if ui {
+		prefix = "alcui-"
+	}
+	if len(prefix)+len(cell) <= 63 {
+		return prefix + cell
+	}
+	sum := sha256.Sum256([]byte(cell))
+	if ui {
+		return fmt.Sprintf("alcuihash-%x", sum[:24])
+	}
+	return fmt.Sprintf("alcdatahash-%x", sum[:24])
+}
+
+// cellResourceName returns the name shared by a Cell's ServiceAccount and Deployment
 // (and the prefix of its ConfigMap, NetworkPolicy, and deregister Job).
 func cellResourceName(cellName string) string {
 	return "alcatraz-" + cellName
@@ -472,9 +499,10 @@ func buildContainerResources(res *v1alpha1.CellResources) core.ResourceRequireme
 	}
 }
 
-// quantityOr parses a quantity override, keeping the bounded default when raw is unset or invalid.
+// quantityOr parses a positive quantity override, keeping the bounded default when raw is unset or
+// invalid.
 func quantityOr(raw string, def resource.Quantity) resource.Quantity {
-	if q, err := resource.ParseQuantity(raw); err == nil {
+	if q, err := resource.ParseQuantity(raw); err == nil && q.Sign() > 0 {
 		return q
 	}
 	return def

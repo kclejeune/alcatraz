@@ -1,6 +1,6 @@
 <script lang="ts">
-  import FleetStatus from '$lib/components/FleetStatus.svelte';
-  import Lifecycle from '$lib/components/Lifecycle.svelte';
+  import FleetStatus from '../lib/components/FleetStatus.svelte';
+  import Lifecycle from '../lib/components/Lifecycle.svelte';
   import { onMount, type Snippet } from 'svelte';
   import {
     api,
@@ -12,14 +12,14 @@
     type NewRouteInput,
     type PeerInfo,
     type RouteSummary,
-  } from '$lib/api';
-  import AddRouteModal from '$lib/components/AddRouteModal.svelte';
-  import FleetCellDrawer from '$lib/components/FleetCellDrawer.svelte';
-  import FleetTopologyGraph from '$lib/components/FleetTopologyGraph.svelte';
-  import RouteDrawer from '$lib/components/RouteDrawer.svelte';
-  import RouteOverrides from '$lib/components/RouteOverrides.svelte';
-  import RouteSwitch from '$lib/components/RouteSwitch.svelte';
-  import TopologyGraph from '$lib/components/TopologyGraph.svelte';
+  } from '../lib/api';
+  import AddRouteModal from '../lib/components/AddRouteModal.svelte';
+  import FleetCellDrawer from '../lib/components/FleetCellDrawer.svelte';
+  import FleetTopologyGraph from '../lib/components/FleetTopologyGraph.svelte';
+  import RouteDrawer from '../lib/components/RouteDrawer.svelte';
+  import RouteOverrides from '../lib/components/RouteOverrides.svelte';
+  import RouteSwitch from '../lib/components/RouteSwitch.svelte';
+  import TopologyGraph from '../lib/components/TopologyGraph.svelte';
   import {
     HEALTH_STYLE,
     auditLabel,
@@ -30,7 +30,7 @@
     onActivateKey,
     routeHealth,
     safeExternalURL,
-  } from '$lib/util';
+  } from '../lib/util';
 
   type Tab = 'topology' | 'routes' | 'audit';
   type FleetTab = 'topology' | 'cells';
@@ -816,6 +816,8 @@
   open={showAddModal}
   editRoute={editingRoute}
   {peers}
+  oidcClients={status?.oidcClients ?? []}
+  trustedHeader={status?.dynamicTrustedHeader}
   onclose={() => {
     showAddModal = false;
     editingRoute = null;

@@ -76,7 +76,7 @@ spec:
 	if plan.UIService == nil {
 		t.Fatal("expected dedicated plan.UIService")
 	}
-	if plan.UIService.Name != "alcatraz-public-cell-ui" {
+	if plan.UIService.Name != "alcui-public-cell" {
 		t.Fatalf("unexpected UI Service name %q", plan.UIService.Name)
 	}
 	if plan.UIService.Spec.Type != core.ServiceTypeClusterIP {
@@ -121,6 +121,32 @@ spec:
 		t.Fatalf("expected hardened PodSecurityContext, got %+v", podSC)
 	}
 
+	// Named clients project both secrets, even when only dynamic routes use them.
+	cell.Spec.OIDCClients = map[string]v1alpha1.OIDCClientConfig{
+		"corp": {
+			Issuer:          "https://idp.example",
+			ClientID:        "app",
+			ClientSecretRef: v1alpha1.SecretRef{Name: "client-secret"},
+			CookieSecretRef: v1alpha1.SecretRef{Name: "cookie-secret"},
+		},
+	}
+	named, err := warden.BuildPlan(cell, warden.RenderConfig{ExpiresAt: &future})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected := map[string]bool{}
+	for _, vol := range named.Deployment.Spec.Template.Spec.Volumes {
+		if vol.Projected != nil {
+			for _, source := range vol.Projected.Sources {
+				if source.Secret != nil {
+					projected[source.Secret.Name] = true
+				}
+			}
+		}
+	}
+	if !projected["client-secret"] || !projected["cookie-secret"] {
+		t.Fatalf("missing projections: %v", projected)
+	}
 	// 6. RequireImageDigest rejects mutable tags and accepts @sha256: digests.
 	if _, err := warden.BuildPlan(cell, warden.RenderConfig{
 		CellImage:          "ghcr.io/kclejeune/alcatraz-cell:v0.1.0",

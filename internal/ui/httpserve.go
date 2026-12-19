@@ -34,21 +34,34 @@ func WrapInboundAuth(
 	spec *v1alpha1.InboundAuthSpec,
 	resolver secrets.Resolver,
 ) (http.Handler, auth.InboundAuthenticator, error) {
+	return WrapInboundAuthWithOIDCClients(h, spec, nil, resolver)
+}
+
+// WrapInboundAuthWithOIDCClients wraps h with the inbound authenticator described by spec,
+// resolving oidc.clientRef against oidcClients when configured.
+func WrapInboundAuthWithOIDCClients(
+	h http.Handler,
+	spec *v1alpha1.InboundAuthSpec,
+	oidcClients map[string]*auth.OIDCClient,
+	resolver secrets.Resolver,
+) (http.Handler, auth.InboundAuthenticator, error) {
 	if spec == nil || spec.Mode == v1alpha1.InboundAuthNone {
 		return h, nil, nil
 	}
 	switch spec.Mode {
 	case v1alpha1.InboundAuthOIDC:
-		oidcAuth, err := auth.NewOIDCAuthenticator(spec.OIDC, resolver, nil)
+		oidcAuth, err := auth.NewOIDCAuthenticatorWithClients(spec.OIDC, oidcClients, resolver, nil)
 		if err != nil {
 			return nil, nil, fmt.Errorf("oidc auth: %w", err)
 		}
+		oidcAuth.IsolateAdmin()
 		return oidcAuth.Middleware(h), nil, nil
 	case v1alpha1.InboundAuthPassword:
 		pwdAuth, err := auth.NewPasswordAuthenticator(spec.Password, resolver)
 		if err != nil {
 			return nil, nil, fmt.Errorf("password auth: %w", err)
 		}
+		pwdAuth.ScopeCookie("admin")
 		return pwdAuth.Middleware(h), nil, nil
 	}
 	inAuth, err := auth.NewInbound(*spec, resolver)

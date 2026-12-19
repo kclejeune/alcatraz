@@ -8,12 +8,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 	"github.com/kclejeune/alcatraz/internal/audit"
+	"github.com/kclejeune/alcatraz/internal/auth"
 	"github.com/kclejeune/alcatraz/internal/driver"
 	"github.com/kclejeune/alcatraz/internal/secrets"
 	"github.com/kclejeune/alcatraz/internal/ui"
@@ -299,4 +304,161 @@ func TestUpstreamProber_TCPAndHTTP(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for upstream probe results")
+}
+
+func TestSharedOIDCCallbackAndReload(t *testing.T) {
+	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		issuer := "https://" + r.Host
+		_ = json.NewEncoder(w).
+			Encode(map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys"})
+	}))
+	defer idp.Close()
+	dir := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(dir, "secret"),
+		[]byte("test-cookie-secret-material"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	resolver := secrets.NewFileResolver(dir)
+	port := reserveFreePort(t)
+	cli := v1alpha1.OIDCClientConfig{
+		Issuer:          idp.URL,
+		ClientID:        "app",
+		ClientSecretRef: v1alpha1.SecretRef{Name: "secret"},
+		CookieSecretRef: v1alpha1.SecretRef{Name: "secret"},
+		RedirectURL:     "https://app.local/admin/callback",
+	}
+	base := v1alpha1.RouteSpec{
+		Name: "root",
+		Listen: v1alpha1.RouteListenSpec{
+			Port:     port,
+			Protocol: v1alpha1.ProtocolHTTP,
+			Hosts:    []string{"app.local"},
+		},
+		Upstream: v1alpha1.UpstreamSpec{Host: "100.64.0.10", Port: 80},
+		Auth: v1alpha1.RouteAuthSpec{
+			Inbound: v1alpha1.InboundAuthSpec{Mode: v1alpha1.InboundAuthNone},
+		},
+	}
+	protected := base
+	protected.Name = "protected"
+	protected.Listen.Paths = []string{"/admin"}
+	protected.Auth.Inbound = v1alpha1.InboundAuthSpec{
+		Mode: v1alpha1.InboundAuthOIDC,
+		OIDC: &v1alpha1.OIDCAuthConfig{ClientRef: "corp"},
+	}
+	cfg := &v1alpha1.Cell{
+		APIVersion: v1alpha1.APIVersion,
+		Kind:       v1alpha1.KindCell,
+		Metadata:   v1alpha1.ObjectMeta{Name: "demo"},
+		Spec: v1alpha1.CellSpec{
+			Overlay: v1alpha1.OverlaySpec{
+				Driver:         "tailscale",
+				CredentialsRef: &v1alpha1.SecretRef{Name: "ts-key"},
+			},
+			Sources: &v1alpha1.SourcePolicy{
+				CIDRs: []string{"127.0.0.0/8"},
+			},
+			OIDCClients: map[string]v1alpha1.OIDCClientConfig{"corp": cli},
+			Routes:      []v1alpha1.RouteSpec{base, protected},
+		},
+	}
+	clients, err := auth.BuildOIDCClients(cfg.Spec.OIDCClients, resolver, idp.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := driver.NewDialer(&stubOverlayDriver{prefix: netip.MustParsePrefix("100.64.0.10/32")})
+	rm := &routeManager{
+		cfg:          cfg,
+		auditor:      audit.NewLogger(io.Discard),
+		cellBindAddr: "127.0.0.1",
+		resolver:     resolver,
+		oidcClients:  clients,
+		dialer:       dialer,
+		prober:       newUpstreamProber("demo", dialer, nil, nil),
+	}
+	defer rm.StopAll()
+	if err := rm.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		req, err := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodGet,
+			"http://127.0.0.1:"+strconv.Itoa(port)+"/admin/callback",
+			nil,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "app.local"
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 400 || string(b) != "missing oidc state cookie\n" {
+			t.Fatalf("wrong callback handler %d %s", resp.StatusCode, b)
+		}
+	}
+	check()
+	next := *cfg
+	next.Spec.Routes = slices.Clone(cfg.Spec.Routes)
+	next.Spec.Routes[1].Auth.Inbound.OIDC = &v1alpha1.OIDCAuthConfig{
+		ClientRef:     "corp",
+		AllowedGroups: []string{"ops"},
+	}
+	if len(RestartFields(cfg, &next)) != 0 {
+		t.Fatal("route override required restart")
+	}
+	if err := rm.ReloadConfig(t.Context(), &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	cli.ClientID = "changed"
+	next.Spec.OIDCClients = map[string]v1alpha1.OIDCClientConfig{"corp": cli}
+	if !slices.Equal(RestartFields(cfg, &next), []string{"spec.oidcClients"}) {
+		t.Fatal("client changes should require restart")
+	}
+}
+
+func TestDynamicPolicyReloadFailsBeforePublication(t *testing.T) {
+	store, err := ui.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := v1alpha1.RouteSpec{
+		Name: "inherited",
+		Listen: v1alpha1.RouteListenSpec{
+			Protocol: v1alpha1.ProtocolTCP,
+			Port:     reserveFreePort(t),
+		},
+		Upstream: v1alpha1.UpstreamSpec{Host: "100.64.0.10", Port: 80},
+		Auth: v1alpha1.RouteAuthSpec{
+			Inbound: v1alpha1.InboundAuthSpec{Mode: v1alpha1.InboundAuthNone},
+		},
+	}
+	if err = store.UpsertDynamicRouteValidated(route, nil); err != nil {
+		t.Fatal(err)
+	}
+	current := &v1alpha1.Cell{
+		Spec: v1alpha1.CellSpec{
+			UI:      &v1alpha1.UISpec{Mode: v1alpha1.UIModeRoutes},
+			Sources: &v1alpha1.SourcePolicy{CIDRs: []string{"10.0.0.0/8"}},
+		},
+	}
+	next := *current
+	next.Spec.Sources = &v1alpha1.SourcePolicy{CIDRs: []string{"0.0.0.0/0"}}
+	rm := &routeManager{cfg: current, uiStore: store}
+	if len(RestartFields(current, &next)) != 0 {
+		t.Fatal("sources should be reloadable")
+	}
+	err = rm.ReloadConfig(t.Context(), &next, func() { t.Fatal("rejected change published") })
+	if err == nil || !strings.Contains(err.Error(), "allowUnauthenticatedDynamicRoutes") ||
+		rm.cfg != current {
+		t.Fatalf("expected rejected reload: %v", err)
+	}
 }
