@@ -111,7 +111,23 @@ type CellSpec struct {
 	Isolation string          `json:"isolation,omitempty"`
 	Sources   *SourcePolicy   `json:"sources,omitempty"`
 	Exposure  *ExposureSpec   `json:"exposure,omitempty"`
+	Resources *CellResources  `json:"resources,omitempty"`
 	Routes    []RouteSpec     `json:"routes"`
+}
+
+// CellResources configures Kubernetes container resource requests/limits and ephemeral state
+// emptyDir size caps (ignored on Compose and NixOS).
+type CellResources struct {
+	Requests       *ResourceQuantities `json:"requests,omitempty"`
+	Limits         *ResourceQuantities `json:"limits,omitempty"`
+	StateSizeLimit string              `json:"stateSizeLimit,omitempty"`
+}
+
+// ResourceQuantities specifies Kubernetes resource quantities (e.g. "50m", "64Mi").
+type ResourceQuantities struct {
+	CPU              string `json:"cpu,omitempty"`
+	Memory           string `json:"memory,omitempty"`
+	EphemeralStorage string `json:"ephemeralStorage,omitempty"`
 }
 
 // EffectiveRole returns the cell role, defaulting to dialer when unset.
@@ -124,14 +140,16 @@ func (s *CellSpec) EffectiveRole() CellRole {
 
 // UISpec configures the opt-in embedded Admin UI with a declarative mode ceiling.
 type UISpec struct {
-	Mode             UIMode             `json:"mode,omitempty"`
-	Address          string             `json:"address,omitempty"`
-	Port             int                `json:"port,omitempty"`
-	Sources          *SourcePolicy      `json:"sources,omitempty"`
-	Auth             *InboundAuthSpec   `json:"auth,omitempty"`
-	TLS              *ListenerTLSConfig `json:"tls,omitempty"`
-	ACLs             []UIACLRule        `json:"acls,omitempty"`
-	AllowedUpstreams []string           `json:"allowedUpstreams,omitempty"`
+	Mode                              UIMode             `json:"mode,omitempty"`
+	Address                           string             `json:"address,omitempty"`
+	Port                              int                `json:"port,omitempty"`
+	Sources                           *SourcePolicy      `json:"sources,omitempty"`
+	Auth                              *InboundAuthSpec   `json:"auth,omitempty"`
+	TLS                               *ListenerTLSConfig `json:"tls,omitempty"`
+	Exposure                          *ExposureSpec      `json:"exposure,omitempty"`
+	ACLs                              []UIACLRule        `json:"acls,omitempty"`
+	AllowedUpstreams                  []string           `json:"allowedUpstreams,omitempty"`
+	AllowUnauthenticatedDynamicRoutes bool               `json:"allowUnauthenticatedDynamicRoutes,omitempty"`
 }
 
 // UIAction is a permission granted by a UI ACL rule (always capped by spec.ui.mode).
@@ -160,6 +178,11 @@ type UIACLRule struct {
 	Routes    []string     `json:"routes"`
 	Providers []string     `json:"providers,omitempty"`
 	Actions   []UIAction   `json:"actions"`
+}
+
+// IsEnabled reports whether the Admin UI is configured and not switched off.
+func (u *UISpec) IsEnabled() bool {
+	return u != nil && u.Mode != "" && u.Mode != UIModeOff
 }
 
 // EffectiveAddress resolves the UI bind address, falling back to the cell default.
@@ -462,6 +485,7 @@ type PasswordAuthConfig struct {
 	SessionTTL      Duration  `json:"sessionTTL,omitempty"`
 	LoginPath       string    `json:"loginPath,omitempty"`
 	Title           string    `json:"title,omitempty"`
+	PublicOrigin    string    `json:"publicOrigin,omitempty"`
 }
 
 // OIDCAuthConfig authenticates browser callers via OIDC Authorization Code + PKCE flow.
@@ -476,6 +500,12 @@ type OIDCAuthConfig struct {
 	AllowedEmails   []string  `json:"allowedEmails,omitempty"`
 	AllowedDomains  []string  `json:"allowedDomains,omitempty"`
 	AllowedGroups   []string  `json:"allowedGroups,omitempty"`
+}
+
+// HasAllowlist reports whether access is restricted to specific emails, domains, or groups. Without
+// one, every user of the issuer is accepted.
+func (o *OIDCAuthConfig) HasAllowlist() bool {
+	return len(o.AllowedEmails) > 0 || len(o.AllowedDomains) > 0 || len(o.AllowedGroups) > 0
 }
 
 // OverlayIdentityAuthConfig authenticates callers on an overlay-listener cell by verified peer
@@ -571,7 +601,10 @@ type RouteLimits struct {
 	DialTimeout           Duration       `json:"dialTimeout,omitempty"`
 	IdleTimeout           Duration       `json:"idleTimeout,omitempty"`
 	ResponseHeaderTimeout Duration       `json:"responseHeaderTimeout,omitempty"`
+	ReadTimeout           Duration       `json:"readTimeout,omitempty"`
+	RequestTimeout        Duration       `json:"requestTimeout,omitempty"`
 	MaxHeaderBytes        int            `json:"maxHeaderBytes,omitempty"`
+	MaxRequestBodyBytes   int64          `json:"maxRequestBodyBytes,omitempty"`
 	RateLimit             *RateLimitSpec `json:"rateLimit,omitempty"`
 }
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 	"github.com/kclejeune/alcatraz/internal/driver"
+	"github.com/kclejeune/alcatraz/internal/httpserver"
 	"github.com/kclejeune/alcatraz/internal/source"
 )
 
@@ -197,10 +198,7 @@ func (c *Collector) StartServer(
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", c.Handler())
 
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	srv := httpserver.NewEndpoint(mux)
 	if logger != nil {
 		logger.Info("metrics listener started", "addr", rawLn.Addr().String())
 	}

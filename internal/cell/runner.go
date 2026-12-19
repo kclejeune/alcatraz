@@ -22,6 +22,7 @@ import (
 	"github.com/kclejeune/alcatraz/internal/audit"
 	"github.com/kclejeune/alcatraz/internal/driver"
 	"github.com/kclejeune/alcatraz/internal/egress"
+	"github.com/kclejeune/alcatraz/internal/httpserver"
 	"github.com/kclejeune/alcatraz/internal/lifecycle"
 	"github.com/kclejeune/alcatraz/internal/metrics"
 	"github.com/kclejeune/alcatraz/internal/secrets"
@@ -39,6 +40,7 @@ type Options struct {
 	SecretsDir          string
 	ExpiresAt           *time.Time
 	RequireEgressFilter bool
+	EgressCanaries      []string
 	Logger              *slog.Logger
 	AuditLogger         *audit.Logger
 }
@@ -85,7 +87,7 @@ func Run(ctx context.Context, cfg *v1alpha1.Cell, opts Options) error {
 	}
 
 	if opts.RequireEgressFilter {
-		if err := egress.ProbeMetadata(ctx); err != nil {
+		if err := egress.ProbeEgress(ctx, opts.EgressCanaries); err != nil {
 			return err
 		}
 	}
@@ -612,10 +614,7 @@ func startHealthServer(
 		_, _ = w.Write([]byte("cell not ready\n"))
 	})
 
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	srv := httpserver.NewEndpoint(mux)
 	logger.Info("health listener started", "addr", rawLn.Addr().String())
 	return func() error { return srv.Serve(ln) },
 		func() {

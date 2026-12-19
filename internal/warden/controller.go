@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -53,21 +54,23 @@ var (
 
 // ControllerOptions configures the live warden Kubernetes controller.
 type ControllerOptions struct {
-	Kubeconfig   string
-	Namespaces   []string
-	CellImage    string
-	ResyncPeriod time.Duration
-	Logger       *slog.Logger
+	Kubeconfig         string
+	Namespaces         []string
+	CellImage          string
+	RequireImageDigest bool
+	ResyncPeriod       time.Duration
+	Logger             *slog.Logger
 }
 
 // Controller reconciles alcatraz.kclj.io/v1alpha1 Cell resources in-cluster.
 type Controller struct {
-	snapshot   atomic.Pointer[fleet.Snapshot]
-	client     dynamic.Interface
-	namespaces []string
-	cellImage  string
-	resync     time.Duration
-	logger     *slog.Logger
+	snapshot           atomic.Pointer[fleet.Snapshot]
+	client             dynamic.Interface
+	namespaces         []string
+	cellImage          string
+	requireImageDigest bool
+	resync             time.Duration
+	logger             *slog.Logger
 }
 
 // NewController creates a Controller connected to the Kubernetes API server.
@@ -108,12 +111,18 @@ func NewController(opts ControllerOptions) (*Controller, error) {
 	if img == "" {
 		img = DefaultCellImage
 	}
+	if opts.RequireImageDigest {
+		if err := checkImageDigest(img); err != nil {
+			return nil, err
+		}
+	}
 	return &Controller{
-		client:     dyn,
-		namespaces: opts.Namespaces,
-		cellImage:  img,
-		resync:     resync,
-		logger:     logger,
+		client:             dyn,
+		namespaces:         opts.Namespaces,
+		cellImage:          img,
+		requireImageDigest: opts.RequireImageDigest,
+		resync:             resync,
+		logger:             logger,
 	}, nil
 }
 
@@ -416,9 +425,10 @@ func (c *Controller) reconcileOne(
 	}
 
 	plan, err := BuildPlan(&cell, RenderConfig{
-		CellImage: c.cellImage,
-		Namespace: ns,
-		ExpiresAt: expiresAt,
+		CellImage:          c.cellImage,
+		Namespace:          ns,
+		ExpiresAt:          expiresAt,
+		RequireImageDigest: c.requireImageDigest,
 	})
 	if err != nil {
 		return err
@@ -435,17 +445,11 @@ func (c *Controller) reconcileOne(
 	if err := c.apply(ctx, saGVR, ns, saName, plan.ServiceAccount); err != nil {
 		return err
 	}
-	if plan.Service != nil {
-		if err := c.apply(ctx, serviceGVR, ns, saName, plan.Service); err != nil {
-			return err
-		}
-	} else {
-		if e := c.client.Resource(serviceGVR).
-			Namespace(ns).
-			Delete(ctx, saName, metav1.DeleteOptions{}); e != nil &&
-			!apierrors.IsNotFound(e) {
-			return e
-		}
+	if err := c.applyService(ctx, ns, saName, plan.Service); err != nil {
+		return err
+	}
+	if err := c.applyService(ctx, ns, saName+"-ui", plan.UIService); err != nil {
+		return err
 	}
 	if err := c.apply(ctx, deployGVR, ns, saName, plan.Deployment); err != nil {
 		return err
@@ -618,6 +622,7 @@ func (c *Controller) handleDelete(
 	targets := []target{
 		{deployGVR, saName},
 		{serviceGVR, saName},
+		{serviceGVR, saName + "-ui"},
 		{netpolGVR, saName + "-isolation"},
 		{cmGVR, saName + "-config"},
 		{saGVR, saName},
@@ -676,6 +681,18 @@ func DesiredJSON(doc any) ([]byte, error) {
 	}
 	delete(desired, "status")
 	return json.Marshal(desired)
+}
+
+// applyService applies svc, or deletes a previously applied Service of that name when svc is nil.
+func (c *Controller) applyService(ctx context.Context, ns, name string, svc *core.Service) error {
+	if svc != nil {
+		return c.apply(ctx, serviceGVR, ns, name, svc)
+	}
+	err := c.client.Resource(serviceGVR).Namespace(ns).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func (c *Controller) apply(

@@ -36,18 +36,24 @@ type PollingSource struct {
 }
 
 // NewPollingSource constructs a PollingSource for standalone multi-cell fleet aggregation.
+// Redirects are always disabled so configured bearer tokens can never be forwarded to a redirect
+// target.
 func NewPollingSource(
 	cells []CellEndpoint,
 	resolver secrets.Resolver,
 	httpCli *http.Client,
 ) *PollingSource {
-	if httpCli == nil {
-		httpCli = &http.Client{Timeout: defaultCellPollTimeout}
+	client := http.Client{Timeout: defaultCellPollTimeout}
+	if httpCli != nil {
+		client = *httpCli
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 	return &PollingSource{
 		cells:    append([]CellEndpoint(nil), cells...),
 		resolver: resolver,
-		httpCli:  httpCli,
+		httpCli:  &client,
 		cacheTTL: defaultCacheTTL,
 	}
 }
@@ -114,6 +120,11 @@ func (p *PollingSource) pollCell(ctx context.Context, ep CellEndpoint) CellSumma
 		OverlayNetwork: ep.Network,
 		UIURL:          uiURL,
 		LastChecked:    now,
+	}
+
+	if err := ep.validateAPIURL("apiURL"); err != nil {
+		summary.Error = err.Error()
+		return summary
 	}
 
 	var authHeader, authVal string

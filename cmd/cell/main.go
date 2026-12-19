@@ -40,6 +40,7 @@ func newRootCmd(logger *slog.Logger) *cobra.Command {
 		secretsDir          string
 		expiresAtStr        string
 		requireEgressFilter bool
+		egressCanaries      []string
 	)
 
 	runFn := func(cmd *cobra.Command, _ []string) error {
@@ -69,6 +70,7 @@ func newRootCmd(logger *slog.Logger) *cobra.Command {
 			SecretsDir:          secretsDir,
 			ExpiresAt:           expiresAt,
 			RequireEgressFilter: requireEgressFilter,
+			EgressCanaries:      egressCanaries,
 			Logger:              logger,
 		})
 	}
@@ -88,7 +90,9 @@ func newRootCmd(logger *slog.Logger) *cobra.Command {
 	root.Flags().
 		StringVar(&expiresAtStr, "expires-at", "", "Override ephemeral TTL deadline (RFC3339)")
 	root.Flags().
-		BoolVar(&requireEgressFilter, "require-egress-filter", false, "Probe cloud metadata endpoint at startup and exit if reachable")
+		BoolVar(&requireEgressFilter, "require-egress-filter", false, "Probe cloud metadata (IPv4/IPv6) and configured canary endpoints at startup and exit if reachable")
+	root.Flags().
+		StringSliceVar(&egressCanaries, "egress-canary", nil, "Additional host:port targets to probe when --require-egress-filter is enabled (must be unreachable)")
 
 	root.AddCommand(
 		newValidateCmd(),
@@ -230,6 +234,7 @@ func newUpCmd() *cobra.Command {
 				exe,
 				"--config", absCfg,
 				"--state-dir", "/var/lib/alcatraz/" + cfg.Metadata.Name,
+				"--require-egress-filter",
 			}
 			if secretsDir != "" {
 				args = append(args, "--secrets-dir", secretsDir)

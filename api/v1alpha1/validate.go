@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	"github.com/kclejeune/alcatraz/api/overlay/netbird"
 	"github.com/kclejeune/alcatraz/api/overlay/tailscale"
 	"github.com/kclejeune/alcatraz/api/overlay/wireguard"
@@ -90,6 +92,16 @@ func (c *Cell) Validate() error {
 			errs = append(errs, err)
 		}
 	}
+	if c.Spec.Exposure != nil {
+		if err := validateExposure("spec.exposure", c.Spec.Exposure); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.Spec.Resources != nil {
+		if err := validateResources("spec.resources", c.Spec.Resources); err != nil {
+			errs = append(errs, err)
+		}
+	}
 
 	if len(c.Spec.Routes) == 0 {
 		errs = append(errs, errors.New("spec.routes must contain at least one route"))
@@ -161,6 +173,7 @@ func (c *Cell) Validate() error {
 			r,
 			c.Spec.EffectiveRole(),
 			c.Spec.Sources,
+			c.Spec.Exposure,
 			seenNames,
 			bound.tcp, bound.udp, bound.shared,
 		); err != nil {
@@ -387,6 +400,14 @@ func validateTelemetry(path string, t *TelemetrySpec) error {
 	if t.OTLP != nil {
 		if strings.TrimSpace(t.OTLP.Endpoint) == "" {
 			errs = append(errs, fmt.Errorf("%s.otlp.endpoint is required", path))
+		} else if t.OTLP.Insecure && !IsLoopbackEndpoint(t.OTLP.Endpoint) {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.otlp.insecure is only permitted for loopback endpoints (require TLS for off-host OTLP collectors)",
+					path,
+				),
+			)
 		}
 		switch t.OTLP.Protocol {
 		case "", "grpc", "http":
@@ -408,6 +429,162 @@ func validateTelemetry(path string, t *TelemetrySpec) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func validateExposure(path string, exp *ExposureSpec) error {
+	var errs []error
+	switch exp.ServiceType {
+	case "", "ClusterIP", "NodePort", "LoadBalancer":
+	default:
+		errs = append(
+			errs,
+			fmt.Errorf(
+				"%s.serviceType %q must be \"ClusterIP\", \"NodePort\", or \"LoadBalancer\"",
+				path,
+				exp.ServiceType,
+			),
+		)
+	}
+	switch exp.ExternalTrafficPolicy {
+	case "", "Local", "Cluster":
+	default:
+		errs = append(
+			errs,
+			fmt.Errorf(
+				"%s.externalTrafficPolicy %q must be \"Local\" or \"Cluster\"",
+				path,
+				exp.ExternalTrafficPolicy,
+			),
+		)
+	}
+	return errors.Join(errs...)
+}
+
+func validateResources(path string, res *CellResources) error {
+	var errs []error
+	parse := func(field, raw, fallback string) resource.Quantity {
+		if raw == "" {
+			return resource.MustParse(fallback)
+		}
+		q, err := resource.ParseQuantity(raw)
+		if err != nil || q.Sign() <= 0 {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s %q is not a valid positive Kubernetes resource quantity",
+					field,
+					raw,
+				),
+			)
+			return resource.MustParse(fallback)
+		}
+		return q
+	}
+	requests, limits := ResourceQuantities{}, ResourceQuantities{}
+	if res.Requests != nil {
+		requests = *res.Requests
+	}
+	if res.Limits != nil {
+		limits = *res.Limits
+	}
+	for _, item := range []struct{ name, request, limit, defaultRequest, defaultLimit string }{
+		{"cpu", requests.CPU, limits.CPU, "50m", "500m"},
+		{"memory", requests.Memory, limits.Memory, "64Mi", "256Mi"},
+		{"ephemeralStorage", requests.EphemeralStorage, limits.EphemeralStorage, "64Mi", "256Mi"},
+	} {
+		req := parse(path+".requests."+item.name, item.request, item.defaultRequest)
+		lim := parse(path+".limits."+item.name, item.limit, item.defaultLimit)
+		if req.Cmp(lim) > 0 {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.requests.%s must not exceed %s.limits.%s",
+					path,
+					item.name,
+					path,
+					item.name,
+				),
+			)
+		}
+	}
+	parse(path+".stateSizeLimit", res.StateSizeLimit, "128Mi")
+	return errors.Join(errs...)
+}
+
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+}
+
+// IsPublicPrefix reports whether pfx reaches any address outside private, loopback, CGNAT,
+// link-local, or ULA ranges.
+func IsPublicPrefix(pfx netip.Prefix) bool {
+	pfx = pfx.Masked()
+	if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+		pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+	}
+	for _, priv := range nonPublicPrefixes {
+		if priv.Addr().Is4() == pfx.Addr().Is4() &&
+			pfx.Bits() >= priv.Bits() &&
+			priv.Contains(pfx.Addr()) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsPublicExposure reports whether a listener with sources and optional Kubernetes exposure can
+// receive traffic from non-private/public addresses.
+func IsPublicExposure(sources *SourcePolicy, exposure *ExposureSpec) bool {
+	if exposure != nil &&
+		(exposure.ServiceType == "LoadBalancer" || exposure.ServiceType == "NodePort") {
+		return true
+	}
+	if sources == nil {
+		return false
+	}
+	for _, raw := range sources.CIDRs {
+		pfx, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		if IsPublicPrefix(pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsLoopbackEndpoint reports whether an endpoint string (host, host:port, or URL) targets only a
+// loopback address (localhost, 127.0.0.0/8, or ::1).
+func IsLoopbackEndpoint(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	host := s
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			return false
+		}
+		host = u.Hostname()
+	} else if h, _, err := net.SplitHostPort(s); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
 }
 
 func validateEndpoint(path string, ep *EndpointConfig, usedPorts map[int]string) error {
@@ -466,6 +643,15 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 			errs = append(errs, err)
 		}
 	}
+	if ui.Exposure != nil {
+		if err := validateExposure(path+".exposure", ui.Exposure); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	publicUI := IsPublicExposure(ui.Sources, ui.Exposure)
+	routeEditingUI := ui.Mode == UIModeRoutes || ui.Mode == UIModeNetworks || ui.Mode == UIModeAdmin
+	mutatingUI := ui.Mode == UIModeToggle || routeEditingUI
+
 	if ui.Auth == nil || ui.Auth.Mode == "" {
 		errs = append(errs, fmt.Errorf("%s.auth.mode is required when UI is enabled", path))
 	} else if ui.Auth.Mode == InboundAuthNone && !ui.Auth.AllowUnauthenticated {
@@ -477,6 +663,16 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 			),
 		)
 	} else {
+		if publicUI && mutatingUI && ui.Auth.Mode == InboundAuthNone {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.auth.mode \"none\" is not permitted for mutating mode %q on public UI exposure",
+					path,
+					ui.Mode,
+				),
+			)
+		}
 		proto := ProtocolHTTP
 		if ui.TLS != nil {
 			proto = ProtocolHTTPS
@@ -487,11 +683,42 @@ func validateUI(path string, ui *UISpec, usedPorts map[int]string) error {
 				Protocol: proto,
 				TLS:      ui.TLS,
 			},
-			Auth: RouteAuthSpec{Inbound: *ui.Auth},
+			Sources: ui.Sources,
+			Auth:    RouteAuthSpec{Inbound: *ui.Auth},
 		}
-		if err := validateRouteAuth(path+".auth", synthetic, CellRoleDialer); err != nil {
+		if err := validateRouteAuth(path+".auth", synthetic, CellRoleDialer, publicUI); err != nil {
 			errs = append(errs, err)
 		}
+		if publicUI && ui.Auth.Mode == InboundAuthOIDC && ui.Auth.OIDC != nil &&
+			!ui.Auth.OIDC.HasAllowlist() {
+			errs = append(
+				errs,
+				fmt.Errorf(
+					"%s.auth.oidc must specify at least one of allowedEmails, allowedDomains, or allowedGroups for public Admin UI exposure",
+					path,
+				),
+			)
+		}
+	}
+	if publicUI && mutatingUI && len(ui.ACLs) == 0 {
+		errs = append(
+			errs,
+			fmt.Errorf(
+				"%s.acls must be non-empty for mutating mode %q on public UI exposure",
+				path,
+				ui.Mode,
+			),
+		)
+	}
+	if publicUI && routeEditingUI && len(ui.AllowedUpstreams) == 0 {
+		errs = append(
+			errs,
+			fmt.Errorf(
+				"%s.allowedUpstreams must be non-empty for mode %q on public UI exposure",
+				path,
+				ui.Mode,
+			),
+		)
 	}
 	seenACL := make(map[string]struct{}, len(ui.ACLs))
 	for i, rule := range ui.ACLs {
@@ -543,6 +770,7 @@ func validateRoute(
 	r *RouteSpec,
 	cellRole CellRole,
 	cellSources *SourcePolicy,
+	cellExposure *ExposureSpec,
 	seenNames map[string]struct{},
 	usedTCPPorts map[int]string,
 	usedUDPPorts map[int]string,
@@ -853,6 +1081,23 @@ func validateRoute(
 				fmt.Errorf("%s.limits.responseHeaderTimeout must be non-negative", path),
 			)
 		}
+		checkL7Limit := func(field string, v int64) {
+			if v < 0 {
+				errs = append(errs, fmt.Errorf("%s.limits.%s must be non-negative", path, field))
+			} else if v > 0 && !isL7 {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"%s.limits.%s is only valid on http, https, or grpc routes",
+						path,
+						field,
+					),
+				)
+			}
+		}
+		checkL7Limit("readTimeout", int64(r.Limits.ReadTimeout.Duration))
+		checkL7Limit("requestTimeout", int64(r.Limits.RequestTimeout.Duration))
+		checkL7Limit("maxRequestBodyBytes", r.Limits.MaxRequestBodyBytes)
 		if r.Limits.MaxHeaderBytes < 0 {
 			errs = append(errs, fmt.Errorf("%s.limits.maxHeaderBytes must be non-negative", path))
 		}
@@ -946,7 +1191,8 @@ func validateRoute(
 		}
 	}
 
-	if err := validateRouteAuth(path+".auth", r, cellRole); err != nil {
+	publicRoute := IsPublicExposure(effSources, cellExposure)
+	if err := validateRouteAuth(path+".auth", r, cellRole, publicRoute); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -1007,7 +1253,7 @@ func validateMTLSConfig(path string, m *MTLSAuthConfig) error {
 	return errors.Join(errs...)
 }
 
-func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
+func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole, publicExposure bool) error {
 	var errs []error
 	in := &r.Auth.Inbound
 	isL7 := r.Listen.IsL7()
@@ -1206,6 +1452,18 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 					fmt.Errorf("%s.inbound.oidc.cookieSecretRef.name is required", path),
 				)
 			}
+			errs = append(
+				errs,
+				blankEntryErrs(path+".inbound.oidc.allowedEmails", in.OIDC.AllowedEmails)...,
+			)
+			errs = append(
+				errs,
+				blankEntryErrs(path+".inbound.oidc.allowedDomains", in.OIDC.AllowedDomains)...,
+			)
+			errs = append(
+				errs,
+				blankEntryErrs(path+".inbound.oidc.allowedGroups", in.OIDC.AllowedGroups)...,
+			)
 		}
 	case InboundAuthOverlayIdentity:
 		if cellRole != CellRoleOverlayListener {
@@ -1269,6 +1527,36 @@ func validateRouteAuth(path string, r *RouteSpec, cellRole CellRole) error {
 				errs = append(
 					errs,
 					fmt.Errorf("%s.inbound.password.loginPath must start with '/'", path),
+				)
+			}
+			if po := strings.TrimSpace(in.Password.PublicOrigin); po != "" {
+				u, err := url.Parse(po)
+				if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") ||
+					u.RawQuery != "" || u.Fragment != "" {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.password.publicOrigin %q must be an origin URL (e.g. https://app.example.com)",
+							path,
+							in.Password.PublicOrigin,
+						),
+					)
+				} else if u.Scheme != "https" && (u.Scheme != "http" || !IsLoopbackEndpoint(u.Host)) {
+					errs = append(
+						errs,
+						fmt.Errorf(
+							"%s.inbound.password.publicOrigin must use https:// (http:// is only allowed for loopback)",
+							path,
+						),
+					)
+				}
+			} else if publicExposure && !r.Listen.HasTLS() {
+				errs = append(
+					errs,
+					fmt.Errorf(
+						"%s.inbound.password requires listener TLS or an https:// publicOrigin on public exposure to enforce Secure session cookies",
+						path,
+					),
 				)
 			}
 		}

@@ -138,5 +138,19 @@ func TestTailscaleConformance(t *testing.T) {
 		if len(addrs2) == 0 || addrs2[0] != addrs1[0] {
 			t.Fatalf("identity changed across Close(): before=%v after=%v", addrs1, addrs2)
 		}
+		// Verify inbound peer scans remain blocked immediately across restart.
+		for _, port := range []uint16{22, 80, 443, 8080, 8081, 8443, 9000, 9090, 41641} {
+			probeCtx, pCancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			c, err := peer.Dial(probeCtx, "tcp", netip.AddrPortFrom(addrs2[0], port).String())
+			pCancel()
+			if err == nil {
+				_ = c.Close()
+				t.Fatalf(
+					"unexpected open inbound TCP port %s:%d after persistent restart",
+					addrs2[0],
+					port,
+				)
+			}
+		}
 	})
 }

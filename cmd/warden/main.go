@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -37,11 +38,12 @@ func main() {
 	}
 
 	var (
-		configPath string
-		image      string
-		namespace  string
-		expiresAt  string
-		deregister bool
+		configPath         string
+		image              string
+		namespace          string
+		expiresAt          string
+		deregister         bool
+		requireImageDigest bool
 	)
 
 	renderCmd := &cobra.Command{
@@ -64,9 +66,10 @@ func main() {
 				exp = &t
 			}
 			cfg := warden.RenderConfig{
-				CellImage: image,
-				Namespace: namespace,
-				ExpiresAt: exp,
+				CellImage:          image,
+				Namespace:          namespace,
+				ExpiresAt:          exp,
+				RequireImageDigest: requireImageDigest,
 			}
 			if deregister {
 				if cell.Spec.Lifecycle.EffectiveMode() != v1alpha1.LifecyclePersistent {
@@ -91,6 +94,9 @@ func main() {
 			if plan.Service != nil {
 				docs = append(docs, plan.Service)
 			}
+			if plan.UIService != nil {
+				docs = append(docs, plan.UIService)
+			}
 			docs = append(docs, plan.Deployment)
 			for i, doc := range docs {
 				if i > 0 {
@@ -112,13 +118,18 @@ func main() {
 		StringVar(&expiresAt, "expires-at", "", "Required RFC3339 deadline for ephemeral cells")
 	renderCmd.Flags().
 		BoolVar(&deregister, "deregister-job", false, "Render the persistent-cell deregister Job")
+	renderCmd.Flags().
+		BoolVar(&requireImageDigest, "require-image-digest", false, "Require --image to be pinned by @sha256: digest")
 
 	var (
-		kubeconfig  string
-		namespaces  []string
-		runImage    string
-		resync      time.Duration
-		fleetListen string
+		kubeconfig         string
+		namespaces         []string
+		runImage           string
+		runRequireDigest   bool
+		resync             time.Duration
+		fleetListen        string
+		runFleetConfigPath string
+		runFleetSecretsDir string
 	)
 	runCmd := &cobra.Command{
 		Use:   "run",
@@ -126,11 +137,12 @@ func main() {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 			ctrl, err := warden.NewController(warden.ControllerOptions{
-				Kubeconfig:   kubeconfig,
-				Namespaces:   namespaces,
-				CellImage:    runImage,
-				ResyncPeriod: resync,
-				Logger:       logger,
+				Kubeconfig:         kubeconfig,
+				Namespaces:         namespaces,
+				CellImage:          runImage,
+				RequireImageDigest: runRequireDigest,
+				ResyncPeriod:       resync,
+				Logger:             logger,
 			})
 			if err != nil {
 				return err
@@ -138,9 +150,28 @@ func main() {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 			defer stop()
 
-			if fleetListen != "" {
-				fleetSrv := fleet.NewServer(ctrl, nil, nil, nil, logger)
-				serveFleet, stopFleet, err := fleetSrv.Start(ctx, fleetListen, nil)
+			if fleetListen != "" || runFleetConfigPath != "" {
+				listenAddr := fleetListen
+				security := fleet.ListenerSecurity{
+					Sources: &v1alpha1.SourcePolicy{CIDRs: []string{"127.0.0.1/32", "::1/128"}},
+				}
+				var resolver secrets.Resolver
+				if runFleetConfigPath != "" {
+					cfg, err := fleet.LoadConfig(runFleetConfigPath)
+					if err != nil {
+						return err
+					}
+					listenAddr = cmp.Or(fleetListen, cfg.ListenAddr())
+					security = cfg.ListenerSecurity
+					resolver = secrets.NewFileResolver(runFleetSecretsDir)
+				} else if !v1alpha1.IsLoopbackEndpoint(listenAddr) {
+					return fmt.Errorf(
+						"--fleet-listen %q is non-loopback and requires --fleet-config with sources, authentication, and TLS (or trustedEdge)",
+						listenAddr,
+					)
+				}
+				fleetSrv := fleet.NewServer(ctrl, security, logger)
+				serveFleet, stopFleet, err := fleetSrv.Start(ctx, listenAddr, resolver)
 				if err != nil {
 					return err
 				}
@@ -159,9 +190,15 @@ func main() {
 	runCmd.Flags().
 		StringSliceVar(&namespaces, "namespaces", nil, "Namespaces to watch (empty watches all namespaces)")
 	runCmd.Flags().StringVar(&runImage, "image", warden.DefaultCellImage, "Cell container image")
+	runCmd.Flags().
+		BoolVar(&runRequireDigest, "require-image-digest", false, "Require --image to be pinned by @sha256: digest")
 	runCmd.Flags().DurationVar(&resync, "resync", 30*time.Second, "Reconciliation resync interval")
 	runCmd.Flags().
-		StringVar(&fleetListen, "fleet-listen", "", "Optional address:port to serve the read-only Fleet Dashboard over watched Cell CRs")
+		StringVar(&fleetListen, "fleet-listen", "", "Optional loopback address:port (or override with --fleet-config) to serve the read-only Fleet Dashboard over watched Cell CRs")
+	runCmd.Flags().
+		StringVar(&runFleetConfigPath, "fleet-config", "", "Path to fleet YAML config providing sources, auth, and TLS/trustedEdge for the controller-backed Fleet Dashboard")
+	runCmd.Flags().
+		StringVar(&runFleetSecretsDir, "fleet-secrets-dir", "", "Directory for secret files referenced by --fleet-config")
 
 	var (
 		fleetConfigPath string
@@ -181,7 +218,7 @@ func main() {
 			logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 			resolver := secrets.NewFileResolver(fleetSecretsDir)
 			src := fleet.NewPollingSource(cfg.Cells, resolver, nil)
-			srv := fleet.NewServer(src, cfg.Sources, cfg.Auth, cfg.TLS, logger)
+			srv := fleet.NewServer(src, cfg.ListenerSecurity, logger)
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 			defer stop()

@@ -93,8 +93,51 @@ func (p *UpstreamPolicy) ApplyWithIdentity(
 	}
 }
 
-// stripHeaderSet removes every X-Alcatraz-* header plus the inbound and configured strip lists
-// from hdr.
+// defaultUntrustedHeaders are common reverse-proxy identity assertions and client-IP/forwarding
+// headers stripped by default before forwarding to an upstream. Explicit upstream.injectHeader
+// values and verified X-Alcatraz-* identity headers are synthesized AFTER this strip pass.
+var defaultUntrustedHeaders = []string{
+	// Common forward-auth / identity assertion headers
+	"Remote-User",
+	"Remote-Groups",
+	"Remote-Name",
+	"Remote-Email",
+	"X-Forwarded-User",
+	"X-Forwarded-Groups",
+	"X-Forwarded-Email",
+	"X-Forwarded-Preferred-Username",
+	"X-Auth-Request-User",
+	"X-Auth-Request-Groups",
+	"X-Auth-Request-Email",
+	"X-Auth-Request-Preferred-Username",
+	"X-Auth-User",
+	"X-Auth-Groups",
+	"X-Auth-Email",
+	"X-Remote-User",
+	"X-Remote-Groups",
+	"X-Webauth-User",
+	"Cf-Access-Authenticated-User-Email",
+	"Cf-Access-Jwt-Assertion",
+	"Tailscale-User-Login",
+	"Tailscale-User-Name",
+	"Tailscale-User-Profile-Pic",
+	"Tailscale-Headers-Info",
+	// Client-controlled forwarding / IP assertion headers
+	"Forwarded",
+	"X-Forwarded-For",
+	"X-Forwarded-Host",
+	"X-Forwarded-Proto",
+	"X-Forwarded-Port",
+	"X-Real-Ip",
+	"True-Client-Ip",
+	"Cf-Connecting-Ip",
+	"Client-Ip",
+	"X-Client-Ip",
+	"Fastly-Client-Ip",
+}
+
+// stripHeaderSet removes every X-Alcatraz-* header, default untrusted identity/forwarding headers,
+// plus the inbound and configured strip lists from hdr.
 func (p *UpstreamPolicy) stripHeaderSet(hdr http.Header, inboundStrip []string) {
 	if hdr == nil {
 		return
@@ -105,6 +148,9 @@ func (p *UpstreamPolicy) stripHeaderSet(hdr http.Header, inboundStrip []string) 
 			strings.EqualFold(name[:len(reservedPrefix)], reservedPrefix) {
 			hdr.Del(name)
 		}
+	}
+	for _, h := range defaultUntrustedHeaders {
+		hdr.Del(h)
 	}
 	for _, h := range inboundStrip {
 		hdr.Del(h)

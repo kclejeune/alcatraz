@@ -187,4 +187,35 @@ func TestOIDCAuthenticator_EndToEnd(t *testing.T) {
 	if sawIdentity != "alice@example.com" {
 		t.Fatalf("expected OIDC identity alice@example.com in context, got %q", sawIdentity)
 	}
+
+	// 4. Logout revokes the session server-side, so replaying the cookie restarts login.
+	logoutReq := httptest.NewRequest(http.MethodPost, defaultLogoutPath, nil)
+	replayReq := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
+	for _, c := range rec2.Result().Cookies() {
+		if c.Name == oidcSessionCookie {
+			logoutReq.AddCookie(c)
+			replayReq.AddCookie(c)
+		}
+	}
+	crossSite := logoutReq.Clone(logoutReq.Context())
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossSiteRec := httptest.NewRecorder()
+	handler.ServeHTTP(crossSiteRec, crossSite)
+	if crossSiteRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-site logout, got %d", crossSiteRec.Code)
+	}
+	logoutRec := httptest.NewRecorder()
+	handler.ServeHTTP(logoutRec, logoutReq)
+	if logoutRec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 on logout, got %d", logoutRec.Code)
+	}
+	if cleared := logoutRec.Result().Cookies(); len(cleared) != 1 || cleared[0].MaxAge >= 0 ||
+		!cleared[0].Secure {
+		t.Fatalf("expected logout to clear the Secure session cookie, got %+v", cleared)
+	}
+	replayRec := httptest.NewRecorder()
+	handler.ServeHTTP(replayRec, replayReq)
+	if replayRec.Code != http.StatusFound || replayRec.Body.String() == "protected-ok" {
+		t.Fatalf("expected revoked session to restart login (302), got %d", replayRec.Code)
+	}
 }

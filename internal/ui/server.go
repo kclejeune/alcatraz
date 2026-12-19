@@ -2,8 +2,10 @@ package ui
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +14,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -204,12 +208,7 @@ func (s *Server) Start(
 		_ = ln.Close()
 		return nil, nil, fmt.Errorf("init ui auth: %w", err)
 	}
-
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-	}
+	srv := NewHTTPServer(handler)
 	var acmeStop func()
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	if s.uiCfg.TLS != nil {
@@ -305,6 +304,20 @@ func (s *Server) runMutation(
 		http.Error(out, "missing X-Alcatraz-UI header", http.StatusForbidden)
 		return
 	}
+	// Defense-in-depth CSRF checks: reject cross-origin Fetch Metadata and mismatched Origin
+	// headers when sent by a browser.
+	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" &&
+		!strings.EqualFold(sfs, "same-origin") && !strings.EqualFold(sfs, "none") {
+		http.Error(out, "cross-origin mutation rejected", http.StatusForbidden)
+		return
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+			http.Error(out, "origin mismatch", http.StatusForbidden)
+			return
+		}
+	}
 	_, uiCfg, _ := s.configSnapshot()
 	if uiCfg == nil || ModeRank(uiCfg.Mode) < ModeRank(minMode) {
 		var cur v1alpha1.UIMode
@@ -321,6 +334,26 @@ func (s *Server) runMutation(
 	next(out, r)
 }
 
+var inlineScriptRe = regexp.MustCompile(`(?s)<script(?:\s[^>]*)?>(.*?)</script>`)
+
+// computeSPACSP computes a strict Content-Security-Policy for the embedded SPA, replacing
+// 'unsafe-inline' in script-src with exact SHA-256 hashes of any inline <script> blocks in
+// index.html.
+func computeSPACSP(sub fs.FS) string {
+	scriptSrc := []string{"'self'"}
+	if raw, err := fs.ReadFile(sub, "index.html"); err == nil {
+		for _, m := range inlineScriptRe.FindAllSubmatch(raw, -1) {
+			if len(m[1]) == 0 {
+				continue // External script; covered by 'self'.
+			}
+			sum := sha256.Sum256(m[1])
+			scriptSrc = append(scriptSrc, "'sha256-"+base64.StdEncoding.EncodeToString(sum[:])+"'")
+		}
+	}
+	return "default-src 'self'; script-src " + strings.Join(scriptSrc, " ") +
+		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'"
+}
+
 // SPAHandler returns an http.Handler serving the embedded SvelteKit Admin UI SPA with strict
 // security headers. Reused by both single-cell Admin UI and the multi-cell fleet dashboard.
 func SPAHandler() http.Handler {
@@ -330,13 +363,11 @@ func SPAHandler() http.Handler {
 			http.Error(w, "ui assets unavailable", http.StatusInternalServerError)
 		})
 	}
+	csp := computeSPACSP(sub)
 	fileSrv := http.FileServer(http.FS(sub))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setSecurityHeaders(w.Header())
-		w.Header().Set(
-			"Content-Security-Policy",
-			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'",
-		)
+		setSecurityHeaders(w.Header(), r)
+		w.Header().Set("Content-Security-Policy", csp)
 		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if clean == "" || clean == "." {
 			clean = "index.html"
@@ -349,8 +380,12 @@ func SPAHandler() http.Handler {
 			}
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = "/"
+			w.Header().Set("Cache-Control", "no-cache")
 			fileSrv.ServeHTTP(w, r2)
 			return
+		}
+		if clean == "index.html" {
+			w.Header().Set("Cache-Control", "no-cache")
 		}
 		fileSrv.ServeHTTP(w, r)
 	})
@@ -380,25 +415,26 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		st = s.drv.Status()
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"cell":           cfg.Metadata.Name,
-		"generation":     s.generation.Load(),
-		"auditFailures":  s.auditor.Failures(),
-		"role":           cfg.Spec.EffectiveRole(),
-		"driver":         provider,
-		"uiMode":         uiCfg.Mode,
-		"up":             st.Up && (s.ready == nil || s.ready()),
-		"driverUp":       st.Up,
-		"expiresAt":      s.deadline,
-		"deadlineSource": s.deadlineSource,
-		"lastApplied":    applied,
-		"lifecycle":      cfg.Spec.Lifecycle.EffectiveMode(),
-		"nodeName":       st.NodeName,
-		"peers":          st.PeerCount,
-		"user":           p.User,
-		"groups":         p.Groups,
-		"aclsEnabled":    acl.Enabled(),
-		"canCreateRoute": acl.CanCreateAnyRoute(p, provider),
-		"canReload":      acl.CanReload(p, provider),
+		"cell":                              cfg.Metadata.Name,
+		"generation":                        s.generation.Load(),
+		"auditFailures":                     s.auditor.Failures(),
+		"role":                              cfg.Spec.EffectiveRole(),
+		"driver":                            provider,
+		"uiMode":                            uiCfg.Mode,
+		"up":                                st.Up && (s.ready == nil || s.ready()),
+		"driverUp":                          st.Up,
+		"expiresAt":                         s.deadline,
+		"deadlineSource":                    s.deadlineSource,
+		"lastApplied":                       applied,
+		"lifecycle":                         cfg.Spec.Lifecycle.EffectiveMode(),
+		"nodeName":                          st.NodeName,
+		"peers":                             st.PeerCount,
+		"user":                              p.User,
+		"groups":                            p.Groups,
+		"aclsEnabled":                       acl.Enabled(),
+		"canCreateRoute":                    acl.CanCreateAnyRoute(p, provider),
+		"canReload":                         acl.CanReload(p, provider),
+		"allowUnauthenticatedDynamicRoutes": uiCfg.AllowUnauthenticatedDynamicRoutes,
 	})
 }
 
@@ -783,6 +819,17 @@ func validateRouteCandidate(
 			return &httpError{
 				http.StatusForbidden,
 				"cannot share host/port with a route outside your ACL scope",
+			}
+		}
+	}
+
+	if candidate.Auth.Inbound.Mode == v1alpha1.InboundAuthNone &&
+		(cfg.Spec.UI == nil || !cfg.Spec.UI.AllowUnauthenticatedDynamicRoutes) {
+		effSources := candidate.EffectiveSources(cfg.Spec.Sources)
+		if v1alpha1.IsPublicExposure(effSources, cfg.Spec.Exposure) {
+			return &httpError{
+				http.StatusForbidden,
+				"unauthenticated dynamic routes on public bindings require spec.ui.allowUnauthenticatedDynamicRoutes: true",
 			}
 		}
 	}

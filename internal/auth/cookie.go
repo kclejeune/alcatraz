@@ -11,10 +11,121 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
+
+const maxRevokedSessions = 4096
+
+// sessionMeta is the lifecycle metadata embedded in every sealed session cookie.
+type sessionMeta struct {
+	SessionID string    `json:"jti"`
+	Epoch     uint64    `json:"epoch,omitempty"`
+	ExpiresAt time.Time `json:"exp"`
+}
+
+// sessionRevoker issues session metadata and tracks explicitly logged-out sessions until they
+// expire, bounded in size so an attacker cannot exhaust memory by repeatedly logging in and out.
+type sessionRevoker struct {
+	mu      sync.Mutex
+	revoked map[string]time.Time // session ID -> expiry
+	epoch   uint64
+}
+
+// Issue returns metadata for a new session valid for ttl in the current revocation epoch.
+func (r *sessionRevoker) Issue(ttl time.Duration) (sessionMeta, error) {
+	id, err := randomToken(16)
+	if err != nil {
+		return sessionMeta{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return sessionMeta{SessionID: id, Epoch: r.epoch, ExpiresAt: time.Now().UTC().Add(ttl)}, nil
+}
+
+// Active reports whether a session is identified, unexpired, from the current epoch, and not
+// logged out.
+func (r *sessionRevoker) Active(m sessionMeta) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.activeLocked(m)
+}
+
+func (r *sessionRevoker) activeLocked(m sessionMeta) bool {
+	if m.SessionID == "" || m.Epoch != r.epoch || !time.Now().Before(m.ExpiresAt) {
+		return false
+	}
+	_, revoked := r.revoked[m.SessionID]
+	return !revoked
+}
+
+// Revoke permanently deactivates a session. Sessions that are already inactive are ignored.
+func (r *sessionRevoker) Revoke(m sessionMeta) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.activeLocked(m) {
+		return
+	}
+	if len(r.revoked) >= maxRevokedSessions {
+		now := time.Now()
+		maps.DeleteFunc(r.revoked, func(_ string, exp time.Time) bool { return !now.Before(exp) })
+	}
+	// At capacity, invalidate every session from the current epoch. Evicting a live revocation
+	// would make a previously logged-out cookie usable again.
+	if len(r.revoked) >= maxRevokedSessions {
+		r.epoch++
+		clear(r.revoked)
+		return
+	}
+	if r.revoked == nil {
+		r.revoked = make(map[string]time.Time)
+	}
+	r.revoked[m.SessionID] = m.ExpiresAt
+}
+
+// setAuthCookie sets a host-wide HttpOnly cookie, marked Secure when the request arrived over TLS
+// or secure is set (the public origin is https). A negative maxAge deletes the cookie.
+func setAuthCookie(
+	w http.ResponseWriter,
+	r *http.Request,
+	name, value string,
+	secure bool,
+	maxAge int,
+) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   r.TLS != nil || secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	})
+}
+
+func setNoStoreHeaders(h http.Header) {
+	h.Set("Cache-Control", "no-store")
+	h.Set("Pragma", "no-cache")
+}
+
+// setAuthPageHeaders hardens responses from the login and logout endpoints.
+func setAuthPageHeaders(h http.Header) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	setNoStoreHeaders(h)
+}
+
+// rejectCrossSite writes a 403 and returns true when a browser marks the request as cross-site.
+func rejectCrossSite(w http.ResponseWriter, r *http.Request, action string) bool {
+	if !strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		return false
+	}
+	http.Error(w, "cross-site "+action+" rejected", http.StatusForbidden)
+	return true
+}
 
 // newCookieAEAD derives an AES-256-GCM AEAD from a cookie secret. label prefixes errors (e.g.
 // "oidc" or "password").

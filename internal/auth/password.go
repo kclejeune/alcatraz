@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -20,18 +21,27 @@ import (
 )
 
 const (
-	pwdSessionCookie    = "alcatraz_pwd_session"
-	defaultPwdLoginPath = "/_alcatraz/login"
-	defaultPwdTTL       = 8 * time.Hour
+	pwdSessionCookie       = "alcatraz_pwd_session"
+	defaultPwdLoginPath    = "/_alcatraz/login"
+	defaultLogoutPath      = "/_alcatraz/logout"
+	defaultPwdTTL          = 8 * time.Hour
+	maxLoginAttemptEntries = 1024
+	maxLoginAttemptsPerIP  = 10
+	maxGlobalLoginAttempts = 100
+	loginAttemptWindow     = 10 * time.Second
 )
 
-type pwdSessionPayload struct {
-	ExpiresAt time.Time `json:"exp"`
-}
-
+// loginAttemptBucket counts login attempts within a fixed window.
 type loginAttemptBucket struct {
 	count int
 	reset time.Time
+}
+
+// roll starts a fresh window once the previous one has elapsed.
+func (b *loginAttemptBucket) roll(now time.Time) {
+	if now.After(b.reset) {
+		*b = loginAttemptBucket{reset: now.Add(loginAttemptWindow)}
+	}
 }
 
 // PasswordAuthenticator guards an HTTP/HTTPS route with a lightweight PIN or password login form
@@ -41,11 +51,15 @@ type PasswordAuthenticator struct {
 	aead         cipher.AEAD
 	sessionAAD   []byte
 	loginPath    string
+	logoutPath   string
+	secureCookie bool
 	title        string
 	sessionTTL   time.Duration
+	revoker      sessionRevoker
 
-	attemptMu sync.Mutex
-	attempts  map[string]*loginAttemptBucket
+	attemptMu    sync.Mutex
+	attempts     map[string]*loginAttemptBucket
+	globalBucket loginAttemptBucket
 }
 
 // NewPasswordAuthenticator constructs a PasswordAuthenticator from config and resolved secrets.
@@ -76,6 +90,18 @@ func NewPasswordAuthenticator(
 	if loginPath == "" {
 		loginPath = defaultPwdLoginPath
 	}
+	logoutPath := defaultLogoutPath
+	if loginPath != defaultPwdLoginPath {
+		logoutPath = strings.TrimRight(loginPath, "/") + "/logout"
+	}
+	secureCookie := false
+	if po := strings.TrimSpace(cfg.PublicOrigin); po != "" {
+		u, err := url.Parse(po)
+		if err != nil || u.Host == "" {
+			return nil, fmt.Errorf("invalid password publicOrigin %q", cfg.PublicOrigin)
+		}
+		secureCookie = strings.EqualFold(u.Scheme, "https")
+	}
 	title := strings.TrimSpace(cfg.Title)
 	if title == "" {
 		title = "Alcatraz"
@@ -85,8 +111,12 @@ func NewPasswordAuthenticator(
 		ttl = defaultPwdTTL
 	}
 	pwdHash := sha256.Sum256([]byte(pwd))
+	instanceID, err := randomToken(16)
+	if err != nil {
+		return nil, fmt.Errorf("generate password session instance ID: %w", err)
+	}
 	aad := []byte(
-		"alcatraz-password-session-v1|" + loginPath + "|" + title + "|" + hex.EncodeToString(
+		"alcatraz-password-session-v2|" + instanceID + "|" + loginPath + "|" + title + "|" + hex.EncodeToString(
 			pwdHash[:8],
 		),
 	)
@@ -95,6 +125,8 @@ func NewPasswordAuthenticator(
 		aead:         aead,
 		sessionAAD:   aad,
 		loginPath:    loginPath,
+		logoutPath:   logoutPath,
+		secureCookie: secureCookie,
 		title:        title,
 		sessionTTL:   ttl,
 	}, nil
@@ -108,7 +140,11 @@ func (p *PasswordAuthenticator) Middleware(next http.Handler) http.Handler {
 			p.handleLogin(w, r)
 			return
 		}
-		if p.hasValidSession(r) {
+		if r.URL.Path == p.logoutPath && r.Method == http.MethodPost {
+			p.handleLogout(w, r)
+			return
+		}
+		if _, ok := p.readSession(r); ok {
 			StripSessionCookies(r)
 			ctx := WithPrincipal(r.Context(), Principal{User: "password"})
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -116,18 +152,29 @@ func (p *PasswordAuthenticator) Middleware(next http.Handler) http.Handler {
 		}
 		returnTo := sanitizeReturnTo(r.URL.RequestURI())
 		target := p.loginPath + "?returnTo=" + url.QueryEscape(returnTo)
+		setNoStoreHeaders(w.Header())
 		http.Redirect(w, r, target, http.StatusFound)
 	})
 }
 
+func (p *PasswordAuthenticator) handleLogout(w http.ResponseWriter, r *http.Request) {
+	setAuthPageHeaders(w.Header())
+	if rejectCrossSite(w, r, "logout") {
+		return
+	}
+	if sess, ok := p.readSession(r); ok {
+		p.revoker.Revoke(sess)
+	}
+	setAuthCookie(w, r, pwdSessionCookie, "", p.secureCookie, -1)
+	http.Redirect(w, r, p.loginPath, http.StatusFound)
+}
+
 func (p *PasswordAuthenticator) handleLogin(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Frame-Options", "DENY")
+	setAuthPageHeaders(w.Header())
 
 	if r.Method == http.MethodPost {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second))
-		if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
-			http.Error(w, "cross-site login rejected", http.StatusForbidden)
+		if rejectCrossSite(w, r, "login") {
 			return
 		}
 		if !p.allowLoginAttempt(r.RemoteAddr) {
@@ -146,22 +193,17 @@ func (p *PasswordAuthenticator) handleLogin(w http.ResponseWriter, r *http.Reque
 			p.renderForm(w, returnTo, "Invalid password or PIN.", http.StatusUnauthorized)
 			return
 		}
-		sealed, err := sealJSON(p.aead, pwdSessionPayload{
-			ExpiresAt: time.Now().UTC().Add(p.sessionTTL),
-		}, p.sessionAAD)
+		sess, err := p.revoker.Issue(p.sessionTTL)
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{
-			Name:     pwdSessionCookie,
-			Value:    sealed,
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   r.TLS != nil,
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   int(p.sessionTTL.Seconds()),
-		})
+		sealed, err := sealJSON(p.aead, sess, p.sessionAAD)
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		setAuthCookie(w, r, pwdSessionCookie, sealed, p.secureCookie, int(p.sessionTTL.Seconds()))
 		http.Redirect(w, r, returnTo, http.StatusFound)
 		return
 	}
@@ -181,25 +223,33 @@ func (p *PasswordAuthenticator) allowLoginAttempt(remoteAddr string) bool {
 	if p.attempts == nil {
 		p.attempts = make(map[string]*loginAttemptBucket)
 	}
-	if len(p.attempts) > 1024 {
-		for k, b := range p.attempts {
-			if now.After(b.reset) {
-				delete(p.attempts, k)
-			}
-		}
+	// Global edge-independent login rate cap across all source IPs.
+	p.globalBucket.roll(now)
+	if p.globalBucket.count >= maxGlobalLoginAttempts {
+		return false
 	}
+
 	b, ok := p.attempts[host]
-	if !ok || now.After(b.reset) {
-		p.attempts[host] = &loginAttemptBucket{
-			count: 1,
-			reset: now.Add(10 * time.Second),
+	if !ok {
+		if len(p.attempts) >= maxLoginAttemptEntries {
+			maps.DeleteFunc(p.attempts, func(_ string, b *loginAttemptBucket) bool {
+				return now.After(b.reset)
+			})
 		}
-		return true
+		// Enforce a strict hard bound on the map: fail closed rather than allowing unbounded
+		// growth or evicting active rate-limited attackers.
+		if len(p.attempts) >= maxLoginAttemptEntries {
+			return false
+		}
+		b = &loginAttemptBucket{}
+		p.attempts[host] = b
 	}
-	if b.count >= 10 {
+	b.roll(now)
+	if b.count >= maxLoginAttemptsPerIP {
 		return false
 	}
 	b.count++
+	p.globalBucket.count++
 	return true
 }
 
@@ -236,14 +286,15 @@ button{width:100%%;padding:10px;border:0;border-radius:8px;background:#0369a1;co
 	)
 }
 
-func (p *PasswordAuthenticator) hasValidSession(r *http.Request) bool {
+// readSession returns the request's session if it is authentic, unexpired, and not revoked.
+func (p *PasswordAuthenticator) readSession(r *http.Request) (sessionMeta, bool) {
 	c, err := r.Cookie(pwdSessionCookie)
 	if err != nil {
-		return false
+		return sessionMeta{}, false
 	}
-	var sess pwdSessionPayload
+	var sess sessionMeta
 	if err := openJSON(p.aead, c.Value, p.sessionAAD, &sess); err != nil {
-		return false
+		return sessionMeta{}, false
 	}
-	return time.Now().UTC().Before(sess.ExpiresAt)
+	return sess, p.revoker.Active(sess)
 }

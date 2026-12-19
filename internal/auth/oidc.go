@@ -47,11 +47,11 @@ type oidcStatePayload struct {
 }
 
 type oidcSessionPayload struct {
-	Subject       string    `json:"sub"`
-	Email         string    `json:"email,omitempty"`
-	EmailVerified bool      `json:"email_verified,omitempty"`
-	Groups        []string  `json:"groups,omitempty"`
-	ExpiresAt     time.Time `json:"exp"`
+	sessionMeta
+	Subject       string   `json:"sub"`
+	Email         string   `json:"email,omitempty"`
+	EmailVerified bool     `json:"email_verified,omitempty"`
+	Groups        []string `json:"groups,omitempty"`
 }
 
 // OIDCAuthenticator enforces OIDC Authorization Code + PKCE browser login with an encrypted
@@ -66,6 +66,7 @@ type OIDCAuthenticator struct {
 	sessionAAD   []byte
 	httpClient   *http.Client
 	sessionTTL   time.Duration
+	revoker      sessionRevoker
 
 	mu        sync.Mutex
 	oauth2Cfg *oauth2.Config
@@ -104,6 +105,10 @@ func NewOIDCAuthenticator(
 	if ttl <= 0 {
 		ttl = defaultOIDCSessionTT
 	}
+	instanceID, err := randomToken(16)
+	if err != nil {
+		return nil, fmt.Errorf("generate oidc session instance ID: %w", err)
+	}
 	scope := strings.TrimRight(cfg.Issuer, "/") + "|" + cfg.ClientID + "|" + cfg.RedirectURL
 	return &OIDCAuthenticator{
 		cfg:          cfg,
@@ -112,7 +117,7 @@ func NewOIDCAuthenticator(
 		clientSecret: strings.TrimSpace(string(clientSecretBytes)),
 		aead:         aead,
 		stateAAD:     []byte("alcatraz-oidc-state-v1|" + scope),
-		sessionAAD:   []byte("alcatraz-oidc-session-v1|" + scope),
+		sessionAAD:   []byte("alcatraz-oidc-session-v2|" + instanceID + "|" + scope),
 		httpClient:   httpClient,
 		sessionTTL:   ttl,
 	}, nil
@@ -126,7 +131,11 @@ func (o *OIDCAuthenticator) Middleware(next http.Handler) http.Handler {
 			o.handleCallback(w, r)
 			return
 		}
-		if sess, err := o.readSession(r); err == nil && time.Now().UTC().Before(sess.ExpiresAt) {
+		if r.URL.Path == defaultLogoutPath && r.Method == http.MethodPost {
+			o.handleLogout(w, r)
+			return
+		}
+		if sess, ok := o.readSession(r); ok {
 			if err := o.checkClaims(sess); err != nil {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
@@ -146,6 +155,18 @@ func (o *OIDCAuthenticator) Middleware(next http.Handler) http.Handler {
 		}
 		o.startLogin(w, r)
 	})
+}
+
+func (o *OIDCAuthenticator) handleLogout(w http.ResponseWriter, r *http.Request) {
+	setAuthPageHeaders(w.Header())
+	if rejectCrossSite(w, r, "logout") {
+		return
+	}
+	if sess, ok := o.readSession(r); ok {
+		o.revoker.Revoke(sess.sessionMeta)
+	}
+	setAuthCookie(w, r, oidcSessionCookie, "", o.secureCookie, -1)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (o *OIDCAuthenticator) discover(
@@ -194,6 +215,7 @@ func (o *OIDCAuthenticator) discover(
 }
 
 func (o *OIDCAuthenticator) startLogin(w http.ResponseWriter, r *http.Request) {
+	setNoStoreHeaders(w.Header())
 	oauth2Cfg, _, err := o.discover(r.Context())
 	if err != nil {
 		http.Error(w, "oidc discovery unavailable", http.StatusBadGateway)
@@ -224,15 +246,7 @@ func (o *OIDCAuthenticator) startLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     oidcStateCookie,
-		Value:    sealed,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   r.TLS != nil || o.secureCookie,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   600,
-	})
+	setAuthCookie(w, r, oidcStateCookie, sealed, o.secureCookie, 600)
 
 	authURL := oauth2Cfg.AuthCodeURL(
 		state,
@@ -243,6 +257,7 @@ func (o *OIDCAuthenticator) startLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
+	setNoStoreHeaders(w.Header())
 	oauth2Cfg, verifier, err := o.discover(r.Context())
 	if err != nil {
 		http.Error(w, "oidc discovery unavailable", http.StatusBadGateway)
@@ -303,12 +318,17 @@ func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	meta, err := o.revoker.Issue(o.sessionTTL)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	sess := oidcSessionPayload{
+		sessionMeta:   meta,
 		Subject:       idToken.Subject,
 		Email:         claims.Email,
 		EmailVerified: claims.EmailVerified,
 		Groups:        claims.Groups,
-		ExpiresAt:     time.Now().UTC().Add(o.sessionTTL),
 	}
 	if err := o.checkClaims(&sess); err != nil {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -320,44 +340,29 @@ func (o *OIDCAuthenticator) handleCallback(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     oidcStateCookie,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   r.TLS != nil || o.secureCookie,
-		MaxAge:   -1,
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     oidcSessionCookie,
-		Value:    sealed,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   r.TLS != nil || o.secureCookie,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(o.sessionTTL.Seconds()),
-	})
+	setAuthCookie(w, r, oidcStateCookie, "", o.secureCookie, -1)
+	setAuthCookie(w, r, oidcSessionCookie, sealed, o.secureCookie, int(o.sessionTTL.Seconds()))
 	http.Redirect(w, r, sanitizeReturnTo(st.ReturnTo), http.StatusFound)
 }
 
-func (o *OIDCAuthenticator) readSession(r *http.Request) (*oidcSessionPayload, error) {
+// readSession returns the request's session if it is authentic, unexpired, and not revoked.
+func (o *OIDCAuthenticator) readSession(r *http.Request) (*oidcSessionPayload, bool) {
 	c, err := r.Cookie(oidcSessionCookie)
 	if err != nil {
-		return nil, err
+		return nil, false
 	}
 	var sess oidcSessionPayload
 	if err := openJSON(o.aead, c.Value, o.sessionAAD, &sess); err != nil {
-		return nil, err
+		return nil, false
 	}
-	if strings.TrimSpace(sess.Subject) == "" {
-		return nil, errors.New("empty oidc session subject")
+	if strings.TrimSpace(sess.Subject) == "" || !o.revoker.Active(sess.sessionMeta) {
+		return nil, false
 	}
-	return &sess, nil
+	return &sess, true
 }
 
 func (o *OIDCAuthenticator) checkClaims(sess *oidcSessionPayload) error {
-	if len(o.cfg.AllowedEmails) == 0 && len(o.cfg.AllowedDomains) == 0 &&
-		len(o.cfg.AllowedGroups) == 0 {
+	if !o.cfg.HasAllowlist() {
 		return nil
 	}
 	if sess.EmailVerified {

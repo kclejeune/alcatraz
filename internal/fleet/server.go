@@ -18,31 +18,17 @@ import (
 
 // Server serves the read-only multi-cell Fleet Dashboard API and embedded SvelteKit SPA.
 type Server struct {
-	src     Source
-	sources *v1alpha1.SourcePolicy
-	authCfg *v1alpha1.InboundAuthSpec
-	tlsCfg  *v1alpha1.ListenerTLSConfig
-	logger  *slog.Logger
+	src      Source
+	security ListenerSecurity
+	logger   *slog.Logger
 }
 
-// NewServer constructs a Fleet Dashboard server.
-func NewServer(
-	src Source,
-	sources *v1alpha1.SourcePolicy,
-	authCfg *v1alpha1.InboundAuthSpec,
-	tlsCfg *v1alpha1.ListenerTLSConfig,
-	logger *slog.Logger,
-) *Server {
+// NewServer constructs a Fleet Dashboard server whose listener enforces security.
+func NewServer(src Source, security ListenerSecurity, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{
-		src:     src,
-		sources: sources,
-		authCfg: authCfg,
-		tlsCfg:  tlsCfg,
-		logger:  logger,
-	}
+	return &Server{src: src, security: security, logger: logger}
 }
 
 // Handler returns the HTTP handler for the Fleet Dashboard (without listener/TLS/auth wrapping).
@@ -54,27 +40,42 @@ func (s *Server) Handler() http.Handler {
 	return ui.WithSecurityHeaders(mux)
 }
 
-// Start binds and serves the Fleet Dashboard on addr with optional CIDR filtering, auth, and TLS.
+// Start binds and serves the Fleet Dashboard on addr with CIDR filtering, auth, concurrency caps,
+// rate limiting, and TLS (or explicit trustedEdge enforcement).
 func (s *Server) Start(
 	ctx context.Context,
 	addr string,
 	resolver secrets.Resolver,
 ) (serve func() error, stop func(), err error) {
+	sec := s.security
+	if err := sec.validate(addr); err != nil {
+		return nil, nil, err
+	}
+
 	var lc net.ListenConfig
 	rawLn, err := lc.Listen(ctx, "tcp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listen fleet %s: %w", addr, err)
 	}
 	ln := rawLn
-	if s.sources != nil && len(s.sources.CIDRs) > 0 {
-		ln, err = source.WrapListener(rawLn, s.sources)
+	// If running without TLS behind an explicit trustedEdge, enforce the trusted edge CIDRs on
+	// the transport peer BEFORE any source/PROXY-v2 policy.
+	if sec.TLS == nil && sec.TrustedEdge.active() {
+		ln, err = source.WrapListener(ln, &v1alpha1.SourcePolicy{CIDRs: sec.TrustedEdge.CIDRs})
+		if err != nil {
+			_ = rawLn.Close()
+			return nil, nil, fmt.Errorf("wrap fleet trustedEdge listener: %w", err)
+		}
+	}
+	if sec.Sources != nil && len(sec.Sources.CIDRs) > 0 {
+		ln, err = source.WrapListener(ln, sec.Sources)
 		if err != nil {
 			_ = rawLn.Close()
 			return nil, nil, fmt.Errorf("wrap fleet listener: %w", err)
 		}
 	}
 
-	authSpec := s.authCfg
+	authSpec := sec.Auth
 	if authSpec != nil && authSpec.Mode == "" {
 		authSpec = nil
 	}
@@ -83,16 +84,11 @@ func (s *Server) Start(
 		_ = ln.Close()
 		return nil, nil, fmt.Errorf("init fleet auth: %w", err)
 	}
-
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-	}
+	srv := ui.NewHTTPServer(handler)
 
 	watchCtx, cancelWatch := context.WithCancel(ctx)
-	if s.tlsCfg != nil {
-		srv.TLSConfig, _, err = ui.NewReloadingTLSConfig(watchCtx, resolver, s.tlsCfg, s.logger)
+	if sec.TLS != nil {
+		srv.TLSConfig, _, err = ui.NewReloadingTLSConfig(watchCtx, resolver, sec.TLS, s.logger)
 		if err != nil {
 			cancelWatch()
 			_ = ln.Close()

@@ -175,12 +175,21 @@ func (a *trustedHeaderAuth) AuthenticatePrincipal(r *http.Request) (Principal, [
 		}
 	}
 	if a.fromCIDRs != nil {
-		ip, ok := source.AddrStringIP(r.RemoteAddr)
-		if !ok || !a.fromCIDRs.Contains(ip) {
+		// When PROXY protocol v2 is enabled, r.RemoteAddr holds the asserted client address
+		// rather than the transport proxy peer. Check the actual transport proxy IP from context
+		// when present so a client-asserted IP cannot satisfy or spoof trustedHeader.from.cidrs.
+		peerIP, ok := source.ProxyIPFromContext(r.Context())
+		peerLabel := r.RemoteAddr
+		if ok {
+			peerLabel = peerIP.String()
+		} else {
+			peerIP, ok = source.AddrStringIP(r.RemoteAddr)
+		}
+		if !ok || !a.fromCIDRs.Contains(peerIP) {
 			return Principal{}, strip, fmt.Errorf(
 				"%w: peer %s not in trustedHeader.from.cidrs",
 				ErrUnauthorized,
-				r.RemoteAddr,
+				peerLabel,
 			)
 		}
 	}

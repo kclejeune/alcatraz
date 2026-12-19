@@ -2,8 +2,13 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,24 +24,68 @@ var DeniedPrefixes = []string{
 	"fc00::/7",       // IPv6 unique local
 }
 
-const metadataEndpoint = "169.254.169.254:80"
+// metadataEndpoints are cloud metadata services that no correctly filtered cell can reach.
+var metadataEndpoints = []string{
+	"169.254.169.254:80", // AWS / GCP / Azure / OpenStack IPv4 IMDS
+	"100.100.100.200:80", // Alibaba Cloud IPv4 IMDS (CGNAT range)
+	"[fd00:ec2::254]:80", // AWS IPv6 IMDS (ULA range)
+}
 
-// ProbeMetadata verifies that the cloud metadata endpoint is unreachable.
-// It returns an error if a TCP connection succeeds.
-func ProbeMetadata(ctx context.Context) error {
-	probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	var d net.Dialer
-	conn, err := d.DialContext(probeCtx, "tcp", metadataEndpoint)
-	if err == nil {
-		_ = conn.Close()
-		return fmt.Errorf(
-			"egress filter check failed: metadata endpoint %s is reachable",
-			metadataEndpoint,
-		)
+const probeTimeout = 1500 * time.Millisecond
+
+// ProbeEgress verifies that the cloud metadata endpoints plus any caller-supplied canary host:port
+// targets (such as private RFC1918, IPv6 ULA, or unauthorized DNS canaries) are unreachable over
+// TCP. All targets are probed concurrently within a single bounded timeout.
+func ProbeEgress(ctx context.Context, extraTargets []string) error {
+	targets := slices.Clone(metadataEndpoints)
+	for _, raw := range extraTargets {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		// A malformed target never connects, which would otherwise read as a passing probe.
+		if err := validateTarget(t); err != nil {
+			return fmt.Errorf("invalid egress canary target %q (expected host:port): %w", t, err)
+		}
+		targets = append(targets, t)
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Go(func() {
+			var d net.Dialer
+			conn, err := d.DialContext(probeCtx, "tcp", target)
+			if err == nil {
+				_ = conn.Close()
+				errs[i] = fmt.Errorf(
+					"egress filter check failed: forbidden target %s is reachable",
+					target,
+				)
+			}
+		})
+	}
+	wg.Wait()
+
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+func validateTarget(target string) error {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil {
+		return err
+	}
+	if host == "" {
+		return errors.New("missing host")
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return fmt.Errorf("invalid port %q", port)
 	}
 	return nil
 }

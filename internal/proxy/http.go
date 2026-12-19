@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -40,10 +41,7 @@ const (
 	defaultMaxHeaderBytes        = 64 << 10 // 64 KiB
 )
 
-type (
-	proxyIPCtxKey      struct{}
-	inboundStripCtxKey struct{}
-)
+type inboundStripCtxKey struct{}
 
 // L7Route serves http, https, and grpc (h2c or TLS) routes with inbound/upstream auth,
 // per-route limits, audit logging, and Prometheus metrics.
@@ -416,7 +414,7 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		recorded, _ := req.Context().Value(recordedKey{}).(*bool)
 		start := time.Now()
-		proxyIP, _ := req.Context().Value(proxyIPCtxKey{}).(string)
+		proxyIP := proxyIPString(source.ProxyIPFromContext(req.Context()))
 
 		parentCtx := r.telemetry.Propagator().
 			Extract(req.Context(), propagation.HeaderCarrier(req.Header))
@@ -514,6 +512,24 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			}
 		}
 
+		// WebSocket sessions outlive request deadlines. Handshakes carry no body, so a request
+		// cannot escape the slow-body limits just by sending an Upgrade header.
+		isUpgrade := strings.EqualFold(req.Header.Get("Upgrade"), "websocket") &&
+			req.ContentLength == 0
+		if r.limits.readTimeout > 0 && !isUpgrade {
+			rc := http.NewResponseController(w)
+			_ = rc.SetReadDeadline(time.Now().Add(r.limits.readTimeout))
+			defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+		}
+		if r.limits.requestTimeout > 0 && !isUpgrade {
+			var cancelReq context.CancelFunc
+			spanCtx, cancelReq = context.WithTimeout(spanCtx, r.limits.requestTimeout)
+			defer cancelReq()
+		}
+		if r.limits.maxRequestBodyBytes > 0 {
+			req.Body = http.MaxBytesReader(w, req.Body, r.limits.maxRequestBodyBytes)
+		}
+
 		bodyCounter := &countingReadCloser{ReadCloser: req.Body}
 		req.Body = bodyCounter
 		req = req.WithContext(context.WithValue(spanCtx, inboundStripCtxKey{}, stripHeaders))
@@ -591,7 +607,7 @@ func (r *L7Route) BuildHandler(ctx context.Context, altSvcPort int) (http.Handle
 			req.WithContext(context.WithValue(req.Context(), recordedKey{}, &recorded)),
 		)
 		if !recorded {
-			proxyIP, _ := req.Context().Value(proxyIPCtxKey{}).(string)
+			proxyIP := proxyIPString(source.ProxyIPFromContext(req.Context()))
 			r.recordAudit(
 				req.Context(),
 				start,
@@ -847,10 +863,8 @@ func (r *countingReadCloser) Read(p []byte) (int, error) {
 // EnrichConnContext extracts PROXY protocol peer IP and verified overlay peer identity from a
 // wrapped net.Conn and attaches them to the HTTP request context.
 func EnrichConnContext(cCtx context.Context, c net.Conn) context.Context {
-	if ip := extractProxyIP(c); ip != "" {
-		cCtx = context.WithValue(cCtx, proxyIPCtxKey{}, ip)
-	}
-	if oc, ok := findConn[*auth.OverlayIdentityConn](c); ok {
+	cCtx = source.ConnContext(cCtx, c)
+	if oc, ok := source.FindConn[*auth.OverlayIdentityConn](c); ok {
 		if oc.Peer != nil {
 			cCtx = auth.WithOverlayPeer(cCtx, oc.Peer)
 		}
@@ -874,33 +888,16 @@ func OverlayPrincipal(identity string, peer *driver.PeerIdentity) auth.Principal
 // OverlayPeerFromConn returns the verified overlay peer attached to c by an overlay-identity
 // listener, unwrapping any NetConn() wrappers, or nil if there is none.
 func OverlayPeerFromConn(c net.Conn) *driver.PeerIdentity {
-	if oc, ok := findConn[*auth.OverlayIdentityConn](c); ok {
+	if oc, ok := source.FindConn[*auth.OverlayIdentityConn](c); ok {
 		return oc.Peer
 	}
 	return nil
 }
 
-func extractProxyIP(c net.Conn) string {
-	if cc, ok := findConn[*source.ClientConn](c); ok {
-		if ip := cc.ProxyIP(); ip.IsValid() {
-			return ip.String()
-		}
+// proxyIPString formats an optional transport proxy IP for audit events.
+func proxyIPString(ip netip.Addr, ok bool) string {
+	if !ok {
+		return ""
 	}
-	return ""
-}
-
-// findConn walks c's NetConn() wrapper chain and returns the first conn of type T.
-func findConn[T net.Conn](c net.Conn) (T, bool) {
-	for c != nil {
-		if t, ok := c.(T); ok {
-			return t, true
-		}
-		u, ok := c.(interface{ NetConn() net.Conn })
-		if !ok {
-			break
-		}
-		c = u.NetConn()
-	}
-	var zero T
-	return zero, false
+	return ip.String()
 }

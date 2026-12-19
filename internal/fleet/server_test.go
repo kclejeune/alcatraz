@@ -84,7 +84,7 @@ func TestPollingSourceAndFleetServer(t *testing.T) {
 		t.Fatalf("unexpected route/peer totals: %+v", snap.Totals)
 	}
 
-	srv := NewServer(src, nil, nil, nil, nil)
+	srv := NewServer(src, ListenerSecurity{}, nil)
 	h := srv.Handler()
 
 	rec := httptest.NewRecorder()

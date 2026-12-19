@@ -2,6 +2,7 @@ package source
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -13,6 +14,57 @@ import (
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 )
+
+type proxyIPCtxKey struct{}
+
+// WithProxyIP attaches the verified L4 transport proxy IP (when PROXY protocol v2 was used) to ctx.
+func WithProxyIP(ctx context.Context, ip netip.Addr) context.Context {
+	if !ip.IsValid() {
+		return ctx
+	}
+	return context.WithValue(ctx, proxyIPCtxKey{}, ip.Unmap())
+}
+
+// ProxyIPFromContext returns the verified L4 transport proxy IP attached to ctx, if PROXY v2 was
+// used.
+func ProxyIPFromContext(ctx context.Context) (netip.Addr, bool) {
+	ip, ok := ctx.Value(proxyIPCtxKey{}).(netip.Addr)
+	return ip, ok
+}
+
+// FindConn walks c's NetConn() wrapper chain and returns the first conn of type T.
+func FindConn[T net.Conn](c net.Conn) (T, bool) {
+	for c != nil {
+		if t, ok := c.(T); ok {
+			return t, true
+		}
+		u, ok := c.(interface{ NetConn() net.Conn })
+		if !ok {
+			break
+		}
+		c = u.NetConn()
+	}
+	var zero T
+	return zero, false
+}
+
+// ExtractProxyIP returns the L4 transport proxy IP if c is, or wraps, a PROXY protocol v2
+// ClientConn.
+func ExtractProxyIP(c net.Conn) (netip.Addr, bool) {
+	cc, ok := FindConn[*ClientConn](c)
+	if !ok {
+		return netip.Addr{}, false
+	}
+	ip := cc.ProxyIP()
+	return ip, ip.IsValid()
+}
+
+// ConnContext is an http.Server ConnContext hook that attaches the transport proxy IP of c, if
+// any, for ProxyIPFromContext.
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	ip, _ := ExtractProxyIP(c)
+	return WithProxyIP(ctx, ip)
+}
 
 var proxyV2Sig = [12]byte{
 	0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,

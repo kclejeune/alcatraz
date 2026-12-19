@@ -410,6 +410,45 @@
           ],
           "type": "object"
         },
+        "resources": {
+          "additionalProperties": false,
+          "properties": {
+            "limits": {
+              "additionalProperties": false,
+              "properties": {
+                "cpu": {
+                  "type": "string"
+                },
+                "ephemeralStorage": {
+                  "type": "string"
+                },
+                "memory": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "requests": {
+              "additionalProperties": false,
+              "properties": {
+                "cpu": {
+                  "type": "string"
+                },
+                "ephemeralStorage": {
+                  "type": "string"
+                },
+                "memory": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "stateSizeLimit": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
         "role": {
           "enum": [
             "dialer",
@@ -724,6 +763,9 @@
                           "loginPath": {
                             "type": "string"
                           },
+                          "publicOrigin": {
+                            "type": "string"
+                          },
                           "secretRef": {
                             "additionalProperties": false,
                             "properties": {
@@ -1007,6 +1049,9 @@
                   "maxHeaderBytes": {
                     "type": "integer"
                   },
+                  "maxRequestBodyBytes": {
+                    "type": "integer"
+                  },
                   "rateLimit": {
                     "additionalProperties": false,
                     "properties": {
@@ -1023,6 +1068,12 @@
                       "burst"
                     ],
                     "type": "object"
+                  },
+                  "readTimeout": {
+                    "type": "string"
+                  },
+                  "requestTimeout": {
+                    "type": "string"
                   },
                   "responseHeaderTimeout": {
                     "type": "string"
@@ -1501,6 +1552,9 @@
             "address": {
               "type": "string"
             },
+            "allowUnauthenticatedDynamicRoutes": {
+              "type": "boolean"
+            },
             "allowedUpstreams": {
               "items": {
                 "type": "string"
@@ -1807,6 +1861,9 @@
                     "loginPath": {
                       "type": "string"
                     },
+                    "publicOrigin": {
+                      "type": "string"
+                    },
                     "secretRef": {
                       "additionalProperties": false,
                       "properties": {
@@ -1967,6 +2024,24 @@
               "required": [
                 "mode"
               ],
+              "type": "object"
+            },
+            "exposure": {
+              "additionalProperties": false,
+              "properties": {
+                "annotations": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "externalTrafficPolicy": {
+                  "type": "string"
+                },
+                "serviceType": {
+                  "type": "string"
+                }
+              },
               "type": "object"
             },
             "mode": {

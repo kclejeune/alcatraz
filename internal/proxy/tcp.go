@@ -13,6 +13,7 @@ import (
 	"github.com/kclejeune/alcatraz/internal/audit"
 	"github.com/kclejeune/alcatraz/internal/driver"
 	"github.com/kclejeune/alcatraz/internal/metrics"
+	"github.com/kclejeune/alcatraz/internal/source"
 	"github.com/kclejeune/alcatraz/internal/telemetry"
 )
 
@@ -46,7 +47,7 @@ func (t *TCPRoute) Serve(ctx context.Context) error {
 func (t *TCPRoute) handleConn(ctx context.Context, client net.Conn) {
 	defer client.Close()
 	start := time.Now()
-	proxyIP := extractProxyIP(client)
+	proxyIP := proxyIPString(source.ExtractProxyIP(client))
 
 	spanCtx, span := t.startSpan(ctx)
 	defer span.End()

@@ -96,7 +96,7 @@ func (d *Driver) Up(
 
 	srv := &tsnet.Server{
 		Dir:           tmpDir,
-		Store:         &ipnStoreAdapter{store: state},
+		Store:         &ipnStoreAdapter{store: state, allowInbound: creds.AllowInbound},
 		Hostname:      hostname,
 		AuthKey:       strings.TrimSpace(string(creds.Raw)),
 		ControlURL:    cfg.ControlURL,
@@ -105,35 +105,47 @@ func (d *Driver) Up(
 		Logf:          func(string, ...any) {},
 	}
 
-	if _, err := srv.Up(ctx); err != nil {
+	abort := func(step string, err error) error {
 		_ = srv.Close()
 		_ = os.RemoveAll(tmpDir)
-		return fmt.Errorf("tailscale up: %w", err)
+		return fmt.Errorf("%s: %w", step, err)
+	}
+
+	// Start the local backend first so we can apply protective preferences BEFORE the node
+	// reaches Running state, in addition to sanitizing any persisted prefs in ipnStoreAdapter.
+	if err := srv.Start(); err != nil {
+		return abort("tailscale start", err)
 	}
 
 	lc, err := srv.LocalClient()
 	if err != nil {
-		_ = srv.Close()
-		_ = os.RemoveAll(tmpDir)
-		return fmt.Errorf("tailscale local client: %w", err)
+		return abort("tailscale local client", err)
 	}
 
-	// Enforce strict no-inbound (unless explicitly running as an overlay-listener cell)
-	// and no-subnet-route / no-exit-node preferences.
-	_, err = lc.EditPrefs(ctx, &ipn.MaskedPrefs{
+	protectivePrefs := &ipn.MaskedPrefs{
 		Prefs: ipn.Prefs{
-			ShieldsUp: !creds.AllowInbound,
-			RouteAll:  false,
+			ShieldsUp:              !creds.AllowInbound,
+			RouteAll:               false,
+			ExitNodeAllowLANAccess: false,
 		},
-		ShieldsUpSet:  true,
-		RouteAllSet:   true,
-		ExitNodeIDSet: true,
-		ExitNodeIPSet: true,
-	})
-	if err != nil {
-		_ = srv.Close()
-		_ = os.RemoveAll(tmpDir)
-		return fmt.Errorf("tailscale edit prefs (ShieldsUp): %w", err)
+		ShieldsUpSet:              true,
+		RouteAllSet:               true,
+		ExitNodeIDSet:             true,
+		ExitNodeIPSet:             true,
+		AutoExitNodeSet:           true,
+		ExitNodeAllowLANAccessSet: true,
+	}
+	if _, err := lc.EditPrefs(ctx, protectivePrefs); err != nil {
+		return abort("tailscale pre-up edit prefs (ShieldsUp)", err)
+	}
+
+	if _, err := srv.Up(ctx); err != nil {
+		return abort("tailscale up", err)
+	}
+
+	// Re-apply protective preferences after Up in case initial login initialized a fresh profile.
+	if _, err := lc.EditPrefs(ctx, protectivePrefs); err != nil {
+		return abort("tailscale edit prefs (ShieldsUp)", err)
 	}
 
 	d.srv = srv
@@ -398,9 +410,12 @@ func (d *Driver) Deregister(ctx context.Context) error {
 	return nil
 }
 
-// ipnStoreAdapter bridges driver.StateStore to tailscale.com/ipn.StateStore.
+// ipnStoreAdapter bridges driver.StateStore to tailscale.com/ipn.StateStore and enforces
+// protective Tailscale preferences (ShieldsUp, no RouteAll, no exit nodes) on persisted profile
+// blobs BEFORE tsnet initializes LocalBackend, closing any startup race window on restart.
 type ipnStoreAdapter struct {
-	store driver.StateStore
+	store        driver.StateStore
+	allowInbound bool
 }
 
 func (a *ipnStoreAdapter) ReadState(id ipn.StateKey) ([]byte, error) {
@@ -408,9 +423,41 @@ func (a *ipnStoreAdapter) ReadState(id ipn.StateKey) ([]byte, error) {
 	if errors.Is(err, driver.ErrStateNotFound) {
 		return nil, ipn.ErrStateNotExist
 	}
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	return enforceProtectivePrefsBlob(id, data, a.allowInbound), nil
 }
 
 func (a *ipnStoreAdapter) WriteState(id ipn.StateKey, bs []byte) error {
-	return a.store.Set(string(id), bs)
+	return a.store.Set(string(id), enforceProtectivePrefsBlob(id, bs, a.allowInbound))
+}
+
+func enforceProtectivePrefsBlob(id ipn.StateKey, raw []byte, allowInbound bool) []byte {
+	if !strings.HasPrefix(string(id), "profile-") && id != ipn.LegacyGlobalDaemonStateKey {
+		return raw
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return raw
+	}
+	// Only mutate blobs that look like ipn.Prefs (contain ControlURL, ShieldsUp, or RouteAll).
+	_, hasControl := obj["ControlURL"]
+	_, hasShields := obj["ShieldsUp"]
+	_, hasRouteAll := obj["RouteAll"]
+	if !hasControl && !hasShields && !hasRouteAll {
+		return raw
+	}
+	obj["ShieldsUp"] = !allowInbound
+	obj["RouteAll"] = false
+	obj["ExitNodeID"] = ""
+	delete(obj, "ExitNodeIP")
+	delete(obj, "AutoExitNode")
+	obj["ExitNodeAllowLANAccess"] = false
+	delete(obj, "AdvertiseRoutes")
+	patched, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return patched
 }

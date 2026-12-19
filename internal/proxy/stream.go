@@ -30,11 +30,14 @@ const (
 
 // routeLimits holds a route's effective limits with defaults applied.
 type routeLimits struct {
-	maxConns       int
-	dial           time.Duration
-	idle           time.Duration
-	respHeader     time.Duration
-	maxHeaderBytes int
+	maxConns            int
+	dial                time.Duration
+	idle                time.Duration
+	respHeader          time.Duration
+	readTimeout         time.Duration
+	requestTimeout      time.Duration
+	maxHeaderBytes      int
+	maxRequestBodyBytes int64
 }
 
 // resolveLimits applies defaults to any unset field of l. defaultIdle differs per protocol.
@@ -64,6 +67,10 @@ func resolveLimits(l *v1alpha1.RouteLimits, defaultIdle time.Duration) routeLimi
 	if l.MaxHeaderBytes > 0 {
 		rl.maxHeaderBytes = l.MaxHeaderBytes
 	}
+	// These are opt-in: zero leaves them disabled.
+	rl.readTimeout = l.ReadTimeout.Duration
+	rl.requestTimeout = l.RequestTimeout.Duration
+	rl.maxRequestBodyBytes = l.MaxRequestBodyBytes
 	return rl
 }
 

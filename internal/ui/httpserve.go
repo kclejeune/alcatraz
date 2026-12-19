@@ -6,11 +6,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net"
 	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/kclejeune/alcatraz/api/v1alpha1"
 	"github.com/kclejeune/alcatraz/internal/auth"
+	"github.com/kclejeune/alcatraz/internal/httpserver"
 	"github.com/kclejeune/alcatraz/internal/secrets"
+	"github.com/kclejeune/alcatraz/internal/source"
 	"github.com/kclejeune/alcatraz/internal/tlsutil"
 )
 
@@ -87,22 +96,113 @@ func NewReloadingTLSConfig(
 	}, certLoader, nil
 }
 
-// WithSecurityHeaders sets anti-sniffing and anti-framing headers on every response.
+// WithSecurityHeaders sets anti-sniffing, anti-framing, referrer, cache-control (no-store on API
+// endpoints), and HSTS (over TLS) headers on every response.
 func WithSecurityHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setSecurityHeaders(w.Header())
+		setSecurityHeaders(w.Header(), r)
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Pragma", "no-cache")
+		}
 		h.ServeHTTP(w, r)
 	})
 }
 
-func setSecurityHeaders(h http.Header) {
+func setSecurityHeaders(h http.Header, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	if r.TLS != nil {
+		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	}
 }
 
-// WriteJSON writes v as a JSON response with the given status code.
+// WriteJSON writes v as a non-cacheable JSON response with the given status code.
 func WriteJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// NewHTTPServer returns the server shared by the Admin UI and Fleet Dashboard listeners: h behind
+// concurrency and per-source rate limits, with bounded timeouts and headers, and the PROXY v2
+// transport peer attached to each request for trustedHeader checks.
+func NewHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           WithLimits(h, 64, 60, 120),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+		ConnContext:       source.ConnContext,
+	}
+}
+
+const (
+	maxUIRateBuckets = 1024
+	uiRateIdleTTL    = 5 * time.Minute
+)
+
+type uiRateEntry struct {
+	lim      *rate.Limiter
+	lastSeen time.Time
+}
+
+// uiRateLimiter is a bounded per-source-IP token bucket. Unlike the proxy's per-route limiter,
+// which evicts its oldest entry at capacity, it fails closed for new sources.
+type uiRateLimiter struct {
+	rps   rate.Limit
+	burst int
+
+	mu      sync.Mutex
+	buckets map[string]*uiRateEntry
+}
+
+func (l *uiRateLimiter) allow(remoteAddr string) bool {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.buckets[host]
+	if !ok {
+		if len(l.buckets) >= maxUIRateBuckets {
+			maps.DeleteFunc(l.buckets, func(_ string, e *uiRateEntry) bool {
+				return now.Sub(e.lastSeen) > uiRateIdleTTL
+			})
+		}
+		if len(l.buckets) >= maxUIRateBuckets {
+			return false
+		}
+		e = &uiRateEntry{lim: rate.NewLimiter(l.rps, l.burst)}
+		l.buckets[host] = e
+	}
+	e.lastSeen = now
+	return e.lim.Allow()
+}
+
+// WithLimits wraps h with a concurrency cap (returning 503 when saturated) and a bounded
+// per-source-IP token bucket rate limiter (returning 429 when exceeded).
+func WithLimits(h http.Handler, maxActive int, rps float64, burst int) http.Handler {
+	limited := httpserver.LimitConcurrency(h, maxActive)
+	limiter := &uiRateLimiter{
+		rps:     rate.Limit(rps),
+		burst:   burst,
+		buckets: make(map[string]*uiRateEntry),
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !limiter.allow(r.RemoteAddr) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		limited.ServeHTTP(w, r)
+	})
 }

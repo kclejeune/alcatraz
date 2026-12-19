@@ -20,6 +20,7 @@ import (
 	"github.com/kclejeune/alcatraz/internal/audit"
 	"github.com/kclejeune/alcatraz/internal/driver"
 	"github.com/kclejeune/alcatraz/internal/metrics"
+	"github.com/kclejeune/alcatraz/internal/source"
 	"github.com/kclejeune/alcatraz/internal/telemetry"
 )
 
@@ -66,7 +67,7 @@ func (r *TLSPassthroughRoute) Serve(ctx context.Context) error {
 func (r *TLSPassthroughRoute) HandleConn(ctx context.Context, client net.Conn) {
 	defer client.Close()
 	start := time.Now()
-	proxyIP := extractProxyIP(client)
+	proxyIP := proxyIPString(source.ExtractProxyIP(client))
 
 	spanCtx, span := r.startSpan(ctx)
 	defer span.End()
