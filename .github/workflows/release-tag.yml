@@ -19,9 +19,6 @@ on:
     paths:
       - VERSION
 
-env:
-  GIT_DEFAULT_HASH: sha256
-
 concurrency:
   group: release-tag
   cancel-in-progress: false

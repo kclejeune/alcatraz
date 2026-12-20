@@ -6,11 +6,6 @@ on:
       - main
   pull_request:
 
-env:
-  # This repository uses Git SHA-256 object format; ensure actions/checkout
-  # initializes the local workspace with sha256 before fetching refs.
-  GIT_DEFAULT_HASH: sha256
-
 permissions:
   contents: read
 
@@ -184,9 +179,6 @@ jobs:
       - uses: actions/checkout@v5
       - name: Block leaked secrets at every severity
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        env:
-          # setup-trivy checks out aquasecurity/trivy (a SHA-1 repo).
-          GIT_DEFAULT_HASH: sha1
         with:
           scan-type: fs
           scan-ref: .
@@ -194,8 +186,6 @@ jobs:
           exit-code: "1"
       - name: Block critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        env:
-          GIT_DEFAULT_HASH: sha1
         with:
           scan-type: fs
           scan-ref: .
@@ -204,8 +194,6 @@ jobs:
           exit-code: "1"
       - name: Report high/medium vulnerabilities and misconfigurations
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        env:
-          GIT_DEFAULT_HASH: sha1
         with:
           scan-type: fs
           scan-ref: .

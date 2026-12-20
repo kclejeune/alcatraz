@@ -20,9 +20,6 @@ on:
     paths:
       - VERSION
 
-env:
-  GIT_DEFAULT_HASH: sha256
-
 jobs:
   guard:
     name: version-guard
