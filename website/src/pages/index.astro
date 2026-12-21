@@ -3,6 +3,8 @@
  * Product landing page at `/`. The docs collection has no root index.mdx,
  * so this route owns `/` and shares BaseLayout and Header with docs pages.
  */
+import { fileURLToPath } from "node:url";
+import { root } from "astro:config/server";
 import cellYaml from "../../../examples/quickstart.yaml?raw";
 import composeYaml from "../../../deploy/compose/docker-compose.yaml?raw";
 import BaseLayout from "../layouts/BaseLayout.astro";
@@ -14,11 +16,19 @@ import Code from "../components/ui/code/Code.astro";
 import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
 import { config } from "virtual:nimbus/config";
 import { withBase } from "@cloudflare/nimbus-docs/runtime";
+import { getLatestReleaseTag } from "../lib/release";
 
 export const prerender = true;
 
 const href = (path: string) => withBase(path, import.meta.env.BASE_URL);
 const repo = config.github ?? "https://github.com/kclejeune/alcatraz";
+const latestRelease = getLatestReleaseTag({
+  cwd: fileURLToPath(root),
+  repoUrl: repo,
+});
+const releaseBadgeHref = latestRelease
+  ? `${repo}/releases/tag/${latestRelease}`
+  : href("/overview/");
 
 const quickstart = {
   yaml: cellYaml,
@@ -148,11 +158,13 @@ const targets = [
         <div class="relative mx-auto grid max-w-6xl gap-12 px-4 pt-16 pb-16 sm:px-6 lg:grid-cols-[1.05fr_1fr] lg:items-center lg:pt-24 lg:pb-24">
           <div>
             <a
-              href={href("/overview/")}
+              href={releaseBadgeHref}
+              target={latestRelease ? "_blank" : undefined}
+              rel={latestRelease ? "noopener" : undefined}
               class="inline-flex items-center gap-2 rounded-full border border-border bg-card/70 px-3 py-1 text-xs font-medium text-muted-foreground no-underline transition-colors hover:border-border-strong hover:text-foreground"
             >
               <span class="size-1.5 rounded-full bg-brand" aria-hidden="true"></span>
-              Pre-release · Apache-2.0
+              {latestRelease ?? "Pre-release"} · Apache-2.0
             </a>
             <h1 class="az-title mt-6 text-foreground">
               Reach any overlay network.
@@ -463,8 +475,17 @@ const targets = [
             <div class="max-w-2xl">
               <h2 class="az-h2">Start with one Cell</h2>
               <p class="mt-3 text-[0.9375rem] leading-relaxed text-muted-foreground">
-                Pre-release software (<code class="font-mono text-xs">v0.1.0</code> scope). Read the
-                threat model and deployment guide before putting cells in a DMZ.
+                {latestRelease ? (
+                  <>
+                    Latest release <code class="font-mono text-xs">{latestRelease}</code>. Read the
+                    threat model and deployment guide before putting cells in a DMZ.
+                  </>
+                ) : (
+                  <>
+                    Pre-release software. Read the threat model and deployment guide before putting
+                    cells in a DMZ.
+                  </>
+                )}
               </p>
             </div>
             <div class="flex shrink-0 flex-wrap gap-3">

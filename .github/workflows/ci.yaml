@@ -141,6 +141,8 @@ jobs:
         working-directory: website
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-tags: true
       - uses: pnpm/action-setup@v4
         with:
           version: 10
