@@ -6,7 +6,7 @@ require (
 	github.com/caddyserver/certmagic v0.21.3
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/distribution/reference v0.6.0
-	github.com/netbirdio/netbird v0.85.2
+	github.com/netbirdio/netbird v0.86.1
 	github.com/prometheus/client_golang v1.24.1
 	github.com/quic-go/quic-go v0.64.0
 	github.com/spf13/cobra v1.10.2
@@ -148,7 +148,7 @@ require (
 	github.com/pion/turn/v4 v4.1.1 // indirect
 	github.com/pires/go-proxyproto v0.15.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
-	github.com/pkg/sftp v1.13.11 // indirect
+	github.com/pkg/sftp v1.13.13 // indirect
 	github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/common v0.71.0 // indirect
