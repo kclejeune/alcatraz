@@ -25,7 +25,7 @@
             pname = "alcatraz";
             inherit version;
             src = self;
-            vendorHash = "sha256-7wIX8ajY/zqtdQfaHPUc2bGpwtTyQ+NbmmxCe4zwcRM=";
+            vendorHash = "sha256-P9lZoUgWNiJ9KTRIExVZIrrVKU/Wp2lVGJHff+XqUDI=";
             subPackages = [
               "cmd/alcatraz"
               "cmd/cell"
