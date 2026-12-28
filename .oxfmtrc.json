@@ -1,0 +1,25 @@
+{
+  "printWidth": 100,
+  "proseWrap": "preserve",
+  "ignorePatterns": [
+    "build/**",
+    "internal/ui/dist/**",
+    "ui/.svelte-kit/**",
+    "ui/src/lib/*.fixture.ts",
+    "website/.astro/**",
+    "website/.nimbus/**",
+    "website/.wrangler/**",
+    "website/dist/**",
+    "website/src/components/ui/**",
+    "**/node_modules/**",
+    "**/pnpm-lock.yaml",
+    "schema/**",
+    "deploy/kubernetes/crd/**",
+    "deploy/kubernetes/helm/**/crds/**",
+    "deploy/kubernetes/helm/**/templates/**",
+    "docs/reference/cli.md",
+    "go.sum",
+    "flake.lock",
+    ".dagger/**"
+  ]
+}

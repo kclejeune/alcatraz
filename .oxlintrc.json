@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "no-unused-vars": [
+      "error",
+      {
+        "varsIgnorePattern": "^_",
+        "argsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_",
+        "ignoreRestSiblings": true
+      }
+    ]
+  },
+  "ignorePatterns": [
+    "build/**",
+    "internal/ui/dist/**",
+    "ui/.svelte-kit/**",
+    "ui/src/lib/*.fixture.ts",
+    "website/.astro/**",
+    "website/.nimbus/**",
+    "website/.wrangler/**",
+    "website/dist/**",
+    "website/src/components/ui/**",
+    "**/node_modules/**"
+  ]
+}

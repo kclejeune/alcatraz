@@ -394,7 +394,91 @@ type Ci {
   }
 
   """
-  Type-check, build, and link-check the Astro documentation website.
+  Node 24 container with pinned oxfmt and oxlint for fast JS/TS/Svelte/Astro/docs checks.
+  """
+  let oxBase: Container! {
+    container
+      .from("node:24-alpine")
+      .withExec(["npm", "install", "-g", "oxfmt@0.85.0", "oxlint@1.100.0"])
+  }
+
+  """
+  Check formatting of Markdown, JS/TS, Svelte, Astro, CSS, JSON, and YAML with oxfmt.
+  """
+  pub oxfmt(ws: Workspace!): Void @check {
+    let files = ws.directory(
+      "/",
+      exclude: [
+        ".git",
+        ".dagger/**",
+        "build/**",
+        "internal/ui/dist/**",
+        "ui/.svelte-kit/**",
+        "ui/node_modules/**",
+        "ui/src/lib/*.fixture.ts",
+        "website/.astro/**",
+        "website/.nimbus/**",
+        "website/.wrangler/**",
+        "website/dist/**",
+        "website/node_modules/**",
+        "website/src/components/ui/**",
+        "schema/**",
+        "deploy/kubernetes/crd/**",
+        "deploy/kubernetes/helm/**/crds/**",
+        "deploy/kubernetes/helm/**/templates/**",
+        "deploy/compose/secrets/**",
+        "secrets/**",
+        "state/**",
+        "docs/reference/cli.md",
+        "**/.env",
+        "**/.env.*",
+        "**/.dev.vars",
+        "**/.dev.vars.*",
+      ],
+      gitignore: true,
+    )
+    oxBase
+      .withWorkdir("/src")
+      .withMountedDirectory("/src", files)
+      .withExec(["oxfmt", "--check", "."])
+      .sync
+    null
+  }
+
+  """
+  Lint UI and website JS/TS/Svelte/Astro sources with oxlint.
+  """
+  pub oxlint(ws: Workspace!): Void @check {
+    let files = ws.directory(
+      "/",
+      include: [".oxlintrc.json", "ui/**", "website/**"],
+      exclude: [
+        "ui/.svelte-kit/**",
+        "ui/node_modules/**",
+        "ui/src/lib/*.fixture.ts",
+        "website/.astro/**",
+        "website/.nimbus/**",
+        "website/.wrangler/**",
+        "website/dist/**",
+        "website/node_modules/**",
+        "website/src/components/ui/**",
+        "**/.env",
+        "**/.env.*",
+        "**/.dev.vars",
+        "**/.dev.vars.*",
+      ],
+      gitignore: true,
+    )
+    oxBase
+      .withWorkdir("/src")
+      .withMountedDirectory("/src", files)
+      .withExec(["oxlint", "--deny-warnings", "ui", "website"])
+      .sync
+    null
+  }
+
+  """
+  Type-check, build, lint with nimbus-docs, and link-check the Astro documentation website.
   """
   pub website(ws: Workspace!): Void @check {
     let manifests = ws.directory(
@@ -443,6 +527,8 @@ type Ci {
       .withEnvVariable("ALCATRAZ_RELEASE_TAG", releaseTag)
       .withExec(["pnpm", "run", "typecheck"])
       .withExec(["pnpm", "run", "build"])
+      .withExec(["pnpm", "run", "check"])
+      .withExec(["pnpm", "run", "lint:docs"])
       .withExec(["python3", "../test/check-docs.py", "--site", "dist"])
       .sync
     null
@@ -457,7 +543,8 @@ type Ci {
       include: [
         "deploy/compose/docker-compose.yaml",
         "deploy/compose/cells/**",
-        "deploy/kubernetes/helm/alcatraz-cell/**",
+        "deploy/kubernetes/crd/alcatraz.kclj.io_cells.yaml",
+        "deploy/kubernetes/helm/alcatraz/**",
         "deploy/kubernetes/kustomize/**",
       ],
       exclude: ["deploy/compose/secrets/**"],
@@ -481,14 +568,41 @@ type Ci {
         "-eu",
         "-c",
         ```sh
-        helm lint deploy/kubernetes/helm/alcatraz-cell
-        chart=deploy/kubernetes/helm/alcatraz-cell
-        helm template test "$chart" --set cell.persistent=true > /tmp/shared.yaml
+        diff -u deploy/kubernetes/crd/alcatraz.kclj.io_cells.yaml deploy/kubernetes/helm/alcatraz/crds/alcatraz.kclj.io_cells.yaml
+        chart=deploy/kubernetes/helm/alcatraz
+        helm lint "$chart"
+
+        # Default unified release: watched namespace is retained, --image matches controller image.
+        helm template alcatraz "$chart" > /tmp/unified.yaml
+        grep -qx 'kind: Deployment' /tmp/unified.yaml
+        grep -qx 'kind: ValidatingAdmissionPolicy' /tmp/unified.yaml
+        grep -q 'helm.sh/resource-policy: keep' /tmp/unified.yaml
+        grep -q -- '--image=ghcr.io/kclejeune/alcatraz:v0.1.1' /tmp/unified.yaml
+
+        # Unified release with persistent cell: no duplicate Namespace manifest.
+        helm template alcatraz "$chart" --set cells.test.persistent=true --set cells.test.createNamespace=true > /tmp/shared.yaml
         grep -qx 'kind: PersistentVolumeClaim' /tmp/shared.yaml
-        if grep -qx 'kind: Namespace' /tmp/shared.yaml; then exit 1; fi
-        helm template test "$chart" --set cell.createNamespace=true,cell.persistent=true > /tmp/dedicated.yaml
+        test "$(grep -c 'name: "alcatraz-cells"$' /tmp/shared.yaml)" = 1
+
+        # Split per-cell release: zero cluster-level resources, namespace + PVC retained.
+        helm template test "$chart" --set warden.enabled=false,admissionPolicy.enabled=false,cells.test.namespace=dedicated,cells.test.createNamespace=true,cells.test.persistent=true > /tmp/dedicated.yaml
         grep -qx 'kind: Namespace' /tmp/dedicated.yaml
+        if grep -qx 'kind: Deployment' /tmp/dedicated.yaml; then exit 1; fi
+        if grep -qx 'kind: ValidatingAdmissionPolicy' /tmp/dedicated.yaml; then exit 1; fi
         test "$(grep -c 'helm.sh/resource-policy: keep' /tmp/dedicated.yaml)" = 2
+
+        # Validation guards: duplicate namespaces, empty list, controller overlap, digest pin, unwatched cell ns.
+        if helm template bad "$chart" --set 'warden.namespaces={a,b,a}' >/dev/null 2>&1; then exit 1; fi
+        if helm template bad "$chart" --set 'warden.namespaces={}' >/dev/null 2>&1; then exit 1; fi
+        if helm template bad "$chart" --set warden.namespace=b --set 'warden.namespaces={a,b}' >/dev/null 2>&1; then exit 1; fi
+        if helm template bad "$chart" --set warden.requireImageDigest=true >/dev/null 2>&1; then exit 1; fi
+        if helm template bad "$chart" --set 'warden.namespaces={a,b}' --set cells.test.persistent=true >/dev/null 2>&1; then exit 1; fi
+        if helm template bad "$chart" --set 'warden.namespaces={a}' --set cells.test.namespace=other --set cells.test.persistent=true >/dev/null 2>&1; then exit 1; fi
+
+        # Quote safety: YAML boolean-like cell names stay quoted strings.
+        helm template yes "$chart" --set warden.enabled=false,admissionPolicy.enabled=false,cells.yes.namespace=dedicated,cells.yes.persistent=true > /tmp/yes.yaml
+        grep -q 'alcatraz.kclj.io/cell: "yes"' /tmp/yes.yaml
+
         docker compose -f deploy/compose/docker-compose.yaml config --quiet
         kubectl kustomize deploy/kubernetes/kustomize >/dev/null
         ```,
