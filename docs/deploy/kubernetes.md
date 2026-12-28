@@ -3,11 +3,6 @@
 Deploy Alcatraz cells on Kubernetes using the `alcatraz.kclj.io/v1alpha1` `Cell`
 CustomResourceDefinition (CRD) and the `warden` controller.
 
-Configure `spec.health` and allow the kubelet probe source CIDR so `warden` can report a runtime
-`Ready` condition. Without a health endpoint, an available `Deployment` reports `Unverified` and
-`Ready` stays `False`. `warden` waits for observed scale-down before reporting `Disabled` or
-`Expired`. Check `status.conditions[].message` for reconciliation errors and recovery steps.
-
 ## Architecture
 
 ```mermaid
@@ -42,8 +37,8 @@ kubectl apply -f deploy/kubernetes/crd/alcatraz.kclj.io_cells.yaml
 kubectl apply -f deploy/kubernetes/admission/validating-admission-policy.yaml
 ```
 
-The admission policy checks driver choice, isolation, route presence, WireGuard prefix bounds
-and CrowdSec availability. Warden applies the same semantic checks as the CLI.
+The admission policy checks driver choice, isolation, route presence, WireGuard prefix bounds,
+and CrowdSec availability. `warden` runs the same semantic checks as the CLI.
 
 ## 2. Deploy `warden`
 
@@ -53,10 +48,11 @@ Deploy the controller and its RBAC manifests via kustomize:
 kubectl apply -k deploy/kubernetes/kustomize
 ```
 
-The supplied Role, RoleBinding and controller watch `alcatraz-cells`. This example uses that
-namespace for one cell. For another namespace, provision its Role and RoleBinding and add it
-to `--namespaces`. Before release, build and load both images into the cluster and override
-the controller image and `--image` with the corresponding local tags.
+The supplied `Role`, `RoleBinding`, and controller watch `alcatraz-cells`. To add another
+namespace, provision its `Role` and `RoleBinding` and include it in `--namespaces`. Pass
+`--require-image-digest` with a full `@sha256:` image digest to enforce immutable cell images.
+Before release, build and load both images into the cluster and override the controller image and
+`--image` with the corresponding local tags.
 
 ## 3. Create Secrets and apply a `Cell`
 
@@ -113,27 +109,32 @@ For every `Cell`, `warden` creates and maintains:
 - **`ServiceAccount`:** `automountServiceAccountToken: false`.
 - **`Deployment`:** `runAsNonRoot: true`, UID `65532`, `readOnlyRootFilesystem: true`,
   `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `seccompProfile.type:
-  RuntimeDefault`, projected Secret volumes mounted read-only, and a writable state mount.
-- **`Service`** exposes declared route ports (TCP and UDP for `udp` or `http3: true` routes).
-  The data Service uses `alcatraz-<cell>`. The Admin UI gets a separate `alcui-<cell>` Service
-  that defaults to `ClusterIP`. Configure publication independently through `spec.ui.exposure`.
-  Names exceeding 63 characters use a role-specific prefix and a hash of the Cell name.
-  During upgrades, point UI ingress and DNS at the dedicated Service. If an earlier preview
-  created `alcatraz-<cell>-ui`, verify ownership before retiring it because that name can
-  belong to another Cell. Warden checks management labels and the Cell UID before modifying
-  Services. Existing data Services with matching warden labels acquire a UID on reconciliation.
-  The `spec.oidcClients` secret references are projected into the Cell pod. Restart it after
-  credential rotation. Use `--require-image-digest` with a complete SHA-256 image digest.
+  RuntimeDefault`, projected Secret volumes mounted read-only (including `spec.oidcClients`
+  references; restart the pod after rotating projected secrets), and a writable state mount.
+- **`Service`:** exposes declared route ports (TCP and UDP for `udp` or `http3: true` routes) as
+  `alcatraz-<cell>`, and exposes the Admin UI on a separate `alcui-<cell>` Service defaulting to
+  `ClusterIP` (governed independently by `spec.ui.exposure`). Names exceeding 63 characters use a
+  role-specific prefix and a hash of the `Cell` name. `warden` verifies management labels and the
+  `Cell` UID before modifying Services (existing data Services with matching `warden` labels
+  acquire a UID on reconciliation). When upgrading from earlier previews that created
+  `alcatraz-<cell>-ui`, point UI ingress and DNS at `alcui-<cell>` and verify ownership before
+  retiring the old Service.
 - **`NetworkPolicy`:** default-deny ingress except from `sources.cidrs` on declared route ports
   (and `health`/`metrics` CIDRs on their ports), plus egress blocking RFC 1918, CGNAT, and
   `169.254.0.0/16`.
+- **Status conditions:** configure `spec.health` and allow the kubelet probe source CIDR so
+  `warden` can report `Ready=True`; without a health endpoint, an available `Deployment` reports
+  `Unverified` and `Ready` stays `False`. `warden` waits for observed scale-down before reporting
+  `Disabled` or `Expired`. Inspect `status.conditions[].message` for reconciliation errors and
+  recovery steps.
 
-## Persistent teardown and offline rendering
+## Lifecycle and offline rendering
 
-For persistent cells, create a writable ReadWriteOnce PVC named `alcatraz-<cell>-state`
-before submitting the Cell. The per-cell prerequisites chart can create it with
-`cell.persistent=true`. Use the existing namespace from step 2. For example, before
-applying a persistent `partner-ts` Cell, run
+### Persistent storage and teardown
+
+For persistent cells, create a writable `ReadWriteOnce` PVC named `alcatraz-<cell>-state` before
+applying the `Cell`. The per-cell prerequisites chart can create it with `cell.persistent=true`
+in the namespace from step 2:
 
 ```sh
 helm upgrade --install partner-ts deploy/kubernetes/helm/alcatraz-cell \
@@ -141,31 +142,32 @@ helm upgrade --install partner-ts deploy/kubernetes/helm/alcatraz-cell \
   --set cell.persistent=true --set cell.stateSize=1Gi
 ```
 
-Only set `cell.createNamespace=true` for a new dedicated namespace. Configure Warden's
-watch and RBAC for it as described in step 2. Helm retains both the optional namespace
-and the PVC on uninstall. Deleting a namespace also deletes claims inside it.
+Set `cell.createNamespace=true` only for a new dedicated namespace, and configure `warden`'s watch
+list and RBAC for it as in step 2. Helm retains the optional namespace and PVC on uninstall;
+deleting a namespace deletes claims inside it.
 
-Warden mounts the claim at
-`/var/lib/alcatraz` with fsGroup 65532. Retain it through deregistration and dispose
-of it separately. Never mount an active identity into two running cells.
+- **PVC mounting:** `warden` mounts the claim at `/var/lib/alcatraz` with `fsGroup: 65532`. Retain
+  the PVC through deregistration, dispose of it separately, and never mount an active identity
+  into two running cells.
+- **Finalizer teardown:** deleting a persistent `Cell` scales the `Deployment` to `0`, waits for
+  pods to terminate, runs a one-shot `Job` executing `cell deregister` against the PVC, records
+  the completed `Job` against the `Cell` UID, and removes the finalizer.
+- **Failed delete recovery:** inspect the `Degraded` condition and `Job` logs, fix missing inputs,
+  and delete only the failed deregister `Job` (keeping the finalizer intact) so `warden` retries.
 
-For a failed delete, read the Degraded condition and Job logs, correct missing inputs,
-then remove only the failed deregister Job so Warden retries. A successful Job is recorded
-against the Cell UID before cleanup. Keep the finalizer in place.
+### Ephemeral renewal
 
-For live ephemeral renewal set the `alcatraz.kclj.io/renew-until` annotation to an absolute
-RFC3339 deadline. Confirm `status.expiresAt` and the new Ready generation. Remove the
-annotation when switching back to persistent mode. An offline render requires an absolute
-deadline so replacing a pod cannot restart the TTL.
+To extend a live ephemeral `Cell`, set the `alcatraz.kclj.io/renew-until` annotation to an
+absolute RFC3339 deadline, then confirm `status.expiresAt` and the new `Ready` generation. Remove
+the annotation when switching back to persistent mode.
 
+### Offline rendering
 
-- When a persistent `Cell` is deleted, `warden`'s finalizer scales the Deployment to `0` and
-  launches a one-shot `Job` running `cell deregister` against the cell's PVC before releasing the
-  finalizer.
-- For GitOps workflows that do not run a live controller, generate the exact same manifests
-  offline:
+For GitOps workflows that do not run a live controller, render the same manifests offline.
+Ephemeral cells require an absolute `--expires-at` deadline so pod replacement cannot reset the
+TTL:
 
-  ```sh
-  warden render --config ./cell.yaml --namespace alcatraz-cells --expires-at "$DEADLINE" > manifests.yaml
-  warden render --config ./persistent.yaml --namespace alcatraz-cells --deregister-job > teardown-job.yaml
-  ```
+```sh
+warden render --config ./cell.yaml --namespace alcatraz-cells --expires-at "$DEADLINE" > manifests.yaml
+warden render --config ./persistent.yaml --namespace alcatraz-cells --deregister-job > teardown-job.yaml
+```

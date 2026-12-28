@@ -65,7 +65,7 @@ prefix-checked dialing constrains outbound overlay traffic.*
 - **Vectors:** inbound TCP or UDP connections to the cell's overlay address, Tailscale PeerAPI
   or SSH exposure, advertised subnet routes, or exit nodes.
 - **Controls:**
-  - Every overlay runs in userspace netstack with no TUN device, no kernel routes, and no
+  - Every overlay runs in a userspace netstack without a TUN device, kernel routes, or
     `CAP_NET_ADMIN`.
   - Dialer cells bind no overlay listeners.
   - `tailscale` sets `ShieldsUp=true`, `RouteAll=false`, and clears exit nodes via `EditPrefs`;

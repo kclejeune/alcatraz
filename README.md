@@ -13,11 +13,6 @@ into the trusted network.
 - [Compare `dialer` (default) and `overlay-listener` traffic flows](docs/security/networking.md).
   A cell never routes between overlays.
 
-> [!WARNING]
-> Alcatraz has no tagged release yet. The `alcatraz.kclj.io/v1alpha1` schema, CLI flags, and
-> deployment manifests may change before `v0.1.0`. See [ROADMAP.md](ROADMAP.md) for current
-> status.
-
 ## Isolation model
 
 Joining a shared or third-party overlay normally requires installing a daemon on an internal host,
@@ -28,16 +23,17 @@ out of your private network. Alcatraz removes the host network stack from the ov
   the overlay. In the default `dialer` role, overlay peers cannot connect in, and cells cannot
   initiate connections to each other or back into the trusted network.
 - **Userspace-only networking:** every overlay runs inside the `cell` Go process via userspace
-  netstack. Host routing tables stay untouched, with no TUN devices and no Linux capabilities.
+  netstack. Host routing tables stay untouched, without TUN devices or Linux capabilities.
 - **Declared upstreams only:** Alcatraz has no SOCKS5 or HTTP `CONNECT` proxy mode. A cell dials
   only the host and port declared on a route and rejects resolved IPs outside the overlay's
   declared prefixes.
 - **One cell per overlay:** each overlay gets its own OS process, credentials, and identity so
   compromising or misconfiguring one overlay cannot cross-tunnel into another.
-- **Explicit authentication and clean teardown:** every route declares `auth.inbound.mode`
-  alongside source CIDR allowlists, and credential-injecting routes reject unauthenticated inbound
-  modes unless `allowUnauthenticated: true` is set. Persistent cells keep identity across restarts
-  (`Close()`); ephemeral cells deregister on shutdown or TTL expiry (`Deregister()`).
+- **Explicit authentication:** every route declares `auth.inbound.mode` alongside source CIDR
+  allowlists, and credential-injecting routes reject unauthenticated inbound modes unless
+  `allowUnauthenticated: true` is set.
+- **Bounded lifecycle:** persistent cells keep identity across restarts (`Close()`); ephemeral
+  cells deregister on shutdown or TTL expiry (`Deregister()`).
 
 ## Architecture
 
@@ -90,7 +86,7 @@ userspace, and `warden` reconciles Kubernetes manifests without carrying data-pl
 
 ## Off-host environment contract
 
-On-host controls fail if the cell host kernel is compromised. Every deployment must enforce four
+On-host controls fail if the cell host kernel is compromised. Every deployment must enforce these
 properties off-host:
 
 1. **One-way reachability:** stateful off-host rules let the trusted network open connections to

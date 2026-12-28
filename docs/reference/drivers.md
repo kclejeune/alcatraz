@@ -1,9 +1,10 @@
 # Overlay Drivers
 
 Every Alcatraz overlay driver runs in userspace inside the `cell` process and implements
-`internal/driver.Driver` with four guarantees:
+`internal/driver.Driver` with these guarantees:
 
-- **Zero kernel footprint:** no TUN device, no host routes, and no `CAP_NET_ADMIN`.
+- **Zero kernel footprint:** runs in userspace without a TUN device, host route changes, or
+  `CAP_NET_ADMIN`.
 - **Dialer by default:** drivers block inbound overlay traffic unless `spec.role: overlay-listener`
   is explicitly configured (supported on Tailscale and NetBird only).
 - **Overlay-only DNS:** `Resolve()` queries the overlay's resolver or static `hosts` map and
@@ -67,7 +68,7 @@ overlay:
 
 ## WireGuard (`driver: wireguard`)
 
-Uses `golang.zx2c4.com/wireguard` (`wireguard-go`) paired with `tun/netstack` in pure userspace:
+Uses `golang.zx2c4.com/wireguard` (`wireguard-go`) paired with `tun/netstack` in userspace:
 
 ```yaml
 overlay:

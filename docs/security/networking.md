@@ -98,7 +98,7 @@ DNS rebinding and host-resolver fallback paths.
 | Target | Ingress boundary | Egress boundary |
 | --- | --- | --- |
 | **Kubernetes** | `NetworkPolicy` allows only declared route, health, metrics, and UI ports from `sources.cidrs`. Admin UI uses a separate internal Service (`alcui-<cell>`) independent from `spec.exposure`. | `NetworkPolicy` allows DNS (`UDP/TCP 53`) only to `kube-system` and public internet `0.0.0.0/0` / `::/0` minus RFC 1918, CGNAT, loopback, and metadata ranges. `warden` enables `--require-egress-filter` and bounded container/emptyDir limits by default. |
-| **Docker Compose** | Published ports bind strictly to the host DMZ IP (never `0.0.0.0`). | Use `deploy/compose/up.sh` to atomically install and verify `deploy/compose/docker-user.nft` (`br-alcatraz-*` `forward` and `input` chains) before starting Compose. |
+| **Docker Compose** | Published ports bind strictly to the host DMZ IP (never `0.0.0.0`). | Use `deploy/compose/up.sh` (requires Python 3 and `nftables` with `destroy table` support) to atomically install and verify `deploy/compose/docker-user.nft` (`br-alcatraz-*` `forward` and `input` chains) before starting Compose. |
 | **NixOS** | `openFirewall` rules scope declared proxy routes and Admin UI to their bind addresses and source CIDRs. Health and metrics stay closed at the host firewall unless `openObservabilityFirewall` is enabled. | `systemd` `IPAddressDeny`, `alcatraz.slice` `nftables` egress chain, `--require-egress-filter`, and `MemoryMax`/`TasksMax` caps. |
 | **Edge Proxy (Path A)** | Caddy, Traefik, nginx, or Gateway API terminates public TLS, WAF, or DNS-01 and forwards via mTLS (`trustedHeader`) or L4 PROXY Protocol v2 (`trustedProxies`). `trustedHeader.from.cidrs` verifies the transport proxy peer IP even under PROXY v2; common client-controlled identity and forwarding headers (`Remote-User`, `X-Forwarded-*`, `X-Real-IP`, `Forwarded`) are stripped before forwarding upstream. | See [Reverse Proxy Integration](../deploy/reverse-proxies.md) for full configs. |
 
@@ -108,28 +108,27 @@ Static controls in `cell` and `warden` do not replace live environment verificat
 exposing a cell or Fleet listener to untrusted networks:
 
 1. **Off-host DMZ firewall and egress canaries:** run `deploy/scripts/verify-egress-canary.sh`
-   against known-listening private RFC 1918, IPv6 ULA/link-local, cloud metadata, and unauthorized
-   DNS targets from the deployed cell network namespace (or pass `--egress-canary` to
-   `cell --require-egress-filter`). The script requires Python 3, literal IP endpoints, and a
-   known-reachable TCP destination supplied with `--control IP:PORT` (plus `--private-canary IP:PORT`,
-   `--ipv6-canary [IP]:PORT`, and `--dns-canary IP:53`, which checks both TCP and UDP). First
-   confirm each canary is listening from an authorized network; a timeout alone does not prove
-   firewall enforcement. Confirm the off-host stateful DMZ firewall independently blocks DMZ-to-LAN
-   initiation. Ad-hoc `cell up` units deny link-local and known metadata IPs and run startup probes;
-   apply the full private-range firewall policy separately. Compose installation requires Python 3
-   and `nftables` with `destroy table` support. Configure a runtime health probe against the Cell
-   health endpoint when deploying distroless images.
-2. **Kubernetes CNI and Service NAT behavior:** confirm the active CNI enforces egress
+   from the deployed cell network namespace (or pass `--egress-canary` to
+   `cell --require-egress-filter`). The script requires Python 3, literal IP endpoints, a
+   known-reachable TCP destination via `--control IP:PORT`, and targets for
+   `--private-canary IP:PORT`, `--ipv6-canary [IP]:PORT`, and `--dns-canary IP:53` (checks TCP
+   and UDP). Confirm each canary is listening from an authorized network first; a timeout alone
+   does not prove firewall enforcement. Verify independently that the off-host stateful firewall
+   blocks DMZ-to-LAN initiation, and apply full private-range egress rules separately when using
+   ad-hoc `cell up` units (which deny only link-local and metadata IPs).
+2. **Runtime health probes:** configure a runtime health probe against the `Cell` health endpoint
+   when deploying distroless images.
+3. **Kubernetes CNI and Service NAT behavior:** confirm the active CNI enforces egress
    `NetworkPolicy` (both IPv4 and IPv6) and preserves expected client source IPs
    (`externalTrafficPolicy: Local` or PROXY v2). Isolate high-risk cells on dedicated worker
    nodes.
-3. **Overlay peer isolation across restarts:** run the live driver conformance suites
+4. **Overlay peer isolation across restarts:** run the live driver conformance suites
    (`test/conformance/run-headscale.sh`, `test/conformance/run-netbird.sh`, WireGuard) and confirm
    peer port scans stay blocked immediately across persistent restarts.
-4. **Artifact provenance and image digests:** verify cosign signatures on release container
+5. **Artifact provenance and image digests:** verify cosign signatures on release container
    digests, pin `warden` and `--image` to immutable `@sha256:` digests, and pass
    `--require-image-digest` to `warden run`.
-5. **External security testing:** perform an independent penetration test against the deployed
+6. **External security testing:** perform an independent penetration test against the deployed
    topology (including reverse-proxy header handling, slow-request limits, and OIDC/MFA flows).
 
 See [System Architecture](architecture.md) for internal `cell` and `warden` design and the
