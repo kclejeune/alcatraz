@@ -1,0 +1,9 @@
+apiVersion: v2
+name: alcatraz
+description: Unified Helm chart for Alcatraz warden controller, admission policy, and per-cell prerequisites
+type: application
+version: 0.1.1
+appVersion: "v0.1.1"
+home: https://alcatraz.kclj.io
+sources:
+  - https://github.com/kclejeune/alcatraz

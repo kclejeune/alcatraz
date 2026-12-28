@@ -3,7 +3,7 @@ name: Release
 # Publishes release artifacts for every vX.Y.Z tag:
 #   - alcatraz binary + checksums (GoReleaser -> GitHub Release)
 #   - multi-arch alcatraz container image (GHCR + cosign)
-#   - alcatraz-cell per-cell prerequisites Helm chart (oci://ghcr.io/<owner>/charts)
+#   - alcatraz unified Helm chart (oci://ghcr.io/<owner>/charts)
 
 on:
   push:
@@ -135,8 +135,8 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GHCR_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Package and push per-cell prerequisites chart
+      - name: Package and push unified Helm chart
         run: |
           version="${GITHUB_REF_NAME#v}"
-          helm package deploy/kubernetes/helm/alcatraz-cell --version "$version" --app-version "$GITHUB_REF_NAME"
-          helm push "alcatraz-cell-${version}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
+          helm package deploy/kubernetes/helm/alcatraz --version "$version" --app-version "$GITHUB_REF_NAME"
+          helm push "alcatraz-${version}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"

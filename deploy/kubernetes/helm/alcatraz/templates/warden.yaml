@@ -1,0 +1,76 @@
+{{- if .Values.warden.enabled }}
+{{- include "alcatraz.validateWarden" . }}
+{{- $cellImg := include "alcatraz.cellImage" . }}
+{{- if .Values.warden.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.warden.namespace | quote }}
+  labels:
+    {{- include "alcatraz.labels" . | nindent 4 }}
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.warden.serviceAccountName | quote }}
+  namespace: {{ .Values.warden.namespace | quote }}
+  labels:
+    app.kubernetes.io/name: alcatraz-warden
+    {{- include "alcatraz.labels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alcatraz-warden
+  namespace: {{ .Values.warden.namespace | quote }}
+  labels:
+    app.kubernetes.io/name: alcatraz-warden
+    {{- include "alcatraz.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alcatraz-warden
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: alcatraz-warden
+        app.kubernetes.io/part-of: alcatraz
+    spec:
+      serviceAccountName: {{ .Values.warden.serviceAccountName | quote }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: warden
+          image: {{ include "alcatraz.wardenImage" . | quote }}
+          imagePullPolicy: {{ .Values.warden.image.pullPolicy | quote }}
+          args:
+            - warden
+            - run
+            - {{ printf "--namespaces=%s" (join "," .Values.warden.namespaces) | quote }}
+            - {{ printf "--image=%s" $cellImg | quote }}
+            {{- if .Values.warden.requireImageDigest }}
+            - --require-image-digest
+            {{- end }}
+            {{- range .Values.warden.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.warden.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+{{- end }}

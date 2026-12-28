@@ -1,0 +1,69 @@
+{{- if .Values.warden.enabled }}
+{{- include "alcatraz.validateWarden" . }}
+# Warden holds zero cluster-wide workload or Secret permissions.
+# Workload and Cell permissions are scoped strictly to watched Cell namespaces.
+{{- $root := . }}
+{{- range $i, $ns := .Values.warden.namespaces }}
+{{- if gt $i 0 }}
+---
+{{- end }}
+{{- if $root.Values.warden.createWatchedNamespaces }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns | quote }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+    {{- include "alcatraz.labels" $root | nindent 4 }}
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: alcatraz-warden
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: alcatraz-warden
+    {{- include "alcatraz.labels" $root | nindent 4 }}
+rules:
+  - apiGroups: ["alcatraz.kclj.io"]
+    resources: ["cells", "cells/status"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps", "serviceaccounts", "services"]
+    verbs: ["get", "create", "patch", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "create", "patch", "update", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "create", "patch", "update", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "create", "patch", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: alcatraz-warden
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: alcatraz-warden
+    {{- include "alcatraz.labels" $root | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $root.Values.warden.serviceAccountName | quote }}
+    namespace: {{ $root.Values.warden.namespace | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: alcatraz-warden
+{{- end }}
+{{- end }}

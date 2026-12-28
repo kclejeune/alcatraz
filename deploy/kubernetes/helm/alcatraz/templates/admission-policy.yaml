@@ -1,0 +1,84 @@
+{{- if .Values.admissionPolicy.enabled }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: alcatraz-cell-policy
+  labels:
+    {{- include "alcatraz.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["alcatraz.kclj.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["cells"]
+  validations:
+    - expression: "!has(object.spec.isolation) || object.spec.isolation == 'default'"
+      message: "Only userspace isolation ('default') is supported in MVP"
+    - expression: "object.spec.overlay.driver in ['tailscale', 'wireguard', 'netbird']"
+      message: "Overlay driver must be one of tailscale, wireguard, or netbird"
+    - expression: "size(object.spec.routes) > 0"
+      message: "Cell must declare at least one route"
+    - expression: >-
+        object.spec.overlay.driver != 'wireguard' ||
+        !has(object.spec.overlay.wireguard) ||
+        !has(object.spec.overlay.wireguard.peers) ||
+        object.spec.overlay.wireguard.peers.all(p,
+          !has(p.allowedIPs) ||
+          p.allowedIPs.all(ip, !ip.endsWith('/0') && !ip.endsWith('/1'))
+        )
+      message: "WireGuard peer allowedIPs must not contain default or split-default routes (/0 or /1)"
+    - expression: >-
+        (!has(object.spec.sources) || !has(object.spec.sources.crowdsec)) &&
+        object.spec.routes.all(r, !has(r.sources) || !has(r.sources.crowdsec))
+      message: "CrowdSec LAPI bouncers are blocked by default admission policy to prevent arbitrary secret exfiltration to untrusted LAPI URLs; customize this policy to allowlist your LAPI URL and secret name if needed"
+    - expression: >-
+        object.spec.routes.all(r,
+          !has(r.auth.inbound.oidc) || !has(r.auth.inbound.oidc.clientRef) ||
+          (has(object.spec.oidcClients) && r.auth.inbound.oidc.clientRef in object.spec.oidcClients)
+        ) &&
+        (!has(object.spec.ui) || !has(object.spec.ui.auth) || !has(object.spec.ui.auth.oidc) ||
+          !has(object.spec.ui.auth.oidc.clientRef) ||
+          (has(object.spec.oidcClients) && object.spec.ui.auth.oidc.clientRef in object.spec.oidcClients))
+      message: "OIDC clientRef must name a configured spec.oidcClients entry"
+    - expression: >-
+        !has(object.spec.telemetry) ||
+        !has(object.spec.telemetry.otlp) ||
+        !has(object.spec.telemetry.otlp.insecure) ||
+        !object.spec.telemetry.otlp.insecure ||
+        (
+          has(object.spec.telemetry.otlp.endpoint) &&
+          (
+            object.spec.telemetry.otlp.endpoint.startsWith('127.0.0.1:') ||
+            object.spec.telemetry.otlp.endpoint.startsWith('localhost:') ||
+            object.spec.telemetry.otlp.endpoint.startsWith('[::1]:')
+          )
+        )
+      message: "Insecure OTLP telemetry export is only allowed for loopback collectors; use TLS for off-host endpoints"
+    - expression: >-
+        !has(object.spec.ui) ||
+        !has(object.spec.ui.mode) ||
+        !(object.spec.ui.mode in ['toggle', 'routes', 'networks', 'admin']) ||
+        (
+          (!has(object.spec.ui.exposure) || !has(object.spec.ui.exposure.serviceType) || !(object.spec.ui.exposure.serviceType in ['LoadBalancer', 'NodePort'])) &&
+          (!has(object.spec.ui.sources) || !has(object.spec.ui.sources.cidrs) || !object.spec.ui.sources.cidrs.exists(c, c == '0.0.0.0/0' || c == '::/0'))
+        ) ||
+        (
+          has(object.spec.ui.auth) &&
+          object.spec.ui.auth.mode != 'none' &&
+          has(object.spec.ui.acls) &&
+          size(object.spec.ui.acls) > 0
+        )
+      message: "Public mutating Admin UI deployments must use authenticated mode and explicit ACLs"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: alcatraz-cell-policy-binding
+  labels:
+    {{- include "alcatraz.labels" . | nindent 4 }}
+spec:
+  policyName: alcatraz-cell-policy
+  validationActions: ["Deny"]
+{{- end }}

@@ -16,8 +16,8 @@ flowchart TB
     Warden -->|"on persistent delete"| Job["Finalizer Job (cell deregister)"]
 ```
 
-*`warden` enforces admission and isolation primitives before pods start, carries no application
-traffic, and runs a deregister `Job` before releasing the finalizer on persistent cells.*
+_`warden` enforces admission and isolation primitives before pods start, carries no application
+traffic, and runs a deregister `Job` before releasing the finalizer on persistent cells._
 
 - **Namespace isolation:** place each untrusted overlay in its own dedicated namespace enforced
   with the Kubernetes `restricted` Pod Security Standard (`pod-security.kubernetes.io/enforce:
@@ -26,7 +26,36 @@ traffic, and runs a deregister `Job` before releasing the finalizer on persisten
 - **CNI requirement:** use a CNI plugin that enforces `NetworkPolicy` (such as Cilium or Calico)
   and pair it with off-host firewall rules if the cluster shares a VPC with trusted workloads.
 
-## 1. Install the CRD and admission policy
+## 1. Install `warden`, the CRD, and admission policy
+
+Choose **either** Helm or `kubectl`/Kustomize — do not mix both against the same cluster resources.
+
+### Option A: Helm (unified chart)
+
+Install the `cells.alcatraz.kclj.io` CRD, `ValidatingAdmissionPolicy`, `warden`, namespace-scoped
+RBAC, and optional per-cell prerequisites in one release:
+
+```sh
+helm upgrade --install alcatraz deploy/kubernetes/helm/alcatraz \
+  --set cells.partner-ts.namespace=alcatraz-cells \
+  --set cells.partner-ts.persistent=true \
+  --set cells.partner-ts.stateSize=1Gi
+```
+
+- **Image pinning (production):** `--image` defaults to the resolved controller image
+  (`warden.image`). In production, set `warden.image.digest="sha256:..."` and
+  `warden.requireImageDigest=true` (Helm fails at render time if the resolved cell image is not
+  digest-pinned).
+- **Namespace ownership:** Helm annotates watched namespaces and per-cell PVCs with
+  `helm.sh/resource-policy: keep` so uninstalling or shrinking `warden.namespaces` never deletes
+  persistent identity state. To manage watched namespaces outside Helm, set
+  `warden.createWatchedNamespaces=false`.
+- **Multi-team / split releases:** to manage per-cell prerequisites separately from `warden`,
+  deploy the cell release with `--skip-crds --set warden.enabled=false --set admissionPolicy.enabled=false`
+  and set `warden.createWatchedNamespaces=false` on the controller release if the cell release
+  creates that dedicated namespace.
+
+### Option B: `kubectl` and Kustomize
 
 Apply the `cells.alcatraz.kclj.io` CRD and `ValidatingAdmissionPolicy`:
 
@@ -38,9 +67,7 @@ kubectl apply -f deploy/kubernetes/admission/validating-admission-policy.yaml
 The admission policy checks driver choice, isolation, route presence, WireGuard prefix bounds,
 and CrowdSec availability. `warden` runs the same semantic checks as the CLI.
 
-## 2. Deploy `warden`
-
-Deploy the controller and its RBAC manifests via kustomize:
+Then deploy the controller and its RBAC manifests via kustomize:
 
 ```sh
 kubectl apply -k deploy/kubernetes/kustomize
@@ -56,10 +83,10 @@ kubectl apply -k deploy/kubernetes/kustomize
 - **Local testing:** build and load the image into the cluster, then override both the controller
   image and `--image` with the local tag.
 
-## 3. Create Secrets and apply a `Cell`
+## 2. Create Secrets and apply a `Cell`
 
-Kustomize creates `alcatraz-cells` with restricted Pod Security. Store overlay credentials
-and TLS keys as standard Kubernetes Secrets in that namespace.
+Both install paths create `alcatraz-cells` with restricted Pod Security by default. Store overlay
+credentials and TLS keys as standard Kubernetes Secrets in that namespace.
 
 ```sh
 kubectl -n alcatraz-cells create secret generic partner-ts-authkey \
@@ -143,19 +170,11 @@ For every `Cell`, `warden` creates and maintains:
 
 ### Persistent storage and teardown
 
-For persistent cells, create a writable `ReadWriteOnce` PVC named `alcatraz-<cell>-state` before
-applying the `Cell`. The per-cell prerequisites chart can create it with `cell.persistent=true`
-in the namespace from step 2:
-
-```sh
-helm upgrade --install partner-ts deploy/kubernetes/helm/alcatraz-cell \
-  --set cell.name=partner-ts --set cell.namespace=alcatraz-cells \
-  --set cell.persistent=true --set cell.stateSize=1Gi
-```
-
-Set `cell.createNamespace=true` only for a new dedicated namespace, and configure `warden`'s watch
-list and RBAC for it as in step 2. Helm retains the optional namespace and PVC on uninstall;
-deleting a namespace deletes claims inside it.
+Persistent cells expect a writable `ReadWriteOnce` PVC named `alcatraz-<cell>-state` in the cell's
+namespace (created by the unified Helm chart when `cells.<name>.persistent=true`, or manually if
+using Kustomize). Delete persistent `Cell` resources **before** uninstalling `warden` so finalizer
+deregistration Jobs can run; Helm retains watched namespaces and PVCs on uninstall
+(`helm.sh/resource-policy: keep`), and deleting a namespace removes claims inside it.
 
 - **PVC mounting:** `warden` mounts the claim at `/var/lib/alcatraz` with `fsGroup: 65532`. Retain
   the PVC through deregistration, dispose of it separately, and never mount an active identity

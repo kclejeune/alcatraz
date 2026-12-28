@@ -1,0 +1,48 @@
+warden:
+  # Install the warden controller, ServiceAccount, and namespace-scoped RBAC.
+  # Set to false for per-cell prerequisite releases managed separately from warden.
+  enabled: true
+  namespace: alcatraz-system
+  createNamespace: true
+  serviceAccountName: alcatraz-warden
+  image:
+    repository: ghcr.io/kclejeune/alcatraz
+    # Defaults to Chart.appVersion when empty.
+    tag: ""
+    # Pin an immutable digest in production (e.g. "sha256:...").
+    digest: ""
+    pullPolicy: IfNotPresent
+  # Default cell image passed via --image (omit to use warden's built-in default).
+  cellImage: ""
+  requireImageDigest: false
+  # Namespaces watched by warden (Role and RoleBinding created in each).
+  namespaces:
+    - alcatraz-cells
+  # Create each watched namespace with restricted Pod Security labels.
+  createWatchedNamespaces: true
+  extraArgs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+      ephemeral-storage: 32Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+      ephemeral-storage: 128Mi
+
+admissionPolicy:
+  # Install the ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding.
+  # Set to false for per-cell releases or clusters where policy is managed separately.
+  enabled: true
+
+# Optional per-cell prerequisites keyed by Cell name:
+#   friend-ts:
+#     namespace: alcatraz-cells
+#     # Enable only for a new dedicated namespace (Helm retains it on uninstall).
+#     createNamespace: false
+#     persistent: false
+#     stateSize: 1Gi
+#     credentialsSecretName: friend-ts-authkey
+#     deleteCredentials: false
+cells: {}

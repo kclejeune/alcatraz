@@ -1,0 +1,97 @@
+{{- include "alcatraz.validateWarden" . }}
+{{- $root := . }}
+{{- $watchedNamespaces := dict }}
+{{- $createdNamespaces := dict }}
+{{- if .Values.warden.enabled }}
+{{- $_ := set $createdNamespaces .Values.warden.namespace true }}
+{{- range .Values.warden.namespaces }}
+{{- $_ := set $watchedNamespaces . true }}
+{{- if $root.Values.warden.createWatchedNamespaces }}
+{{- $_ := set $createdNamespaces . true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $name, $cell := .Values.cells }}
+{{- $ns := $cell.namespace | default "" }}
+{{- if not $ns }}
+{{- if and $root.Values.warden.enabled (gt (len $root.Values.warden.namespaces) 1) }}
+{{- fail (printf "cells.%s.namespace must be set explicitly when warden.namespaces has multiple entries" $name) }}
+{{- else if and $root.Values.warden.enabled (eq (len $root.Values.warden.namespaces) 1) }}
+{{- $ns = index $root.Values.warden.namespaces 0 }}
+{{- else }}
+{{- $ns = "alcatraz-cells" }}
+{{- end }}
+{{- end }}
+{{- if and $root.Values.warden.enabled (not (hasKey $watchedNamespaces $ns)) }}
+{{- fail (printf "cells.%s.namespace (%q) must be listed in warden.namespaces when warden.enabled is true" $name $ns) }}
+{{- end }}
+{{- if and $cell.createNamespace (not (hasKey $createdNamespaces $ns)) }}
+{{- $_ := set $createdNamespaces $ns true }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns | quote }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+    {{- include "alcatraz.labels" $root | nindent 4 }}
+{{- end }}
+{{- if $cell.persistent }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ printf "alcatraz-%s-state" $name | quote }}
+  namespace: {{ $ns | quote }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/name: alcatraz-cell
+    alcatraz.kclj.io/cell: {{ $name | quote }}
+    {{- include "alcatraz.labels" $root | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: {{ ($cell.stateSize | default "1Gi") | quote }}
+{{- end }}
+{{- if $cell.deleteCredentials }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "alcatraz-%s-delete-creds" $name | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: alcatraz-cell
+    alcatraz.kclj.io/cell: {{ $name | quote }}
+    {{- include "alcatraz.labels" $root | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ $cell.credentialsSecretName | required (printf "cells.%s.credentialsSecretName is required when deleteCredentials is true" $name) | quote }}]
+    verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "alcatraz-%s-delete-creds" $name | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: alcatraz-cell
+    alcatraz.kclj.io/cell: {{ $name | quote }}
+    {{- include "alcatraz.labels" $root | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $root.Values.warden.serviceAccountName | quote }}
+    namespace: {{ $root.Values.warden.namespace | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "alcatraz-%s-delete-creds" $name | quote }}
+{{- end }}
+{{- end }}
