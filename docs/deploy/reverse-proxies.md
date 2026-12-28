@@ -6,13 +6,17 @@ a dedicated reverse proxy in front of Alcatraz.
 
 ```mermaid
 flowchart TD
-    Client["Client (Browser / API)"] --> Edge["Edge Proxy (Caddy / Traefik / nginx / Gateway API)"]
-    Edge -->|"mTLS or trustedHeader + CIDR / PROXY v2"| Cell["Alcatraz Cell (DMZ)"]
-    Cell -->|"Userspace overlay dial"| Up["Remote Overlay Service"]
+    Client["Client (Browser / API / TCP)"] --> Edge["Edge Proxy (Caddy / Traefik / nginx / Gateway API)"]
+    Edge -->|"L7: mTLS + trustedHeader"| L7["Cell L7 Listener (CIDR + auth verify + scrub)"]
+    Edge -->|"L4: PROXY Protocol v2"| L4["Cell L4 / SNI Listener (trustedProxies + CIDR)"]
+    L7 --> Dial["Userspace Overlay Dialer"]
+    L4 --> Dial
+    Dial --> Up["Remote Overlay Service"]
 ```
 
-*The edge proxy terminates public TLS and middleware without holding overlay credentials; the cell
-enforces source CIDR, mTLS, or PROXY v2 checks and dials only declared overlay upstreams.*
+*The edge proxy terminates public TLS and middleware without holding overlay credentials; L7
+routes hand off identity over mTLS and `trustedHeader`, L4 routes preserve client IPs over PROXY
+Protocol v2, and the cell dials only declared overlay upstreams.*
 
 ## Integration matrix
 
@@ -20,7 +24,7 @@ enforces source CIDR, mTLS, or PROXY v2 checks and dials only declared overlay u
 | --- | --- | --- | --- |
 | **Caddy** | `forward_auth` + mTLS (`trustedHeader`) | Optional plugin | Simplest automatic HTTPS, DNS-01, and HTTP/3 |
 | **Traefik** | ForwardAuth + `serversTransport` mTLS | Native TCP PROXY Protocol v2 | Docker Compose and Kubernetes stacks |
-| **nginx** | `proxy_ssl_*` mTLS | `stream` module `proxy_protocol on` | Existing nginx or NixOS DMZ hosts |
+| **nginx** | `proxy_ssl_*` mTLS | `stream` with `proxy_protocol v2` (nginx 1.31.4+) | Existing nginx or NixOS DMZ hosts |
 | **Kubernetes Gateway API** | `HTTPRoute` to `alcatraz-<cell>` Service | `TLSRoute` or L4 PROXY v2 | Cluster-native ingress with `ReferenceGrant` |
 
 ## Caddy
@@ -96,6 +100,8 @@ photos.example.com {
 ## Traefik
 
 Traefik supports both L7 forward-auth over mTLS and L4 TCP/TLS passthrough with PROXY Protocol v2.
+Pair the L7 configuration below with the same `Cell` manifest shape shown under [Caddy](#caddy),
+substituting Traefik's client IP and certificate SAN.
 
 ### L7 HTTP with ForwardAuth (`dynamic.yaml`)
 
@@ -153,6 +159,11 @@ IP.
 
 ## nginx
 
+Pair the L7 block below with the `Cell` manifest shape shown under [Caddy](#caddy) (substituting
+nginx's client IP and certificate SAN). For L4 `stream` forwarding, configure
+`sources.proxyProtocol.trustedProxies` and send outbound PROXY Protocol v2 (requires nginx OSS
+1.31.4+ or NGINX Plus PLS.37.2.0.1 CR+).
+
 ### L7 HTTPS with mTLS (`nginx.conf`)
 
 ```nginx
@@ -186,10 +197,15 @@ stream {
     server {
         listen 5432;
         proxy_pass 192.168.50.10:5432;
-        proxy_protocol on;
+        proxy_protocol v2;
     }
 }
 ```
+
+Sending PROXY Protocol v2 requires nginx OSS 1.31.4 or later (or NGINX Plus PLS.37.2.0.1 CR or
+later). `proxy_protocol on;` sends PROXY Protocol v1 (text), which Alcatraz rejects. For older
+nginx deployments that need client IP preservation, use a v2-capable TCP proxy such as
+[Traefik](#traefik) or HAProxy.
 
 ## Kubernetes Gateway API
 

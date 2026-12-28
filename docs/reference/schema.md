@@ -1,4 +1,4 @@
-# Cell CRD Reference
+# Cell CRD and Schema
 
 A **Cell** (`alcatraz.kclj.io/v1alpha1`, `kind: Cell`) is the declarative configuration unit for
 one isolated overlay proxy process. The same schema drives the Kubernetes Custom Resource
@@ -49,17 +49,18 @@ Cell-level inbound access controls inherited by every route unless overridden on
 | Field | Type | Requirement | Behavior |
 | --- | --- | --- | --- |
 | `cidrs` | `[]string` | Required | Allowed client IPv4/IPv6 CIDRs. Connections from unlisted addresses drop on accept (or per datagram for UDP and HTTP/3). |
-| `proxyProtocol.version` | `"v2"` | Optional | PROXY protocol version. Only `v2` is supported. |
+| `proxyProtocol.version` | `"v2"` | Optional | PROXY protocol version (an L4 header carrying the original client IP from a load balancer). Only `v2` is supported. |
 | `proxyProtocol.trustedProxies` | `[]string` | Required with `proxyProtocol` | Non-empty CIDR list permitted to send PROXY v2 headers. Peers outside this list drop immediately and are never treated as direct clients. |
 | `crowdsec` | `object` | Optional | CrowdSec LAPI endpoint and API key `SecretRef`. Rejected by default Kubernetes admission. |
 
 ## `spec.lifecycle`
 
-Controls overlay node identity persistence and teardown semantics.
+Controls overlay node identity persistence and teardown semantics. See
+[Lifecycle and State](../operations/lifecycle.md) for TTL renewal, teardown, and reload rules.
 
 | Field | Type | Default | Behavior |
 | --- | --- | --- | --- |
-| `mode` | `"ephemeral"` \| `"persistent"` | `"persistent"` | `ephemeral` uses disposable state and calls `Deregister()` then `Close()` on `SIGTERM` or TTL expiry. `persistent` stores state in `--state-dir`, calls `Close()` only on `SIGTERM`, and deregisters only via `cell deregister`. |
+| `mode` | `"ephemeral"` \| `"persistent"` | `"persistent"` | `ephemeral` uses disposable state and logs out of the overlay (`Deregister()`) before stopping (`Close()`) on `SIGTERM` or TTL expiry. `persistent` stores state in `--state-dir`, stops locally (`Close()`) on `SIGTERM`, and logs out only via `cell deregister`. |
 | `ttl` | Go duration | `24h` (`ephemeral`); forbidden (`persistent`) | Maximum lifetime for an ephemeral cell (for example, `8h`, `24h`). Persisted to `deadline.json` in `--state-dir` across restarts and renewable via `cell renew`. |
 
 ## `spec.overlay`
@@ -77,13 +78,17 @@ Selects the userspace overlay driver and its driver-specific parameters. See
 
 ## `spec.routes[]`
 
-Each route declares one listening port and one upstream destination:
+Each route declares one listening port and one upstream destination. See
+[Protocols and Routing](protocols.md) and [Authentication](authentication.md) for per-protocol
+and per-mode details:
 
 - Multiple `http` or `https` routes can share a `(listen.address, listen.port)` tuple by host and
   path.
 - Multiple `tls-passthrough` routes can share a port by SNI.
 - Shared HTTP/3 listeners are unsupported.
 - `health`, `metrics`, and `ui` require dedicated TCP ports.
+
+Annotated route example covering TLS termination, upstream re-origination, mTLS auth, and limits:
 
 ```yaml
 routes:
@@ -123,15 +128,7 @@ routes:
       maxHeaderBytes: 65536
 ```
 
-## `spec.health`, `spec.metrics`, and `spec.telemetry`
-
-| Block | Required | Purpose |
-| --- | --- | --- |
-| `health` | Optional | Exposes `/healthz` and `/readyz` on `port`, restricted by `sources.cidrs`. |
-| `metrics` | Optional | Exposes Prometheus `/metrics` on a dedicated `port` and `sources.cidrs` allowlist; disabled when unset. |
-| `telemetry` | Optional | Configures OpenTelemetry OTLP trace export (`otlp.endpoint`, `otlp.protocol`, `otlp.insecure`, `sampleRate`, `propagateToUpstream`). |
-
-## Upstream health checks and route policy
+Optional route policy fields:
 
 - **Upstream probes (`upstream.healthCheck`):** set `enabled: true` to probe the upstream through
   the overlay every `30s` with a `3s` timeout (override `interval` and `timeout` with Go
@@ -143,6 +140,17 @@ routes:
   identity to the upstream when explicitly enabled.
 - **Dynamic UI routes:** see [Admin UI](../operations/admin-ui.md) for route ownership and edit
   constraints.
+
+## `spec.health`, `spec.metrics`, and `spec.telemetry`
+
+See [Observability](../operations/observability.md) for audit log schemas, metric definitions,
+and OTLP trace behavior.
+
+| Block | Required | Purpose |
+| --- | --- | --- |
+| `health` | Optional | Exposes `/healthz` and `/readyz` on `port`, restricted by `sources.cidrs`. |
+| `metrics` | Optional | Exposes Prometheus `/metrics` on a dedicated `port` and `sources.cidrs` allowlist; disabled when unset. |
+| `telemetry` | Optional | Configures OpenTelemetry OTLP trace export (`otlp.endpoint`, `otlp.protocol`, `otlp.insecure`, `sampleRate`, `propagateToUpstream`). |
 
 ## `SecretRef` resolution
 

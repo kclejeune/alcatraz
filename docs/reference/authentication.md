@@ -7,14 +7,19 @@ leaves the cell.
 
 ```mermaid
 flowchart TD
-    C["Trusted Client (mTLS / JWT / OIDC / token)"] --> In["Inbound Auth Verification"]
-    In -->|"Verified identity logged to audit"| Scrub["Scrubber: strip Authorization, OIDC cookies, X-Alcatraz-*, trailers, traceparent"]
-    Scrub --> Up["Upstream Auth (passthrough / injectHeader / mTLS)"]
-    Up --> S["Overlay Upstream Service"]
+    C["Trusted Client"] --> In{"Inbound Auth Verification"}
+    In -->|"Reject"| Deny["401 / 403 / Close"]
+    In -->|"Verified identity"| Scrub["Credential Scrubber"]
+    Deny -. "audit event" .-> Audit["Audit Log (stdout, secret-free)"]
+    Scrub -. "identity" .-> Audit
+    Scrub -->|"strip inbound creds, cookies, X-Alcatraz-*, trailers"| Up{"Upstream Auth"}
+    Up -->|"passthrough"| S["Overlay Upstream"]
+    Up -->|"injectHeader / mTLS"| S
 ```
 
-*The credential scrubber sits between inbound verification and upstream injection so trusted-side
-tokens, session cookies, and proxy headers never leak to an untrusted overlay upstream.*
+*Unauthenticated requests terminate before reaching the scrubber or upstream; verified callers are
+recorded in the secret-free audit log and stripped of trusted-side credentials before upstream
+authentication runs.*
 
 ## Inbound authentication modes
 
@@ -28,9 +33,12 @@ Configure `routes[].auth.inbound`:
 | `token` | HTTPS, TLS gRPC | Constant-time bearer or custom-header token match against a `SecretRef`. |
 | `trustedHeader` | `http`, `https`, `grpc` | Reads caller identity from a forward-auth proxy header (`Remote-User`, etc.). |
 | `jwt` | `http`, `https`, `grpc` | Verifies JWT signatures via JWKS, `issuer`, and `audience`. |
-| `mtls` | `https`, `grpc` | Verifies client TLS certificates against `caRef` and a SAN allowlist. |
+| `mtls` | `https`, `grpc` | Verifies client TLS certificates against `caRef` and a Subject Alternative Name (SAN) allowlist. |
 | `oidc` | `http`, `https` | Browser OIDC Authorization Code + PKCE login with AES-GCM encrypted session cookie and claim allowlists. |
 | `overlayIdentity` | `tcp`, `http`, `https`, `grpc` | Verifies overlay peer identity (`allowedUsers`, `allowedNodes`, `allowedTags`) on `spec.role: overlay-listener` cells. |
+
+See [Admin UI](../operations/admin-ui.md) for reusable `spec.oidcClients` definitions and
+[Networking Architecture](../security/networking.md) for `overlay-listener` `WhoIs` authorization.
 
 ### `token`
 
@@ -82,7 +90,63 @@ auth:
 - Matches strictly on Subject Alternative Names (`dns` and `uri`), never the legacy Subject Common
   Name (`CN`).
 - Requires at least one allowed SAN unless `anyFromCA: true` is set explicitly.
-- Alcatraz does not perform CRL or OCSP revocation checks; issue short-lived client certificates.
+- Alcatraz does not perform certificate revocation checks (CRL or OCSP); issue short-lived client
+  certificates.
+
+### Browser and overlay modes (`basic`, `password`, `oidc`, `overlayIdentity`)
+
+- **`basic` and `password`:** configure `basic.users[]` (`username`, `passwordRef`) for HTTP Basic
+  auth over TLS, or `password` (`secretRef`, `cookieSecretRef`) for a browser login form.
+- **`oidc`:** define reusable OIDC providers under `spec.oidcClients` (see
+  [Reusable OIDC clients](#reusable-oidc-clients)) and reference them via `clientRef`, or
+  configure inline per route.
+- **`overlayIdentity`:** requires `spec.role: overlay-listener` and authorizes peers by
+  `allowedUsers`, `allowedNodes`, or `allowedTags` using driver `WhoIs` lookup. See
+  [Networking Architecture](../security/networking.md).
+
+## Reusable OIDC clients
+
+Declare shared OIDC credentials once under `spec.oidcClients` and reference a named client with
+`{ mode: oidc, oidc: { clientRef: corp } }` in `auth.inbound` or `spec.ui.auth`. Inline OIDC
+configuration remains supported for declarative routes.
+
+```yaml
+spec:
+  oidcClients:
+    corp:
+      issuer: https://idp.example.com
+      clientID: apps
+      clientSecretRef: { name: corp-sso, key: client }
+      cookieSecretRef: { name: corp-sso, key: cookie }
+      redirectURL: https://app.example.com/app/callback
+      sessionTTL: 2h
+      allowedGroups: [ops, engineering]
+```
+
+### Overrides and callbacks
+
+- A declarative route can override the client's redirect URL, scopes, or TTL; setting any claim
+  allowlist replaces all three inherited allowlists. Public Admin UI OIDC access requires a claim
+  allowlist.
+- Redirect URLs require HTTPS except on loopback and need a dedicated callback per public origin
+  registered with the IdP. On shared listeners, both the callback and its `/logout` suffix must
+  belong to the protected path.
+
+### Sessions, logout, and reloads
+
+- Routes sharing a named client and redirect URL share sessions and logout while each request
+  enforces the receiving route's claim restrictions and maximum lifetime; the Admin UI keeps an
+  independent session. Send `POST` to `/_alcatraz/logout` or `<callback>/logout` to revoke a
+  session.
+- Because browser cookies span ports on the same host, use separate hostnames for distinct trust
+  boundaries.
+- Route-only reloads preserve named-client sessions. Editing a named client or rotating its
+  secrets requires restarting the cell, and restarting or rebuilding an inline authenticator
+  invalidates its sessions. Revocation state is process-local, so replicas cannot share sessions.
+
+For delegating approved clients or proxy headers to UI-managed dynamic routes
+(`dynamicOIDCClients` and `dynamicTrustedHeader`), see
+[Admin UI](../operations/admin-ui.md#delegated-dynamic-authentication).
 
 ## Upstream authentication modes
 

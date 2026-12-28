@@ -1,7 +1,8 @@
 # Roadmap
 
-The initial release is pending. The table separates implemented paths from checks and
-deployment evidence. Review the workflow results for the exact release commit.
+`v0.1.0` is tagged (development is on `0.1.1-dev`). The table separates implemented paths
+from automated checks and live verification still open. Review the release workflow results
+for the exact `v0.1.0` commit.
 
 | Surface | Implemented | Continuous check | Live verification still required |
 | --- | --- | --- | --- |
@@ -11,7 +12,7 @@ deployment evidence. Review the workflow results for the exact release commit.
 | Kubernetes | Experimental | kind readiness and lifecycle | Real workload and persistent storage |
 | Compose | Experimental | Image build and example validation | Deployment smoke test |
 | Admin UI and Fleet | Yes | Typecheck, embedded asset parity, Go tests | Browser workflow |
-| Release | Pending | Tag workflow | Install published binaries, images and chart |
+| Release | Tagged (`v0.1.0`) | Tag workflow | Install published binaries, image, and chart |
 
 ## Milestones
 
@@ -55,7 +56,7 @@ Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 - [x] **M4.2:** threat model review ([docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)) and multi-round security hardening across data plane, auth/ACLs, drivers, Warden, and Admin UI.
 - [x] **M4.3:** Homelab VLAN ([docs/deploy/homelab-nixos.md](docs/deploy/homelab-nixos.md)), AWS Transit Gateway ([docs/deploy/aws-tgw.md](docs/deploy/aws-tgw.md)), edge reverse proxies ([docs/deploy/reverse-proxies.md](docs/deploy/reverse-proxies.md)), system & networking architecture docs, and Cloudflare Nimbus docs site (`website/`).
 - [ ] **M4.4:** first real deployment on a homelab NixOS host on an isolated VLAN serving a tailnet.
-- [ ] **M4.5:** verify the pinned Nix build, GHCR images and prerequisites chart, then tag `v0.1.0`.
+- [ ] **M4.5:** verify installation of the tagged `v0.1.0` binaries, GHCR image, pinned Nix build, and prerequisites chart.
 
 ## Testing matrix
 
@@ -67,11 +68,27 @@ Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 | Kubernetes | `warden` manifest hardening, projected secrets, NetworkPolicy egress exceptions, deregister Job | `internal/warden` tests (kind in CI, Calico verification pending) |
 | NixOS | Module evaluation, `systemd-analyze security`, `alcatraz.slice` nftables rules, `extraInputRules` | `nix/tests.nix` (`nixosTest`) |
 
-## Post-MVP scope (implemented & deferred)
+## Post-MVP scope
 
-- [x] **Overlay listener cell:** `spec.role: overlay-listener` with `driver.OverlayListener` (`tailscale` and `netbird` `WhoIs`) and `auth.inbound.mode: overlayIdentity` (`allowedUsers`, `allowedNodes`, `allowedTags`) on L4 and L7 routes.
-- [x] **Opt-in edge primitives:** shared-port `listen.hosts`, `listen.paths`, `listen.stripPathPrefix`, and `listen.sni` (`HostPathMux` / `SNIMux` with PQ multi-record ClientHello reassembly and disabled-path deny handlers), `tls.minVersion`, automated ACME TLS (`certmagic`), OIDC PKCE login (`coreos/go-oidc`), PIN/password gate (`auth.inbound.mode: password`), verified identity header forwarding (`auth.upstream.forwardIdentity`), bounded per-IP rate limiting (`limits.rateLimit`), and WireGuard `presharedKeyRef`.
-- [x] **Opt-in Admin UI & ACLs:** embedded SvelteKit dashboard (`spec.ui`) with topology graph, route inspector drawer, declarative mode ceilings (`off`, `toggle`, `routes`, `networks`, `admin`), user/group ACLs (`spec.ui.acls`), incremental per-group live reconciliation, and separate `ui-state.json` persistence.
+### Implemented post-MVP
+
+- **Overlay listener role:** `spec.role: overlay-listener` using `driver.OverlayListener`
+  (`tailscale` and `netbird` `WhoIs` lookup) and `auth.inbound.mode: overlayIdentity`
+  (`allowedUsers`, `allowedNodes`, `allowedTags`) on L4 and L7 routes.
+- **Shared-port routing and TLS:** `listen.hosts`, `listen.paths`, `listen.stripPathPrefix`, and
+  `listen.sni` (`HostPathMux` and `SNIMux` with post-quantum multi-record ClientHello reassembly
+  and disabled-route deny handlers), `tls.minVersion`, and automated ACME TLS via `certmagic`.
+- **Built-in L7 auth and limits:** OIDC PKCE login (`coreos/go-oidc`), PIN/password gate
+  (`auth.inbound.mode: password`), verified identity header forwarding
+  (`auth.upstream.forwardIdentity`), bounded per-IP rate limiting (`limits.rateLimit`), and
+  WireGuard `presharedKeyRef`.
+- **Opt-in Admin UI and ACLs:** embedded SvelteKit dashboard (`spec.ui`) with topology graph,
+  route inspector drawer, declarative permission ceilings (`off`, `view`, `toggle`, `routes`,
+  `networks`, `admin`), user/group ACLs (`spec.ui.acls`), incremental per-group live
+  reconciliation, and separate `ui-state.json` persistence.
+
+### Deferred
+
 - [ ] **Kernel-class drivers:** OpenVPN and strongSwan/IPsec behind `isolation: kata | node-pool`.
 - [ ] **SOCKS / OpenZiti drivers & Envoy sidecar:** `openconnect` with `ocproxy`/`tunsocks`, OpenZiti SDK, and `ext_authz`.
 - [ ] **High availability:** multiple replicas per cell, each holding a distinct overlay identity.
@@ -94,4 +111,4 @@ Traefik, nginx, or Kubernetes Gateway API placed in front of a cell (see
 
 ## Release artifacts
 
-GitHub Releases hosts the binaries. GHCR hosts versioned images and the per-cell prerequisites chart.
+GitHub Releases hosts the binaries. GHCR hosts the versioned container image and the per-cell prerequisites chart.

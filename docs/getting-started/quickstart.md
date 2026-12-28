@@ -1,7 +1,8 @@
 # Quickstart
 
-Build the `cell` binary from source, validate an `alcatraz.kclj.io/v1alpha1` `Cell` manifest, and
-run a local userspace cell against an overlay peer.
+Run the zero-credential loopback demo to see Alcatraz forward traffic and emit audit logs in under
+a minute, or build `cell` from source and forward an HTTP service from a live Tailscale or
+Headscale peer.
 
 ## Local loopback demo
 
@@ -12,8 +13,9 @@ or overlay membership:
 go test -v -count=1 -run '^TestLocalDemo$' ./internal/cell
 ```
 
-The test starts an in-memory test driver with an HTTP backend and two loopback routes, prints
-responses and JSON audit events, expires the cell TTL, and closes the listeners.
+The test starts an in-memory test driver with an HTTP backend and two loopback routes, prints the
+forwarded responses and JSON audit events, expires the cell TTL, closes the listeners, and exits
+with `PASS`.
 
 ## Prerequisites
 
@@ -51,7 +53,8 @@ chmod 0600 ./secrets/partner-ts-authkey
 ## 3. Write a Cell manifest
 
 Copy `examples/quickstart.yaml` to `cell.yaml` and replace `upstream.host` and `upstream.port`
-with your target service:
+with your target service. This manifest binds only to `127.0.0.1`, joins Tailscale for 2 hours as
+an ephemeral node, and forwards `127.0.0.1:8080` to the declared peer:
 
 ```yaml
 apiVersion: alcatraz.kclj.io/v1alpha1
@@ -132,11 +135,11 @@ Expected output: `ready` from `/readyz`, followed by the upstream service respon
 
 ## 6. Stop the cell
 
-Press `Ctrl-C` (`SIGINT`) or send `SIGTERM`. Because `lifecycle.mode` is `ephemeral`, `cell` calls
-`Deregister()` to log out of the overlay before calling `Close()`.
+Press `Ctrl-C` (`SIGINT`) or send `SIGTERM`. Because `lifecycle.mode` is `ephemeral`, `cell` logs
+the node out of the overlay (`Deregister()`) before shutting down the local process (`Close()`).
 
-The original expiry timestamp remains in `./state/deadline.json`, so restarting reuses the same
-deadline until you run `cell renew`.
+The original expiry timestamp stays recorded in `./state/deadline.json`, so restarting the cell
+cannot silently extend its 2-hour TTL until you explicitly run `cell renew`.
 
 ## Next steps
 

@@ -98,7 +98,8 @@ sudo nixos-rebuild switch --flake .#<host>
   source CIDRs.
 - Health and metrics ports require `openObservabilityFirewall = true`.
 - When a local reverse proxy (such as nginx on the same host) fronts public hostnames, bind
-  Alcatraz listeners to `127.0.0.1` and set `openFirewall = false`.
+  Alcatraz listeners to `127.0.0.1` and set `openFirewall = false` (see
+  [Reverse Proxy Integration](reverse-proxies.md)).
 
 ## 3. Verify service hardening and firewall rules
 

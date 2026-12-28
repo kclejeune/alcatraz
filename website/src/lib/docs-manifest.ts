@@ -45,14 +45,6 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         description:
           "Build the cell binary, validate an alcatraz.kclj.io/v1alpha1 Cell manifest, and run a local userspace cell.",
       },
-      {
-        id: "getting-started/cli",
-        label: "CLI Reference",
-        source: "getting-started/cli.md",
-        title: "CLI Reference",
-        description:
-          "Command-line flags, subcommands, and signal behavior for the cell and warden binaries.",
-      },
     ],
   },
   {
@@ -60,10 +52,18 @@ export const DOC_SECTIONS: readonly DocSection[] = [
     icon: "ph:book-open-text",
     pages: [
       {
+        id: "reference/cli",
+        label: "CLI Reference",
+        source: "reference/cli.md",
+        title: "CLI Reference",
+        description:
+          "Command-line flags, subcommands, and signal behavior for the cell and warden binaries.",
+      },
+      {
         id: "reference/schema",
-        label: "Cell CRD & Schema",
+        label: "Cell CRD and Schema",
         source: "reference/schema.md",
-        title: "Cell CRD Reference",
+        title: "Cell CRD and Schema",
         description:
           "Field-by-field reference for the alcatraz.kclj.io/v1alpha1 Cell manifest and Kubernetes Custom Resource Definition (CRD).",
       },
@@ -77,7 +77,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
       },
       {
         id: "reference/protocols",
-        label: "Protocols & Routing",
+        label: "Protocols and Routing",
         source: "reference/protocols.md",
         title: "Protocols and Routing",
         description:
@@ -89,37 +89,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         source: "reference/authentication.md",
         title: "Authentication",
         description:
-          "Inbound verification modes (token, trustedHeader, JWT, SAN-only mTLS), upstream credential injection, and header stripping.",
-      },
-    ],
-  },
-  {
-    label: "Operations",
-    icon: "ph:gear-six",
-    pages: [
-      {
-        id: "operations/lifecycle",
-        label: "Lifecycle & State",
-        source: "operations/lifecycle.md",
-        title: "Lifecycle and State",
-        description:
-          "Ephemeral vs. persistent cells, Close vs. Deregister semantics, TTL renewal, and in-place TLS reload.",
-      },
-      {
-        id: "operations/observability",
-        label: "Observability",
-        source: "operations/observability.md",
-        title: "Observability",
-        description:
-          "Structured JSON audit logs, dedicated Prometheus /metrics listener, and OpenTelemetry OTLP tracing.",
-      },
-      {
-        id: "operations/admin-ui",
-        label: "Admin UI",
-        source: "operations/admin-ui.md",
-        title: "Admin UI",
-        description:
-          "Opt-in embedded Admin UI with topology graph, ceiling-gated live route toggles, and audit viewer.",
+          "Inbound auth modes (token, trustedHeader, JWT, mTLS, OIDC), upstream credential injection, and header scrubbing.",
       },
     ],
   },
@@ -161,7 +131,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
       },
       {
         id: "deploy/reverse-proxies",
-        label: "Reverse Proxies (Caddy / Traefik / nginx)",
+        label: "Reverse Proxies",
         source: "deploy/reverse-proxies.md",
         title: "Reverse Proxy Integration",
         description:
@@ -170,7 +140,37 @@ export const DOC_SECTIONS: readonly DocSection[] = [
     ],
   },
   {
-    label: "Security",
+    label: "Operations",
+    icon: "ph:gear-six",
+    pages: [
+      {
+        id: "operations/lifecycle",
+        label: "Lifecycle and State",
+        source: "operations/lifecycle.md",
+        title: "Lifecycle and State",
+        description:
+          "Ephemeral vs. persistent cells, shutdown vs. overlay deregistration, TTL renewal, and live TLS reload.",
+      },
+      {
+        id: "operations/observability",
+        label: "Observability",
+        source: "operations/observability.md",
+        title: "Observability",
+        description:
+          "Structured JSON audit logs, dedicated Prometheus /metrics listener, and OpenTelemetry OTLP tracing.",
+      },
+      {
+        id: "operations/admin-ui",
+        label: "Admin UI",
+        source: "operations/admin-ui.md",
+        title: "Admin UI",
+        description:
+          "Opt-in embedded Admin UI with topology graph, permission-bounded live route toggles, and audit log viewer.",
+      },
+    ],
+  },
+  {
+    label: "Architecture and Security",
     icon: "ph:shield-check",
     pages: [
       {
@@ -187,7 +187,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         source: "security/networking.md",
         title: "Networking Architecture",
         description:
-          "Bridge and overlay-listener traffic flows, shared-port HostPathMux and SNIMux dispatch, driver netstack isolation, and DMZ boundaries.",
+          "Traffic flows for dialer and overlay-listener cells, shared-port host/path and SNI routing, driver netstack isolation, and DMZ boundaries.",
       },
       {
         id: "security/threat-model",
@@ -199,7 +199,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
       },
       {
         id: "security/netbird-embed",
-        label: "NetBird Client Spike",
+        label: "NetBird Embedded Client",
         source: "spikes/netbird-embed.md",
         title: "NetBird Embedded Client",
         description:

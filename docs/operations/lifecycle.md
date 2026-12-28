@@ -14,15 +14,13 @@ an explicit decommission, `spec.lifecycle.mode` governs what happens on shutdown
 
 ```mermaid
 stateDiagram-v2
-    state "State Unlocked" as Unlocked
     [*] --> Running : Start cell (ephemeral writes deadline.json)
     Running --> Running : Ephemeral restart (reuses deadline.json) or cell renew
     Running --> Deregistering : SIGTERM or TTL expiry (ephemeral)
     Deregistering --> Removed : Close sessions + Driver.Deregister() + Close()
-    Running --> Stopped : SIGTERM (persistent)
+    Running --> Stopped : SIGTERM (persistent; --state-dir unlocked)
     Stopped --> Running : Restart (identity preserved)
-    Stopped --> Unlocked : Process stopped / K8s Deployment scaled to 0
-    Unlocked --> Removed : cell deregister / K8s finalizer Job
+    Stopped --> Removed : cell deregister / K8s finalizer Job
     Removed --> [*]
 ```
 
@@ -75,8 +73,9 @@ field:
 ```mermaid
 stateDiagram-v2
     [*] --> Loaded : Load manifest and server certs
-    Loaded --> Reloading : File change (cert-manager) or SIGHUP
-    Reloading --> Loaded : Validate manifest + swap cert store (conns stay open)
+    Loaded --> Reloading : Cert file change or SIGHUP
+    Reloading --> Loaded : Valid manifest - swap routes and certs (conns stay open)
+    Reloading --> Loaded : Invalid manifest - reject (live listeners unchanged)
     Loaded --> Restarting : Restart-only field or systemd credential update
     Restarting --> Loaded : Service restart
 ```

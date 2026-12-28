@@ -54,14 +54,20 @@ The reference stack in `deploy/compose/docker-compose.yaml` hardens each contain
 - `--require-egress-filter` so startup aborts if `169.254.169.254` is reachable
 - A dedicated bridge network (`br-alcatraz-<cell>`) per overlay so cells cannot reach each other
 
-Edit `deploy/compose/cells/friend-ts.yaml` with your upstream host, `sources.cidrs`, and DMZ bind
-address, then place the auth key at `deploy/compose/secrets/friend-ts-authkey` readable by UID
-`65532`. Build from source until a tagged release image is published.
+Prepare the cell manifest and secret before starting Compose:
+
+1. Edit `deploy/compose/cells/friend-ts.yaml` with your upstream host, `sources.cidrs`, and DMZ
+   bind address.
+2. Place the auth key at `deploy/compose/secrets/friend-ts-authkey` with permissions readable by
+   UID `65532`.
+3. Use the default tagged image `ghcr.io/kclejeune/alcatraz:v0.1.0` in
+   `deploy/compose/docker-compose.yaml`, or pass `--build` in step 3 to build from source.
 
 ## 3. Start and verify
 
 ```sh
-docker compose -f deploy/compose/docker-compose.yaml up --build -d
+# Pull the tagged v0.1.0 image (add --build to build from source):
+docker compose -f deploy/compose/docker-compose.yaml up -d
 docker compose -f deploy/compose/docker-compose.yaml logs -f friend-ts
 ```
 

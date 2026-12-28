@@ -14,8 +14,9 @@ through its userspace netstack.
 
 ```mermaid
 flowchart TD
-    C["Trusted Client"] -->|"optional Path A edge"| EP["Reverse Proxy (Caddy / Traefik / nginx)"]
-    EP -->|"mTLS or PROXY v2"| FW["Off-Host Stateful DMZ Firewall"]
+    C["Trusted Client"] -->|"direct LAN / VPC"| FW["Off-Host Stateful DMZ Firewall"]
+    C -->|"optional edge proxy"| EP["Reverse Proxy (Caddy / Traefik / nginx)"]
+    EP -->|"mTLS or PROXY v2"| FW
     FW -->|"source CIDRs + trustedProxies"| RL["Per-IP Rate Limit & maxConns"]
     RL --> AUTH["Inbound Auth (OIDC / Password / JWT / mTLS / Token / Header)"]
     AUTH --> MUX["Route Dispatch (HostPathMux / SNIMux / L4)"]
@@ -31,19 +32,19 @@ cell rejects inbound overlay connections and the off-host firewall blocks DMZ-to
 ### Overlay-listener mode (`spec.role: overlay-listener`)
 
 Supported on Tailscale and NetBird. The cell binds inside the overlay netstack, verifies peer
-identity via `WhoIs` at accept time, and forwards to a declared target on the same overlay. The
-listener role never joins a second network or publishes a LAN destination.
+identity via the driver's `WhoIs` lookup at accept time, and forwards to a declared target on the
+same overlay. The listener role never joins a second network or publishes a LAN destination.
 
-```mermaid
-flowchart TD
-    PEER["Overlay Peer (Tailscale / NetBird)"] -->|"overlay TCP"| OVL["Userspace Overlay Listener"]
-    OVL -->|"bounded worker pool"| WHO["Driver.WhoIs (user / node / tags)"]
-    WHO -->|"per-route OverlayIdentityAuthorizer"| AUTH["Route Auth & Source Policy"]
-    AUTH -->|"optional X-Alcatraz-User / Groups"| TGT["Target on the same overlay"]
-```
+Each accepted overlay connection passes through:
 
-*In `overlay-listener` mode, `Driver.WhoIs` resolves peer identity before route authorization,
-scoping access to declared targets on the same overlay.*
+1. **Overlay accept:** the userspace overlay listener accepts TCP traffic from a Tailscale or
+   NetBird peer.
+2. **Peer lookup:** a bounded worker pool calls `Driver.WhoIs` to resolve the peer's user, node,
+   and tags.
+3. **Route authorization:** the route enforces `OverlayIdentityAuthorizer` alongside its source
+   policy and any sibling L7 auth.
+4. **Same-overlay dial:** the cell dials the declared target on the same overlay, optionally
+   forwarding `X-Alcatraz-User` and group headers when `forwardIdentity` is enabled.
 
 - UDP and QUIC/HTTP3 are rejected on `overlay-listener` cells so traffic never binds a host UDP
   socket outside the overlay.
@@ -97,10 +98,10 @@ DNS rebinding and host-resolver fallback paths.
 
 | Target | Ingress boundary | Egress boundary |
 | --- | --- | --- |
-| **Kubernetes** | `NetworkPolicy` allows only declared route, health, metrics, and UI ports from `sources.cidrs`. Admin UI uses a separate internal Service (`alcui-<cell>`) independent from `spec.exposure`. | `NetworkPolicy` allows DNS (`UDP/TCP 53`) only to `kube-system` and public internet `0.0.0.0/0` / `::/0` minus RFC 1918, CGNAT, loopback, and metadata ranges. `warden` enables `--require-egress-filter` and bounded container/emptyDir limits by default. |
-| **Docker Compose** | Published ports bind strictly to the host DMZ IP (never `0.0.0.0`). | Use `deploy/compose/up.sh` (requires Python 3 and `nftables` with `destroy table` support) to atomically install and verify `deploy/compose/docker-user.nft` (`br-alcatraz-*` `forward` and `input` chains) before starting Compose. |
-| **NixOS** | `openFirewall` rules scope declared proxy routes and Admin UI to their bind addresses and source CIDRs. Health and metrics stay closed at the host firewall unless `openObservabilityFirewall` is enabled. | `systemd` `IPAddressDeny`, `alcatraz.slice` `nftables` egress chain, `--require-egress-filter`, and `MemoryMax`/`TasksMax` caps. |
-| **Edge Proxy (Path A)** | Caddy, Traefik, nginx, or Gateway API terminates public TLS, WAF, or DNS-01 and forwards via mTLS (`trustedHeader`) or L4 PROXY Protocol v2 (`trustedProxies`). `trustedHeader.from.cidrs` verifies the transport proxy peer IP even under PROXY v2; common client-controlled identity and forwarding headers (`Remote-User`, `X-Forwarded-*`, `X-Real-IP`, `Forwarded`) are stripped before forwarding upstream. | See [Reverse Proxy Integration](../deploy/reverse-proxies.md) for full configs. |
+| **Kubernetes** | `NetworkPolicy` allows only declared route, health, metrics, and UI ports from `sources.cidrs`. Admin UI runs on a separate internal Service (`alcui-<cell>`) independent of `spec.exposure`. | `NetworkPolicy` allows DNS (`UDP/TCP 53`) only to `kube-system` and public internet minus RFC 1918, CGNAT, loopback, and metadata ranges. `warden` enables `--require-egress-filter` and bounded resource limits. |
+| **Docker Compose** | Published ports bind strictly to the host DMZ IP (never `0.0.0.0`). | `deploy/compose/up.sh` (requires Python 3 and `nftables` with `destroy table`) atomically installs and verifies `deploy/compose/docker-user.nft` (`br-alcatraz-*` `forward` and `input` chains) before Compose starts. |
+| **NixOS** | `openFirewall` scopes declared proxy routes and Admin UI to their bind addresses and source CIDRs. Health and metrics stay closed unless `openObservabilityFirewall` is enabled. | `systemd` `IPAddressDeny`, `alcatraz.slice` `nftables` egress chain, `--require-egress-filter`, and `MemoryMax`/`TasksMax` caps. |
+| **External Edge Proxy** | Edge proxy terminates public TLS, WAF, or DNS-01 and forwards via mTLS (`trustedHeader`) or L4 PROXY v2 (`trustedProxies`). `trustedHeader.from.cidrs` checks the transport proxy peer IP even under PROXY v2; common identity/forwarding headers (`Remote-User`, `X-Forwarded-*`, `X-Real-IP`, `Forwarded`) are stripped upstream. | See [Reverse Proxy Integration](../deploy/reverse-proxies.md) for proxy configurations. |
 
 ## Pre-exposure verification checklist
 
@@ -109,13 +110,15 @@ exposing a cell or Fleet listener to untrusted networks:
 
 1. **Off-host DMZ firewall and egress canaries:** run `deploy/scripts/verify-egress-canary.sh`
    from the deployed cell network namespace (or pass `--egress-canary` to
-   `cell --require-egress-filter`). The script requires Python 3, literal IP endpoints, a
-   known-reachable TCP destination via `--control IP:PORT`, and targets for
-   `--private-canary IP:PORT`, `--ipv6-canary [IP]:PORT`, and `--dns-canary IP:53` (checks TCP
-   and UDP). Confirm each canary is listening from an authorized network first; a timeout alone
-   does not prove firewall enforcement. Verify independently that the off-host stateful firewall
-   blocks DMZ-to-LAN initiation, and apply full private-range egress rules separately when using
-   ad-hoc `cell up` units (which deny only link-local and metadata IPs).
+   `cell --require-egress-filter`):
+   - Requires Python 3, literal IP endpoints, a known-reachable TCP target via `--control IP:PORT`,
+     and blocked targets for `--private-canary IP:PORT`, `--ipv6-canary [IP]:PORT`, and
+     `--dns-canary IP:53` (checks TCP and UDP).
+   - Confirm each canary is listening from an authorized network first; a timeout alone does not
+     prove firewall enforcement.
+   - Verify independently that the off-host stateful firewall blocks DMZ-to-LAN initiation, and
+     apply full private-range egress rules separately for ad-hoc `cell up` units (which deny only
+     link-local and metadata IPs).
 2. **Runtime health probes:** configure a runtime health probe against the `Cell` health endpoint
    when deploying distroless images.
 3. **Kubernetes CNI and Service NAT behavior:** confirm the active CNI enforces egress

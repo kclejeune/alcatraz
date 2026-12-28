@@ -10,7 +10,7 @@ flowchart TB
     CR["Cell CRD (alcatraz.kclj.io/v1alpha1)"] --> VAP["ValidatingAdmissionPolicy"]
     VAP --> Warden["warden Controller (control plane only, 0 data traffic)"]
     Warden -->|"reconciles"| SA["ServiceAccount (automount: false)"]
-    Warden -->|"reconciles"| Dep["Deployment (restricted PSS, UID 65532)"]
+    Warden -->|"reconciles"| Dep["Deployment (restricted Pod Security, UID 65532)"]
     Warden -->|"reconciles"| Svc["Service (declared route ports)"]
     Warden -->|"reconciles"| NP["NetworkPolicy (default-deny + egress filter)"]
     Warden -->|"on persistent delete"| Job["Finalizer Job (cell deregister)"]
@@ -19,8 +19,6 @@ flowchart TB
 *`warden` enforces admission and isolation primitives before pods start, carries no application
 traffic, and runs a deregister `Job` before releasing the finalizer on persistent cells.*
 
-- **`warden`** watches `Cell` resources and reconciles a hardened `ServiceAccount`, `Deployment`,
-  `Service`, and default-deny `NetworkPolicy` per cell. `warden` carries no data-plane traffic.
 - **Namespace isolation:** place each untrusted overlay in its own dedicated namespace enforced
   with the Kubernetes `restricted` Pod Security Standard (`pod-security.kubernetes.io/enforce:
   restricted`). Any principal that can create pods in a namespace can mount that namespace's
@@ -48,11 +46,15 @@ Deploy the controller and its RBAC manifests via kustomize:
 kubectl apply -k deploy/kubernetes/kustomize
 ```
 
-The supplied `Role`, `RoleBinding`, and controller watch `alcatraz-cells`. To add another
-namespace, provision its `Role` and `RoleBinding` and include it in `--namespaces`. Pass
-`--require-image-digest` with a full `@sha256:` image digest to enforce immutable cell images.
-Before release, build and load both images into the cluster and override the controller image and
-`--image` with the corresponding local tags.
+- **Watched namespaces:** the supplied `Role`, `RoleBinding`, and controller watch
+  `alcatraz-cells`. To add another namespace, provision its `Role` and `RoleBinding` and include
+  it in `--namespaces`.
+- **Image pinning (production):** kustomize and `warden run --image` default to the unified
+  image `ghcr.io/kclejeune/alcatraz:v0.1.0` (serving both `warden` and `cell`). In production,
+  pin both the controller image and `--image` to an immutable `@sha256:` digest and pass
+  `--require-image-digest`.
+- **Local testing:** build and load the image into the cluster, then override both the controller
+  image and `--image` with the local tag.
 
 ## 3. Create Secrets and apply a `Cell`
 
@@ -102,6 +104,14 @@ spec:
           mode: none
 ```
 
+Verify reconciliation status and conditions:
+
+```sh
+kubectl -n alcatraz-cells get cell partner-ts -o yaml
+```
+
+Confirm `Ready=True` once the Deployment starts and kubelet health probes succeed.
+
 ## Reconciled resources
 
 For every `Cell`, `warden` creates and maintains:
@@ -111,12 +121,13 @@ For every `Cell`, `warden` creates and maintains:
   `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `seccompProfile.type:
   RuntimeDefault`, projected Secret volumes mounted read-only (including `spec.oidcClients`
   references; restart the pod after rotating projected secrets), and a writable state mount.
-- **`Service`:** exposes declared route ports (TCP and UDP for `udp` or `http3: true` routes) as
-  `alcatraz-<cell>`, and exposes the Admin UI on a separate `alcui-<cell>` Service defaulting to
-  `ClusterIP` (governed independently by `spec.ui.exposure`). Names exceeding 63 characters use a
-  role-specific prefix and a hash of the `Cell` name. `warden` verifies management labels and the
-  `Cell` UID before modifying Services (existing data Services with matching `warden` labels
-  acquire a UID on reconciliation). When upgrading from earlier previews that created
+- **`Service` (data plane and Admin UI):** exposes declared route ports (TCP and UDP for `udp` or
+  `http3: true` routes) on `alcatraz-<cell>`, and exposes the Admin UI on a separate
+  `alcui-<cell>` Service defaulting to `ClusterIP` (governed independently by `spec.ui.exposure`).
+  Names longer than 63 characters use a role-specific prefix and a hash of the `Cell` name.
+  `warden` verifies management labels and the `Cell` UID before modifying Services (existing data
+  Services with matching `warden` labels acquire a UID on reconciliation).
+- **Upgrading preview UI Services:** if upgrading from earlier previews that created
   `alcatraz-<cell>-ui`, point UI ingress and DNS at `alcui-<cell>` and verify ownership before
   retiring the old Service.
 - **`NetworkPolicy`:** default-deny ingress except from `sources.cidrs` on declared route ports

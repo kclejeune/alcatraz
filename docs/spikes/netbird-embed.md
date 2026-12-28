@@ -6,6 +6,9 @@
 | Status | Decided (go) |
 | Target module | `github.com/netbirdio/netbird v0.85.0` (`client/embed`) |
 
+This record preserves the original `2026-12-09` evaluation against `v0.85.0`. `go.mod` now pins
+`github.com/netbirdio/netbird v0.85.2` using the same `circl` replace directive below.
+
 ## Decision
 
 Use `github.com/netbirdio/netbird/client/embed` for the `netbird` driver. It satisfies Alcatraz's

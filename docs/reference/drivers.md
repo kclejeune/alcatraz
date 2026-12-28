@@ -1,16 +1,17 @@
 # Overlay Drivers
 
-Every Alcatraz overlay driver runs in userspace inside the `cell` process and implements
-`internal/driver.Driver` with these guarantees:
+An overlay driver is the in-process adapter that connects a `cell` to Tailscale, Headscale,
+WireGuard, or NetBird through a userspace network stack. Every driver implements
+`internal/driver.Driver` and enforces these isolation invariants:
 
 - **Zero kernel footprint:** runs in userspace without a TUN device, host route changes, or
   `CAP_NET_ADMIN`.
 - **Dialer by default:** drivers block inbound overlay traffic unless `spec.role: overlay-listener`
   is explicitly configured (supported on Tailscale and NetBird only).
-- **Overlay-only DNS:** `Resolve()` queries the overlay's resolver or static `hosts` map and
-  never falls back to the host system resolver.
+- **Overlay-only DNS:** hostname resolution (`Driver.Resolve`) queries only the overlay's resolver
+  or static `hosts` map and never falls back to the host system resolver.
 - **Prefix enforcement:** `driver.Dialer` checks every resolved IP against `Driver.Prefixes()`
-  before dialing and rejects any address outside those ranges with `ErrOutsideOverlayPrefixes`.
+  before dialing and rejects any address outside those ranges (`ErrOutsideOverlayPrefixes`).
 
 Every outbound dial passes through this prefix check before touching the userspace netstack:
 
@@ -37,7 +38,7 @@ metadata IPs.*
 
 Dialer cells support all [route protocols](protocols.md); `overlay-listener` cells exclude UDP
 and HTTP/3. See [Authentication](authentication.md) to match an inbound auth mode to each
-protocol. A static `hosts` entry records configuration only; verify reachability independently.
+protocol. Static `hosts` entries are not probed at startup; verify peer reachability independently.
 
 ## Tailscale and Headscale (`driver: tailscale`)
 
@@ -95,7 +96,8 @@ overlay:
   fall inside at least one peer's `allowedIPs`; `Resolve()` never falls back to system DNS.
 - **Peer `endpoint` resolution:** hostname endpoints resolve once at startup via the host resolver
   because they are public underlay addresses outside the overlay. Endpoints must include a numeric
-  port and contain no whitespace or newlines (preventing UAPI injection).
+  port and contain no whitespace or newlines (preventing injection into WireGuard's text-based
+  UAPI configuration interface).
 - **Deregistration:** WireGuard has no control-plane logout RPC (`Caps.Deregister` is `false`).
   Revoke peer access on the remote WireGuard peer.
 
@@ -122,7 +124,8 @@ overlay:
   state) and writes them under `--state-dir` for persistent cells.
 - **Prefixes:** fixed to `100.64.0.0/10` (NetBird CGNAT range).
 - **Deregistration:** `Caps.Deregister` is `false`; the embedded client exposes no immediate peer
-  logout RPC, so ephemeral cells rely on NetBird ephemeral setup key cleanup after `Close()`.
+  logout RPC, so ephemeral cells rely on NetBird's control plane cleaning up offline ephemeral
+  setup-key peers automatically after `Close()`.
 
 See [NetBird Embedded Client](../spikes/netbird-embed.md) for implementation details and the
 `go.mod` `circl` replace requirement.

@@ -35,7 +35,7 @@ protocol)` group.*
 | --- | --- |
 | `internal/cell/runner.go` | Bounds driver startup and runtime with the ephemeral TTL context, reconciles initial routes before opening the Admin UI, and coordinates `Deregister()` vs. `Close()` on exit. |
 | `internal/cell/route_manager.go` | Groups routes by `(bindAddr, port, protocol)` with deterministic fingerprints. Candidate validation never touches live listeners; mutations restart only changed groups and roll back on failure. |
-| `internal/proxy/` | Implements TCP, UDP, PQ-safe multi-record SNI passthrough (`SNIMux`), and L7 HTTP/HTTPS/HTTP3/gRPC (`HostPathMux`, `stripPathPrefix`, certmagic ACME, per-IP rate limiting). |
+| `internal/proxy/` | Implements TCP, UDP, post-quantum (PQ) multi-record SNI passthrough (`SNIMux`), and L7 HTTP/HTTPS/HTTP3/gRPC (`HostPathMux`, `stripPathPrefix`, certmagic ACME, per-IP rate limiting). |
 | `internal/auth/` | Enforces inbound auth (`none`, `token`, `trustedHeader`, `jwt`, SAN-only `mtls`, `oidc`, `password`, `basic`, `overlayIdentity`), strips inbound/session credentials, and applies upstream `injectHeader`, `mtls`, or `forwardIdentity`. |
 | `internal/driver/` | Wraps Tailscale, WireGuard, and NetBird in userspace netstack with fail-closed prefix-checked dialing (`driver.Dialer`) and optional `OverlayListener` (`Listen` + `WhoIs`). |
 | `internal/secrets/` | Reads projected secrets (`<name>/<key>`, `<name>.<key>`, `<name>`) with `EvalSymlinks` containment inside `--secrets-dir`. |
@@ -52,7 +52,7 @@ flowchart TD
     VAP --> W["warden Controller (namespace-scoped Role)"]
     W -->|"1. persist initial expiresAt"| ST["Cell Status"]
     W -->|"2. apply before workload"| NP["NetworkPolicy + ConfigMap + SA + Service"]
-    W -->|"3. spec-hash rollout"| DEP["Cell Deployment (restricted PSS, /tmp emptyDir)"]
+    W -->|"3. spec-hash rollout"| DEP["Cell Deployment (restricted Pod Security, /tmp emptyDir)"]
     W -->|"4. teardown: scale 0, wait for pods"| JOB["Deregister Job (persistent cells)"]
     JOB -->|"Complete=True"| FIN["Cleanup resources, remove finalizer"]
 ```
@@ -72,17 +72,8 @@ Reconciliation invariants:
 
 ## Four-layer isolation model
 
-```mermaid
-flowchart TB
-    L4["Layer 4: Off-Host DMZ Firewall (one-way stateful boundary, no private routes)"]
-    L3["Layer 3: Per-Overlay Process Isolation (separate OS process, creds, bridge or namespace)"]
-    L2["Layer 2: Host / Pod Hardening (DynamicUser / cap_drop ALL / restricted PSS / nftables)"]
-    L1["Layer 1: Cell Process (userspace netstack, fail-closed prefix dialer, explicit routes)"]
-    L4 --> L3 --> L2 --> L1
-```
-
-*Each outer layer contains a failure of the layers inside it; Layer 4 (off-host stateful firewall)
-remains mandatory because a compromised host kernel can bypass Layers 1 through 3.*
+Each outer layer contains a failure of the layers inside it. Layer 4 (off-host stateful firewall)
+remains mandatory because a compromised host kernel can bypass Layers 1 through 3.
 
 | Layer | Threat mitigated | Enforcement |
 | --- | --- | --- |

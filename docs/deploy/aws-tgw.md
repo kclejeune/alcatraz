@@ -34,8 +34,8 @@ connections into the DMZ VPC and drops any connection initiated from the DMZ tow
      stateful rule allowing only Main VPC CIDRs to initiate connections to DMZ VPC route ports.
    - **Supplemental monitoring:** configure a scheduled AWS Network Access Analyzer scope
      asserting zero reachable paths from the DMZ VPC to the Main VPC.
-   - Do not use NACLs for direction control; NACLs are stateless and cannot distinguish new
-     connections from reply traffic.
+   - Do not use Network ACLs (NACLs) for direction control; NACLs are stateless and cannot
+     distinguish new connections from reply traffic.
 3. **Security groups (defense in depth):**
    - Main VPC security groups allow nothing inbound from the DMZ VPC CIDR.
    - Cell security groups allow inbound only on declared route ports from Main VPC CIDRs, plus
@@ -50,9 +50,9 @@ connections into the DMZ VPC and drops any connection initiated from the DMZ tow
 - **Metadata check:** start cells with `--require-egress-filter` so startup aborts if
   `169.254.169.254` responds.
 - **Strict egress (optional):** direct peer-to-peer mode requires outbound UDP to public IPs.
-  Blocking outbound UDP from the DMZ subnet forces Tailscale onto DERP relays over TCP `443`,
-  enabling FQDN-based egress filtering. WireGuard peers have fixed endpoints that can be
-  allowlisted by IP and UDP port.
+  Blocking outbound UDP from the DMZ subnet forces Tailscale onto its HTTPS relay servers (DERP)
+  over TCP `443`, enabling FQDN-based egress filtering. WireGuard peers have fixed endpoints that
+  can be allowlisted by IP and UDP port.
 
 ## 3. Verify and roll back
 

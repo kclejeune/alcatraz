@@ -1,12 +1,13 @@
 # Threat Model
 
-Trust boundaries, threat scenarios, implemented controls, and residual risks for the Alcatraz MVP.
+This threat model defines Alcatraz's trust boundaries, threat scenarios, implemented security
+controls, and residual risks for the default **`dialer`** role.
 
-This baseline covers the default **`dialer`** role. The optional **`overlay-listener`** role
-accepts connections inside one trusted Tailscale or NetBird network where clients and upstreams
-share that network; operators choosing `overlay-listener` must trust the overlay identity
-provider, restrict allowed callers, and maintain the same off-host DMZ boundary. See
-[Networking Architecture](security/networking.md) before selecting a role.
+The optional **`overlay-listener`** role accepts connections inside one trusted Tailscale or
+NetBird network where clients and upstreams share that network; operators choosing
+`overlay-listener` must trust the overlay identity provider, restrict allowed callers, and
+maintain the same off-host DMZ boundary. See [Networking Architecture](security/networking.md)
+before selecting a role.
 
 ## Trust boundaries and assets
 
@@ -80,7 +81,7 @@ prefix-checked dialing constrains outbound overlay traffic.*
 ### 2. Poisoned overlay DNS redirects a route to a private or metadata IP
 
 - **Vectors:** a compromised overlay control plane or DNS server resolves an upstream hostname to
-  `169.254.169.254` or a LAN address such as `192.168.10.1`.
+  the cloud metadata IP (`169.254.169.254`) or a private LAN address such as `192.168.10.1`.
 - **Controls:**
   - `driver.Dialer` resolves hostnames strictly through `Driver.Resolve()` (overlay DNS or static
     `hosts` only, never host DNS) and refuses any IP outside `Driver.Prefixes()` with
@@ -99,8 +100,8 @@ prefix-checked dialing constrains outbound overlay traffic.*
 ### 4. Unauthorized consumer or forged proxy headers on the trusted side
 
 - **Vectors:** a host outside `sources.cidrs` connects to a route, or a client sends forged PROXY
-  v2 headers, forged `Remote-User` headers, or `Connection: <InjectHeader>` to strip injected
-  credentials.
+  v2 headers, forged `Remote-User` headers, or a hop-by-hop `Connection: <InjectHeader>` header to
+  strip injected credentials.
 - **Controls:**
   - Source CIDR allowlists run on accept (or per datagram for UDP and QUIC/HTTP3) before
     application bytes are processed.
@@ -134,12 +135,13 @@ prefix-checked dialing constrains outbound overlay traffic.*
 ### 6. Resource exhaustion and config or UAPI injection
 
 - **Vectors:** stalled upstreams, oversized headers, active TCP sessions delaying ephemeral TTL
-  expiry, crafted WireGuard endpoints injecting UAPI directives, or path traversal in `SecretRef`.
+  expiry, crafted WireGuard endpoints injecting directives into WireGuard's text-based UAPI
+  interface, or path traversal in `SecretRef`.
 - **Controls:**
   - Per-route `maxConns`, `dialTimeout`, `idleTimeout`, `responseHeaderTimeout`, and
     `maxHeaderBytes` are enforced across TCP, UDP, TLS passthrough, HTTP/HTTPS, and HTTP/3.
-  - Active TCP and TLS-passthrough sessions close promptly when `ctx` cancels on `SIGTERM` or TTL
-    expiry.
+  - Active TCP and TLS-passthrough sessions close promptly when the runtime context cancels on
+    `SIGTERM` or TTL expiry.
   - Strict YAML and JSON decoding (`yaml.UnmarshalStrict`, `DisallowUnknownFields`), DNS-1123
     validation on `metadata.name`, numeric port and whitespace rejection on WireGuard endpoints,
     canonical `netip.Prefix.Masked()` UAPI output, and path-character rejection in `FileResolver`.
@@ -152,4 +154,4 @@ prefix-checked dialing constrains outbound overlay traffic.*
 | WireGuard live inbound-isolation conformance | Verified | `internal/driver/wireguard/conformance_test.go` |
 | Tailscale/Headscale live inbound-isolation conformance | Verified | `test/conformance/run-headscale.sh` |
 | L7, UDP, QUIC/HTTP3, PROXY v2, auth, and secret-free telemetry tests | Verified | `go test ./...` |
-| Homelab NixOS isolated-VLAN canary probe and smoke test | Open | Operator verification before `v0.1.0` |
+| Homelab NixOS isolated-VLAN canary probe and smoke test | Open | Pending live operator verification on a homelab NixOS host |

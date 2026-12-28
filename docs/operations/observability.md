@@ -22,12 +22,7 @@ before upstream dialing by default.*
 Every completed L4 connection and L7 request reaching a route handler emits one newline-delimited
 JSON event to `stdout`. Operational logs write to `stderr`.
 
-- **Early rejections:** responses terminated inside route middleware record `closeReason:
-  "middleware"`; rejections before route dispatch may have no route attribution.
-- **Admin mutations:** UI and reload mutations record an `action`, `actor` (when available),
-  `result`, and process-local `generation`. The embedded Admin UI retains the last 100 events.
-- **Synchronous output:** audit writes are synchronous, so a stalled `stdout` collector can delay
-  request completion. Failed writes increment `auditFailures` in UI status.
+Example audit event:
 
 ```json
 {
@@ -56,6 +51,15 @@ JSON event to `stdout`. Operational logs write to `stderr`.
 | `proxy` | `sources.proxyProtocol` active | Transport TCP peer IP that sent the PROXY v2 header. |
 | `identity` | Inbound auth verified | Authenticated caller (JWT `sub`, mTLS SAN, OIDC user, or `trustedHeader` user). |
 | `traceId`, `spanId` | OpenTelemetry enabled | Active trace and span identifiers for correlation. |
+
+Operational notes for audit consumers:
+
+- **Early rejections:** responses terminated inside route middleware record `closeReason:
+  "middleware"`; rejections before route dispatch may have no route attribution.
+- **Admin mutations:** UI and reload mutations record an `action`, `actor` (when available),
+  `result`, and process-local `generation`. The embedded Admin UI retains the last 100 events.
+- **Synchronous output:** audit writes are synchronous, so a stalled `stdout` collector can delay
+  request completion. Failed writes increment `auditFailures` in UI status.
 
 ## Prometheus metrics
 
@@ -104,7 +108,7 @@ spec:
 - **Collector placement:** point `otlp.endpoint` at a collector inside the DMZ or over an explicit
   egress path. Never open a DMZ-to-LAN rule for telemetry.
 - **No upstream trace leakage by default:** `propagateToUpstream` defaults to `false`, and the L7
-  proxy strips incoming `Traceparent` and `Tracestate` headers so internal trace IDs do not reach
-  untrusted overlay services.
+  proxy strips incoming W3C distributed-tracing headers (`Traceparent` and `Tracestate`) so
+  internal trace IDs do not reach untrusted overlay services.
 - **No PII or secrets in spans:** spans record cell name, route name, protocol, status, and byte
   counts, never auth tokens, headers, or query strings.
