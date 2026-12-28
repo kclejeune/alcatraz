@@ -42,7 +42,9 @@ export function mermaidFence(): HastPluginDefinition {
       filter: ["pre"],
       visit(node) {
         const pre = node as HastNode;
-        const code = pre.children?.find((child) => child.type === "element" && child.tagName === "code");
+        const code = pre.children?.find(
+          (child) => child.type === "element" && child.tagName === "code",
+        );
         if (!code || !classNames(code).includes("language-mermaid")) return;
         return {
           type: "element",

@@ -43,14 +43,14 @@ spec:
 
 ### Permission ceilings (`spec.ui.mode`)
 
-| Mode | Allowed actions |
-| --- | --- |
-| `off` | Disabled (default). No UI listener is bound. |
-| `view` | Read status, visible routes, and recent audit events only. |
-| `toggle` | Read status, routes, and audit log; toggle existing routes on/off live. |
-| `routes` | Everything in `toggle`, plus discover overlay peers (`GET /api/peers`) and add, edit (`PUT /api/routes/{name}`), or delete dynamic routes persisted to `ui-state.json`. |
-| `networks` | Everything in `routes`, plus trigger live manifest and TLS certificate reloads (`POST /api/cell/reload`). |
-| `admin` | Compatibility alias for `networks`. The ACL action `admin` remains shorthand for all actions. |
+| Mode       | Allowed actions                                                                                                                                                         |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`      | Disabled (default). No UI listener is bound.                                                                                                                            |
+| `view`     | Read status, visible routes, and recent audit events only.                                                                                                              |
+| `toggle`   | Read status, routes, and audit log; toggle existing routes on/off live.                                                                                                 |
+| `routes`   | Everything in `toggle`, plus discover overlay peers (`GET /api/peers`) and add, edit (`PUT /api/routes/{name}`), or delete dynamic routes persisted to `ui-state.json`. |
+| `networks` | Everything in `routes`, plus trigger live manifest and TLS certificate reloads (`POST /api/cell/reload`).                                                               |
+| `admin`    | Compatibility alias for `networks`. The ACL action `admin` remains shorthand for all actions.                                                                           |
 
 All mutating endpoints require the `X-Alcatraz-UI: 1` header in addition to the configured inbound
 authentication (`oidc`, `mtls`, `jwt`, `trustedHeader`, `token`, `password`, or `basic`).

@@ -40,15 +40,15 @@ flowchart TD
     DMZ -. "Blocked: DMZ -> Trusted" .-> FW
 ```
 
-*Each zone is separated by an explicit enforcement boundary: the off-host stateful firewall blocks
+_Each zone is separated by an explicit enforcement boundary: the off-host stateful firewall blocks
 DMZ-to-Trusted initiation, per-overlay process isolation prevents cross-cell pivoting, and
-prefix-checked dialing constrains outbound overlay traffic.*
+prefix-checked dialing constrains outbound overlay traffic._
 
-| Zone | Trust level | Assets |
-| --- | --- | --- |
-| Trusted network (LAN or main VPC) | Trusted | Internal hosts, services, forward-auth proxies (for example, Authelia), client identities |
-| DMZ segment (VLAN, DMZ VPC, or Kubernetes namespace) | Isolated | `cell` processes, overlay credentials, TLS keys, persistent node state |
-| Third-party overlay (Tailscale, Headscale, WireGuard, NetBird) | Untrusted | Remote services reached through declared routes; remote control planes and peers |
+| Zone                                                           | Trust level | Assets                                                                                    |
+| -------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------- |
+| Trusted network (LAN or main VPC)                              | Trusted     | Internal hosts, services, forward-auth proxies (for example, Authelia), client identities |
+| DMZ segment (VLAN, DMZ VPC, or Kubernetes namespace)           | Isolated    | `cell` processes, overlay credentials, TLS keys, persistent node state                    |
+| Third-party overlay (Tailscale, Headscale, WireGuard, NetBird) | Untrusted   | Remote services reached through declared routes; remote control planes and peers          |
 
 ## Out of scope
 
@@ -148,10 +148,10 @@ prefix-checked dialing constrains outbound overlay traffic.*
 
 ## Verification status
 
-| Check | Status | Evidence / scope |
-| --- | --- | --- |
-| Prefix-enforcing dialer unit tests | Verified | `internal/driver` unit tests |
-| WireGuard live inbound-isolation conformance | Verified | `internal/driver/wireguard/conformance_test.go` |
-| Tailscale/Headscale live inbound-isolation conformance | Verified | `test/conformance/run-headscale.sh` |
-| L7, UDP, QUIC/HTTP3, PROXY v2, auth, and secret-free telemetry tests | Verified | `go test ./...` |
-| Homelab NixOS isolated-VLAN canary probe and smoke test | Open | Pending live operator verification on a homelab NixOS host |
+| Check                                                                | Status   | Evidence / scope                                           |
+| -------------------------------------------------------------------- | -------- | ---------------------------------------------------------- |
+| Prefix-enforcing dialer unit tests                                   | Verified | `internal/driver` unit tests                               |
+| WireGuard live inbound-isolation conformance                         | Verified | `internal/driver/wireguard/conformance_test.go`            |
+| Tailscale/Headscale live inbound-isolation conformance               | Verified | `test/conformance/run-headscale.sh`                        |
+| L7, UDP, QUIC/HTTP3, PROXY v2, auth, and secret-free telemetry tests | Verified | `go test ./...`                                            |
+| Homelab NixOS isolated-VLAN canary probe and smoke test              | Open     | Pending live operator verification on a homelab NixOS host |

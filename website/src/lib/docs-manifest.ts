@@ -197,14 +197,6 @@ export const DOC_SECTIONS: readonly DocSection[] = [
         description:
           "Trust boundaries, attack vectors, implemented security controls, and residual risks.",
       },
-      {
-        id: "security/netbird-embed",
-        label: "NetBird Embedded Client",
-        source: "spikes/netbird-embed.md",
-        title: "NetBird Embedded Client",
-        description:
-          "Technical evaluation of github.com/netbirdio/netbird/client/embed for userspace netstack and inbound blocking.",
-      },
     ],
   },
 ];

@@ -14,18 +14,18 @@ flowchart TD
     Dial --> Up["Remote Overlay Service"]
 ```
 
-*The edge proxy terminates public TLS and middleware without holding overlay credentials; L7
+_The edge proxy terminates public TLS and middleware without holding overlay credentials; L7
 routes hand off identity over mTLS and `trustedHeader`, L4 routes preserve client IPs over PROXY
-Protocol v2, and the cell dials only declared overlay upstreams.*
+Protocol v2, and the cell dials only declared overlay upstreams._
 
 ## Integration matrix
 
-| Edge proxy | L7 auth handoff | L4 client IP preservation | Best fit |
-| --- | --- | --- | --- |
-| **Caddy** | `forward_auth` + mTLS (`trustedHeader`) | Optional plugin | Simplest automatic HTTPS, DNS-01, and HTTP/3 |
-| **Traefik** | ForwardAuth + `serversTransport` mTLS | Native TCP PROXY Protocol v2 | Docker Compose and Kubernetes stacks |
-| **nginx** | `proxy_ssl_*` mTLS | `stream` with `proxy_protocol v2` (nginx 1.31.4+) | Existing nginx or NixOS DMZ hosts |
-| **Kubernetes Gateway API** | `HTTPRoute` to `alcatraz-<cell>` Service | `TLSRoute` or L4 PROXY v2 | Cluster-native ingress with `ReferenceGrant` |
+| Edge proxy                 | L7 auth handoff                          | L4 client IP preservation                         | Best fit                                     |
+| -------------------------- | ---------------------------------------- | ------------------------------------------------- | -------------------------------------------- |
+| **Caddy**                  | `forward_auth` + mTLS (`trustedHeader`)  | Optional plugin                                   | Simplest automatic HTTPS, DNS-01, and HTTP/3 |
+| **Traefik**                | ForwardAuth + `serversTransport` mTLS    | Native TCP PROXY Protocol v2                      | Docker Compose and Kubernetes stacks         |
+| **nginx**                  | `proxy_ssl_*` mTLS                       | `stream` with `proxy_protocol v2` (nginx 1.31.4+) | Existing nginx or NixOS DMZ hosts            |
+| **Kubernetes Gateway API** | `HTTPRoute` to `alcatraz-<cell>` Service | `TLSRoute` or L4 PROXY v2                         | Cluster-native ingress with `ReferenceGrant` |
 
 ## Caddy
 

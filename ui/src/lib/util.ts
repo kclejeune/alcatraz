@@ -1,4 +1,4 @@
-import type { AuditEvent, FleetCellSummary, TrustedHeaderProfile } from './api';
+import type { AuditEvent, FleetCellSummary, TrustedHeaderProfile } from "./api";
 
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -8,7 +8,7 @@ export function formatBytes(n: number): string {
 
 /** Shorten `s` to at most `max` characters, ending in an ellipsis when cut. */
 export function truncate(s: string, max: number): string {
-  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+  return s.length > max ? s.slice(0, max - 1) + "…" : s;
 }
 
 export function errorMessage(err: unknown): string {
@@ -18,7 +18,7 @@ export function errorMessage(err: unknown): string {
 /** Split a comma-separated form value into trimmed, non-empty entries. */
 export function splitList(s: string): string[] {
   return s
-    .split(',')
+    .split(",")
     .map((v) => v.trim())
     .filter(Boolean);
 }
@@ -29,29 +29,29 @@ export function matchesQuery(q: string, ...fields: (string | number | undefined)
 }
 
 export function auditOk(ev: AuditEvent): boolean {
-  if (ev.closeReason === 'aborted') return false;
+  if (ev.closeReason === "aborted") return false;
   if (ev.status) return ev.status < 400;
-  return ev.closeReason === 'ok' || ev.closeReason === 'closed';
+  return ev.closeReason === "ok" || ev.closeReason === "closed";
 }
 
-export type RouteHealth = 'disabled' | 'down' | 'up' | 'unknown';
+export type RouteHealth = "disabled" | "down" | "up" | "unknown";
 
 export function auditLabel(ev: AuditEvent): string {
   if (!ev.action) return ev.route;
-  const action = ev.action.replace('{name}', ev.route);
-  const target = ev.route && !ev.action.includes('{name}') ? ` · ${ev.route}` : '';
+  const action = ev.action.replace("{name}", ev.route);
+  const target = ev.route && !ev.action.includes("{name}") ? ` · ${ev.route}` : "";
   return `${action}${target} · generation ${ev.generation ?? 0}`;
 }
 
 export function routeHealth(r: { enabled: boolean; reachable?: boolean }): RouteHealth {
-  if (!r.enabled) return 'disabled';
-  if (r.reachable === false) return 'down';
-  return r.reachable === true ? 'up' : 'unknown';
+  if (!r.enabled) return "disabled";
+  if (r.reachable === false) return "down";
+  return r.reachable === true ? "up" : "unknown";
 }
 
 export function fleetRouteCounts(cells: FleetCellSummary[]) {
-  const configured = cells.filter(c => c.configOnly);
-  const live = cells.filter(c => !c.configOnly);
+  const configured = cells.filter((c) => c.configOnly);
+  const live = cells.filter((c) => !c.configOnly);
   const total = (items: FleetCellSummary[]) => items.reduce((n, c) => n + c.routesTotal, 0);
   return {
     active: live.reduce((n, c) => n + c.routesActive, 0),
@@ -63,15 +63,15 @@ export function fleetRouteCounts(cells: FleetCellSummary[]) {
   };
 }
 
-const MUTED_BG = 'bg-slate-300 dark:bg-zinc-600';
-const MUTED_FILL = 'fill-slate-300 dark:fill-zinc-600';
+const MUTED_BG = "bg-slate-300 dark:bg-zinc-600";
+const MUTED_FILL = "fill-slate-300 dark:fill-zinc-600";
 
 /** Status-dot colours (HTML `bg-` and SVG `fill-`) and tooltip per health state. */
 export const HEALTH_STYLE: Record<RouteHealth, { bg: string; fill: string; label: string }> = {
-  disabled: { bg: MUTED_BG, fill: MUTED_FILL, label: 'Disabled' },
-  down: { bg: 'bg-red-500', fill: 'fill-red-500', label: 'Upstream unreachable' },
-  up: { bg: 'bg-emerald-500', fill: 'fill-emerald-500', label: 'Upstream reachable' },
-  unknown: { bg: MUTED_BG, fill: MUTED_FILL, label: 'Reachability unknown' },
+  disabled: { bg: MUTED_BG, fill: MUTED_FILL, label: "Disabled" },
+  down: { bg: "bg-red-500", fill: "fill-red-500", label: "Upstream unreachable" },
+  up: { bg: "bg-emerald-500", fill: "fill-emerald-500", label: "Upstream reachable" },
+  unknown: { bg: MUTED_BG, fill: MUTED_FILL, label: "Reachability unknown" },
 };
 
 /**
@@ -101,7 +101,7 @@ export function groupByCidr<T extends { name: string; sourceCidrs?: string[] }>(
 export function onActivateKey(fn: () => void, skipInside?: string) {
   return (e: KeyboardEvent) => {
     if (skipInside && (e.target as HTMLElement)?.closest(skipInside)) return;
-    if (e.key === 'Enter' || e.key === ' ') {
+    if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       fn();
     }
@@ -130,7 +130,7 @@ export function safeExternalURL(raw?: string): string | null {
   if (!raw) return null;
   try {
     const u = new URL(raw);
-    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : null;
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
   } catch {
     return null;
   }
@@ -138,7 +138,7 @@ export function safeExternalURL(raw?: string): string | null {
 
 export interface NewRouteAuthForm {
   protocol: string;
-  authMode: '' | 'trustedHeader' | 'oidc' | 'none';
+  authMode: "" | "trustedHeader" | "oidc" | "none";
   confirmUnauthenticated: boolean;
   trustedHeader?: TrustedHeaderProfile;
   oidcClientRef: string;
@@ -148,19 +148,19 @@ export interface NewRouteAuthForm {
 }
 
 /** Auth fields for a new route, with no mode preselected. */
-export function newRouteAuthForm(): Omit<NewRouteAuthForm, 'protocol'> {
+export function newRouteAuthForm(): Omit<NewRouteAuthForm, "protocol"> {
   return {
-    authMode: '',
+    authMode: "",
     confirmUnauthenticated: false,
-    oidcClientRef: '',
-    oidcAllowedEmails: '',
-    oidcAllowedDomains: '',
-    oidcAllowedGroups: '',
+    oidcClientRef: "",
+    oidcAllowedEmails: "",
+    oidcAllowedDomains: "",
+    oidcAllowedGroups: "",
   };
 }
 
 export function isL7Protocol(protocol: string): boolean {
-  return protocol === 'http' || protocol === 'https' || protocol === 'grpc';
+  return protocol === "http" || protocol === "https" || protocol === "grpc";
 }
 
 /**
@@ -169,31 +169,31 @@ export function isL7Protocol(protocol: string): boolean {
  */
 export function buildNewRouteAuth(form: NewRouteAuthForm) {
   if (!form.authMode) {
-    throw new Error('Select an inbound authentication mode before saving.');
+    throw new Error("Select an inbound authentication mode before saving.");
   }
-  if (form.authMode === 'trustedHeader') {
+  if (form.authMode === "trustedHeader") {
     if (!isL7Protocol(form.protocol)) {
-      throw new Error('Trusted header authentication is only supported on HTTP or gRPC routes.');
+      throw new Error("Trusted header authentication is only supported on HTTP or gRPC routes.");
     }
     if (!form.trustedHeader) {
-      throw new Error('A trusted header profile must be configured by the operator.');
+      throw new Error("A trusted header profile must be configured by the operator.");
     }
-    return { inbound: { mode: 'trustedHeader', trustedHeader: form.trustedHeader } };
+    return { inbound: { mode: "trustedHeader", trustedHeader: form.trustedHeader } };
   }
-  if (form.authMode === 'oidc') {
-    if (form.protocol !== 'http' && form.protocol !== 'https') {
-      throw new Error('OIDC authentication is only supported on HTTP or HTTPS routes.');
+  if (form.authMode === "oidc") {
+    if (form.protocol !== "http" && form.protocol !== "https") {
+      throw new Error("OIDC authentication is only supported on HTTP or HTTPS routes.");
     }
     const clientRef = form.oidcClientRef.trim();
     if (!clientRef) {
-      throw new Error('Select an instance-level OIDC client.');
+      throw new Error("Select an instance-level OIDC client.");
     }
     const allowedEmails = splitList(form.oidcAllowedEmails);
     const allowedDomains = splitList(form.oidcAllowedDomains);
     const allowedGroups = splitList(form.oidcAllowedGroups);
     return {
       inbound: {
-        mode: 'oidc',
+        mode: "oidc",
         oidc: {
           clientRef,
           ...(allowedEmails.length > 0 ? { allowedEmails } : {}),
@@ -203,11 +203,13 @@ export function buildNewRouteAuth(form: NewRouteAuthForm) {
       },
     };
   }
-  if (form.authMode === 'none') {
+  if (form.authMode === "none") {
     if (!form.confirmUnauthenticated) {
-      throw new Error('Explicitly confirm unauthenticated access before creating a route with auth mode "none".');
+      throw new Error(
+        'Explicitly confirm unauthenticated access before creating a route with auth mode "none".',
+      );
     }
-    return { inbound: { mode: 'none', allowUnauthenticated: true } };
+    return { inbound: { mode: "none", allowUnauthenticated: true } };
   }
   throw new Error(`Unsupported authentication mode: ${form.authMode}`);
 }

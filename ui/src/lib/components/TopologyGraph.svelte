@@ -1,7 +1,15 @@
 <script lang="ts">
-  import type { CellStatusResponse, RouteSummary } from '../api';
-  import { HEALTH_STYLE, bezier, groupByCidr, nodeY as layoutY, onActivateKey, routeHealth, truncate } from '../util';
-  import RouteSwitch from './RouteSwitch.svelte';
+  import type { CellStatusResponse, RouteSummary } from "../api";
+  import {
+    HEALTH_STYLE,
+    bezier,
+    groupByCidr,
+    nodeY as layoutY,
+    onActivateKey,
+    routeHealth,
+    truncate,
+  } from "../util";
+  import RouteSwitch from "./RouteSwitch.svelte";
 
   interface Props {
     status: CellStatusResponse | null;
@@ -18,8 +26,8 @@
 
   // Deduplicate source CIDRs across routes for the left "Trusted Sources" column.
   let sourceNodes = $derived.by(() => {
-    const groups = groupByCidr(routes, 'Local / Configured CIDRs');
-    return groups.length > 0 ? groups.slice(0, 6) : [{ cidr: 'Trusted Network', members: [] }];
+    const groups = groupByCidr(routes, "Local / Configured CIDRs");
+    return groups.length > 0 ? groups.slice(0, 6) : [{ cidr: "Trusted Network", members: [] }];
   });
 
   let enabledCount = $derived(routes.filter((r) => r.enabled).length);
@@ -37,15 +45,15 @@
 
   function protoBadgeClass(proto: string): string {
     switch (proto) {
-      case 'https':
-      case 'http':
-        return 'chip chip-sky font-semibold';
-      case 'grpc':
-        return 'chip chip-indigo font-semibold';
-      case 'udp':
-        return 'chip chip-amber font-semibold';
+      case "https":
+      case "http":
+        return "chip chip-sky font-semibold";
+      case "grpc":
+        return "chip chip-indigo font-semibold";
+      case "udp":
+        return "chip chip-amber font-semibold";
       default:
-        return 'chip chip-neutral font-semibold';
+        return "chip chip-neutral font-semibold";
     }
   }
 </script>
@@ -60,7 +68,9 @@
 
 <!-- Desktop Interactive Topology Graph -->
 <div class="hidden md:block">
-  <div class="mb-3 flex items-center justify-between gap-4 px-1 text-xs text-slate-500 dark:text-zinc-400">
+  <div
+    class="mb-3 flex items-center justify-between gap-4 px-1 text-xs text-slate-500 dark:text-zinc-400"
+  >
     <div class="flex items-center gap-4">
       <span class="inline-flex items-center gap-1.5">
         <span class="w-5 border-t-2 border-sky-600 dark:border-sky-400"></span>
@@ -74,7 +84,9 @@
     <span>Select a route to inspect or toggle it</span>
   </div>
 
-  <div class="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+  <div
+    class="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60"
+  >
     <svg
       viewBox="0 0 {svgW} {svgH}"
       class="h-auto w-full select-none"
@@ -82,13 +94,28 @@
       aria-label="Alcatraz cell network topology graph"
     >
       <!-- Column zone labels -->
-      <text x="115" y="22" text-anchor="middle" class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500">
+      <text
+        x="115"
+        y="22"
+        text-anchor="middle"
+        class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500"
+      >
         Trusted Sources
       </text>
-      <text x="430" y="22" text-anchor="middle" class="fill-sky-700 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-sky-400">
+      <text
+        x="430"
+        y="22"
+        text-anchor="middle"
+        class="fill-sky-700 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-sky-400"
+      >
         Alcatraz Cell
       </text>
-      <text x="755" y="22" text-anchor="middle" class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500">
+      <text
+        x="755"
+        y="22"
+        text-anchor="middle"
+        class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500"
+      >
         Overlay Upstreams
       </text>
 
@@ -100,9 +127,11 @@
           d={bezier(210, sy, 330, centerY)}
           fill="none"
           stroke-width={active ? 2 : 1.25}
-          class={active
-            ? 'stroke-sky-600/70 transition-all dark:stroke-sky-400/70'
-            : 'stroke-slate-300/60 transition-all dark:stroke-zinc-700/60'}
+          class={
+            active
+              ? "stroke-sky-600/70 transition-all dark:stroke-sky-400/70"
+              : "stroke-slate-300/60 transition-all dark:stroke-zinc-700/60"
+          }
         />
       {/each}
 
@@ -114,12 +143,14 @@
           d={bezier(530, centerY, 610, ry)}
           fill="none"
           stroke-width={isHighlighted ? 2.75 : route.enabled ? 2 : 1.5}
-          stroke-dasharray={route.enabled ? undefined : '5 5'}
-          class={route.enabled
-            ? isHighlighted
-              ? 'stroke-emerald-500 transition-all dark:stroke-emerald-400'
-              : 'stroke-sky-600/80 transition-all dark:stroke-sky-400/80'
-            : 'stroke-slate-300 transition-all dark:stroke-zinc-700'}
+          stroke-dasharray={route.enabled ? undefined : "5 5"}
+          class={
+            route.enabled
+              ? isHighlighted
+                ? "stroke-emerald-500 transition-all dark:stroke-emerald-400"
+                : "stroke-sky-600/80 transition-all dark:stroke-sky-400/80"
+              : "stroke-slate-300 transition-all dark:stroke-zinc-700"
+          }
         />
         <!-- Port label pill on edge -->
         <g transform="translate(570, {(centerY + ry) / 2})">
@@ -155,11 +186,15 @@
             stroke-width="1.25"
           />
           <circle cx="18" cy="24" r="4" class="fill-sky-600 dark:fill-sky-400" />
-          <text x="32" y="21" class="fill-slate-800 font-mono text-[11px] font-semibold dark:fill-zinc-100">
+          <text
+            x="32"
+            y="21"
+            class="fill-slate-800 font-mono text-[11px] font-semibold dark:fill-zinc-100"
+          >
             {truncate(src.cidr, 20)}
           </text>
           <text x="32" y="36" class="fill-slate-500 text-[10px] dark:fill-zinc-400">
-            {src.members.length} {src.members.length === 1 ? 'route' : 'routes'}
+            {src.members.length} {src.members.length === 1 ? "route" : "routes"}
           </text>
         </g>
       {/each}
@@ -174,23 +209,33 @@
           stroke-width="2"
         />
         <!-- Status dot -->
-        <circle
-          cx="21"
-          cy="22"
-          r="5"
-          class={status?.up ? 'fill-emerald-500' : 'fill-red-500'}
-        />
-        <text x="33" y="26" class="fill-slate-900 font-mono text-[12.5px] font-bold dark:fill-zinc-100">
-          {status?.cell ?? 'cell'}
+        <circle cx="21" cy="22" r="5" class={status?.up ? "fill-emerald-500" : "fill-red-500"} />
+        <text
+          x="33"
+          y="26"
+          class="fill-slate-900 font-mono text-[12.5px] font-bold dark:fill-zinc-100"
+        >
+          {status?.cell ?? "cell"}
         </text>
         <text x="16" y="48" class="fill-slate-500 font-mono text-[10px] dark:fill-zinc-400">
-          driver: {status?.driver ?? '-'}
+          driver: {status?.driver ?? "-"}
         </text>
         <text x="16" y="65" class="fill-slate-500 font-mono text-[10px] dark:fill-zinc-400">
-          role: {status?.role ?? '-'}
+          role: {status?.role ?? "-"}
         </text>
-        <line x1="14" y1="78" x2="186" y2="78" class="stroke-slate-200 dark:stroke-zinc-800" stroke-width="1" />
-        <text x="16" y="98" class="fill-slate-700 font-mono text-[10.5px] font-medium dark:fill-zinc-200">
+        <line
+          x1="14"
+          y1="78"
+          x2="186"
+          y2="78"
+          class="stroke-slate-200 dark:stroke-zinc-800"
+          stroke-width="1"
+        />
+        <text
+          x="16"
+          y="98"
+          class="fill-slate-700 font-mono text-[10.5px] font-medium dark:fill-zinc-200"
+        >
           {status?.peers ?? 0} overlay peers
         </text>
         <text x="16" y="113" class="fill-emerald-600 font-mono text-[10px] dark:fill-emerald-400">
@@ -223,14 +268,13 @@
             stroke-width={isSelected ? 2 : 1.25}
           />
           <!-- Enabled & reachability indicator dot -->
-          <circle
-            cx="16"
-            cy="20"
-            r="4.5"
-            class={HEALTH_STYLE[routeHealth(route)].fill}
-          />
+          <circle cx="16" cy="20" r="4.5" class={HEALTH_STYLE[routeHealth(route)].fill} />
           <!-- Route name -->
-          <text x="28" y="24" class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100">
+          <text
+            x="28"
+            y="24"
+            class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100"
+          >
             {truncate(route.name, 26)}
           </text>
           <!-- Protocol pill -->
@@ -249,14 +293,14 @@
             text-anchor="middle"
             class="fill-slate-700 font-mono text-[9.5px] font-semibold uppercase dark:fill-zinc-300"
           >
-            {route.protocol === 'tls-passthrough' ? 'tls-pt' : route.protocol}
+            {route.protocol === "tls-passthrough" ? "tls-pt" : route.protocol}
           </text>
           <!-- Upstream target -->
           <text x="28" y="43" class="fill-slate-500 font-mono text-[10px] dark:fill-zinc-400">
             {truncate(route.upstream, 30)}
           </text>
           <!-- Auth mode tag -->
-          {#if route.authMode && route.authMode !== 'none'}
+          {#if route.authMode && route.authMode !== "none"}
             <text
               x="278"
               y="43"
@@ -278,7 +322,12 @@
             stroke-dasharray="4 4"
             class="fill-transparent stroke-slate-300 dark:stroke-zinc-700"
           />
-          <text x="145" y="28" text-anchor="middle" class="fill-slate-400 text-xs dark:fill-zinc-500">
+          <text
+            x="145"
+            y="28"
+            text-anchor="middle"
+            class="fill-slate-400 text-xs dark:fill-zinc-500"
+          >
             No routes configured
           </text>
         </g>
@@ -290,10 +339,10 @@
 <!-- Mobile Vertical Topology Stack -->
 <div class="space-y-3 md:hidden">
   <!-- Trusted Sources Card -->
-  <div class="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
-    <div class="section-label">
-      Trusted Sources
-    </div>
+  <div
+    class="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900"
+  >
+    <div class="section-label">Trusted Sources</div>
     <div class="mt-2 flex flex-wrap gap-1.5">
       {#each sourceNodes as src (src.cidr)}
         <span class="chip chip-neutral">
@@ -306,20 +355,28 @@
   {@render connector()}
 
   <!-- Alcatraz Cell Hub Card -->
-  <div class="rounded-xl border-2 border-sky-600/50 bg-white p-4 dark:border-sky-500/50 dark:bg-zinc-900">
+  <div
+    class="rounded-xl border-2 border-sky-600/50 bg-white p-4 dark:border-sky-500/50 dark:bg-zinc-900"
+  >
     <div class="flex items-center justify-between">
       <div class="flex items-center gap-2">
-        <span class="h-2.5 w-2.5 rounded-full {status?.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
-        <span class="font-mono text-sm font-bold">{status?.cell ?? 'cell'}</span>
+        <span
+          class="h-2.5 w-2.5 rounded-full {status?.up ? 'bg-emerald-500' : 'bg-red-500'}"
+        ></span>
+        <span class="font-mono text-sm font-bold">{status?.cell ?? "cell"}</span>
       </div>
       <span class="chip chip-sky">
-        {status?.driver ?? '-'}
+        {status?.driver ?? "-"}
       </span>
     </div>
-    <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-slate-500 dark:text-zinc-400">
-      <span>role: {status?.role ?? '-'}</span>
+    <div
+      class="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-slate-500 dark:text-zinc-400"
+    >
+      <span>role: {status?.role ?? "-"}</span>
       <span>{status?.peers ?? 0} peers</span>
-      <span class="text-emerald-600 dark:text-emerald-400">{enabledCount}/{routes.length} active</span>
+      <span class="text-emerald-600 dark:text-emerald-400">
+        {enabledCount}/{routes.length} active
+      </span>
     </div>
   </div>
 
@@ -327,15 +384,13 @@
 
   <!-- Route Upstream Cards -->
   <div class="space-y-2">
-    <div class="section-label">
-      Overlay Upstreams
-    </div>
+    <div class="section-label">Overlay Upstreams</div>
     {#each routes as route (route.name)}
       <div
         role="button"
         tabindex="0"
         onclick={() => onselect(route)}
-        onkeydown={onActivateKey(() => onselect(route), 'button')}
+        onkeydown={onActivateKey(() => onselect(route), "button")}
         class="flex items-center justify-between gap-3 rounded-xl border bg-white p-3.5 transition-colors dark:bg-zinc-900 {selectedRoute ===
         route.name
           ? 'border-sky-600 dark:border-sky-400'
@@ -360,7 +415,9 @@
         />
       </div>
     {:else}
-      <div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400">
+      <div
+        class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400"
+      >
         No routes configured.
       </div>
     {/each}

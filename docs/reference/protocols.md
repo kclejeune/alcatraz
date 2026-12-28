@@ -5,14 +5,14 @@ connections to one declared `upstream.host:upstream.port` through the overlay dr
 
 ## Protocol matrix
 
-| Protocol | Layer | Inbound TLS termination | Behavior |
-| --- | --- | --- | --- |
-| `tcp` | L4 | None | Raw bidirectional byte stream; closes promptly on context cancellation. |
-| `udp` | L4 | None | Stateful NAT session table keyed by client `addr:port` with idle expiry and session cap. |
-| `tls-passthrough` | L4 (TLS SNI) | None | Peeks `ClientHello` Server Name Indication (SNI) and rejects missing or unlisted names without terminating TLS. |
-| `http` | L7 | None | HTTP/1.1 reverse proxy with header stripping, inbound auth, and audit logging. |
-| `https` | L7 | Terminates inbound TLS | HTTP/1.1, HTTP/2, and optional QUIC/HTTP3 (`listen.http3: true`). |
-| `grpc` | L7 | Optional (`listen.tls`) | HTTP/2 (cleartext `h2c` without TLS, or TLS) preserving streaming bodies and response trailers. |
+| Protocol          | Layer        | Inbound TLS termination | Behavior                                                                                                        |
+| ----------------- | ------------ | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `tcp`             | L4           | None                    | Raw bidirectional byte stream; closes promptly on context cancellation.                                         |
+| `udp`             | L4           | None                    | Stateful NAT session table keyed by client `addr:port` with idle expiry and session cap.                        |
+| `tls-passthrough` | L4 (TLS SNI) | None                    | Peeks `ClientHello` Server Name Indication (SNI) and rejects missing or unlisted names without terminating TLS. |
+| `http`            | L7           | None                    | HTTP/1.1 reverse proxy with header stripping, inbound auth, and audit logging.                                  |
+| `https`           | L7           | Terminates inbound TLS  | HTTP/1.1, HTTP/2, and optional QUIC/HTTP3 (`listen.http3: true`).                                               |
+| `grpc`            | L7           | Optional (`listen.tls`) | HTTP/2 (cleartext `h2c` without TLS, or TLS) preserving streaming bodies and response trailers.                 |
 
 Every accepted connection or datagram passes through PROXY v2 verification (if enabled) and source
 CIDR filtering before protocol handling begins:
@@ -32,8 +32,8 @@ flowchart TD
     L7 --> Dial
 ```
 
-*Source CIDR and PROXY v2 checks gate every protocol path before application bytes are read or an
-upstream dial is attempted.*
+_Source CIDR and PROXY v2 checks gate every protocol path before application bytes are read or an
+upstream dial is attempted._
 
 ## L4 protocols
 

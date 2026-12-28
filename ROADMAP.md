@@ -4,15 +4,15 @@
 from automated checks and live verification still open. Review the release workflow results
 for the exact `v0.1.0` commit.
 
-| Surface | Implemented | Continuous check | Live verification still required |
-| --- | --- | --- | --- |
-| Dialer, listener, auth, proxy | Yes | Go tests, WireGuard and Headscale jobs | Real partner network |
-| NetBird | Yes | Unit tests, conditional live suite | Configured control plane and echo peer |
-| NixOS | Experimental | Flake and VM check | Homelab VLAN smoke test |
-| Kubernetes | Experimental | kind readiness and lifecycle | Real workload and persistent storage |
-| Compose | Experimental | Image build and example validation | Deployment smoke test |
-| Admin UI and Fleet | Yes | Typecheck, embedded asset parity, Go tests | Browser workflow |
-| Release | Tagged (`v0.1.0`) | Tag workflow | Install published binaries, image, and chart |
+| Surface                       | Implemented       | Continuous check                           | Live verification still required             |
+| ----------------------------- | ----------------- | ------------------------------------------ | -------------------------------------------- |
+| Dialer, listener, auth, proxy | Yes               | Go tests, WireGuard and Headscale jobs     | Real partner network                         |
+| NetBird                       | Yes               | Unit tests, conditional live suite         | Configured control plane and echo peer       |
+| NixOS                         | Experimental      | Flake and VM check                         | Homelab VLAN smoke test                      |
+| Kubernetes                    | Experimental      | kind readiness and lifecycle               | Real workload and persistent storage         |
+| Compose                       | Experimental      | Image build and example validation         | Deployment smoke test                        |
+| Admin UI and Fleet            | Yes               | Typecheck, embedded asset parity, Go tests | Browser workflow                             |
+| Release                       | Tagged (`v0.1.0`) | Tag workflow                               | Install published binaries, image, and chart |
 
 ## Milestones
 
@@ -28,7 +28,7 @@ serving `tcp` routes with source CIDR enforcement, TTL deadlines, and separate `
 - [x] **M1.4:** `tailscale` driver (`tsnet`, `ShieldsUp`, `RouteAll=false`, no exit node, `LocalClient.Logout`) and `wireguard` driver (`wireguard-go` and `tun/netstack`, rejecting `0.0.0.0/0` and `::/0` in `allowedIPs`, static `hosts` validated against `allowedIPs`).
 - [x] **M1.5:** `cell` binary (`run`, `validate`, `deregister`, `renew`, `version`), `tcp` L4 byte-splice listener, on-accept CIDR check, `health` listener, persisted TTL deadline, and `SIGTERM` handling.
 - [x] **M1.6:** hermetic conformance harness (`test/conformance/run-headscale.sh` and live in-process WireGuard peer) covering declared upstream dialing, inbound TCP port scans, out-of-prefix refusal, `Deregister()`, and persistent identity preservation across `Close()`.
-- [x] **M1.7:** NetBird embedded-client spike ([docs/spikes/netbird-embed.md](docs/spikes/netbird-embed.md), decision: go).
+- [x] **M1.7:** NetBird embedded-client spike (decision: go; `client/embed` implemented in `internal/driver/netbird`).
 
 ### M2: L7 routes, UDP/HTTP3, auth, and observability (complete)
 
@@ -60,13 +60,13 @@ Hardened packaging and configuration for Kubernetes, Docker Compose, and NixOS.
 
 ## Testing matrix
 
-| Layer | Coverage | Harness |
-| --- | --- | --- |
-| Unit | Schema validation, CIDR matching, PROXY v2 parsing, header stripping, TTL persistence, OTel span/audit correlation, warden manifests | `go test -count=1 ./...` |
+| Layer              | Coverage                                                                                                                                            | Harness                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Unit               | Schema validation, CIDR matching, PROXY v2 parsing, header stripping, TTL persistence, OTel span/audit correlation, warden manifests                | `go test -count=1 ./...`                                                                 |
 | Driver conformance | Declared upstream dial, inbound TCP port scan finds nothing open, out-of-prefix refusal, `Deregister()`, persistent `Close()` identity preservation | Headscale Compose script, live in-process `wireguard-go` peer, self-hosted NetBird stack |
-| Route protocols | `tcp`, `udp`, `tls-passthrough`, `http`, `https`, QUIC/HTTP3, `grpc`, all inbound and upstream auth modes, forged identity headers | `internal/proxy` and `internal/auth` suites |
-| Kubernetes | `warden` manifest hardening, projected secrets, NetworkPolicy egress exceptions, deregister Job | `internal/warden` tests (kind in CI, Calico verification pending) |
-| NixOS | Module evaluation, `systemd-analyze security`, `alcatraz.slice` nftables rules, `extraInputRules` | `nix/tests.nix` (`nixosTest`) |
+| Route protocols    | `tcp`, `udp`, `tls-passthrough`, `http`, `https`, QUIC/HTTP3, `grpc`, all inbound and upstream auth modes, forged identity headers                  | `internal/proxy` and `internal/auth` suites                                              |
+| Kubernetes         | `warden` manifest hardening, projected secrets, NetworkPolicy egress exceptions, deregister Job                                                     | `internal/warden` tests (kind in CI, Calico verification pending)                        |
+| NixOS              | Module evaluation, `systemd-analyze security`, `alcatraz.slice` nftables rules, `extraInputRules`                                                   | `nix/tests.nix` (`nixosTest`)                                                            |
 
 ## Post-MVP scope
 

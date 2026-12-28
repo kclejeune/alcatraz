@@ -17,24 +17,24 @@ flowchart TD
     Up -->|"injectHeader / mTLS"| S
 ```
 
-*Unauthenticated requests terminate before reaching the scrubber or upstream; verified callers are
+_Unauthenticated requests terminate before reaching the scrubber or upstream; verified callers are
 recorded in the secret-free audit log and stripped of trusted-side credentials before upstream
-authentication runs.*
+authentication runs._
 
 ## Inbound authentication modes
 
 Configure `routes[].auth.inbound`:
 
-| Mode | Protocols | Mechanism |
-| --- | --- | --- |
-| `none` | All | Source CIDR allowlist only. |
-| `basic` | HTTPS, TLS gRPC | HTTP Basic auth against `basic.users[].username` and `passwordRef`. |
-| `password` | HTTP, HTTPS | Browser password form with `password.secretRef` and `cookieSecretRef`; serve over TLS. |
-| `token` | HTTPS, TLS gRPC | Constant-time bearer or custom-header token match against a `SecretRef`. |
-| `trustedHeader` | `http`, `https`, `grpc` | Reads caller identity from a forward-auth proxy header (`Remote-User`, etc.). |
-| `jwt` | `http`, `https`, `grpc` | Verifies JWT signatures via JWKS, `issuer`, and `audience`. |
-| `mtls` | `https`, `grpc` | Verifies client TLS certificates against `caRef` and a Subject Alternative Name (SAN) allowlist. |
-| `oidc` | `http`, `https` | Browser OIDC Authorization Code + PKCE login with AES-GCM encrypted session cookie and claim allowlists. |
+| Mode              | Protocols                      | Mechanism                                                                                                              |
+| ----------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `none`            | All                            | Source CIDR allowlist only.                                                                                            |
+| `basic`           | HTTPS, TLS gRPC                | HTTP Basic auth against `basic.users[].username` and `passwordRef`.                                                    |
+| `password`        | HTTP, HTTPS                    | Browser password form with `password.secretRef` and `cookieSecretRef`; serve over TLS.                                 |
+| `token`           | HTTPS, TLS gRPC                | Constant-time bearer or custom-header token match against a `SecretRef`.                                               |
+| `trustedHeader`   | `http`, `https`, `grpc`        | Reads caller identity from a forward-auth proxy header (`Remote-User`, etc.).                                          |
+| `jwt`             | `http`, `https`, `grpc`        | Verifies JWT signatures via JWKS, `issuer`, and `audience`.                                                            |
+| `mtls`            | `https`, `grpc`                | Verifies client TLS certificates against `caRef` and a Subject Alternative Name (SAN) allowlist.                       |
+| `oidc`            | `http`, `https`                | Browser OIDC Authorization Code + PKCE login with AES-GCM encrypted session cookie and claim allowlists.               |
 | `overlayIdentity` | `tcp`, `http`, `https`, `grpc` | Verifies overlay peer identity (`allowedUsers`, `allowedNodes`, `allowedTags`) on `spec.role: overlay-listener` cells. |
 
 See [Admin UI](../operations/admin-ui.md) for reusable `spec.oidcClients` definitions and
@@ -152,11 +152,11 @@ For delegating approved clients or proxy headers to UI-managed dynamic routes
 
 Configure `routes[].auth.upstream`:
 
-| Mode | Behavior | Guardrail |
-| --- | --- | --- |
-| `passthrough` (default) | Forwards the request after stripping Alcatraz inbound credentials. | Allowed with any inbound mode. |
-| `injectHeader` | Injects a static header (such as an API key from a `SecretRef`) inside `httputil.ReverseProxy.Rewrite` after hop-by-hop removal. | Rejects `auth.inbound.mode: none` unless `allowUnauthenticated: true` is set. |
-| `mtls` | Presents `auth.upstream.mtls.certRef` and `auth.upstream.mtls.keyRef` when dialing the upstream TLS server. | Rejects `auth.inbound.mode: none` unless `allowUnauthenticated: true` is set. |
+| Mode                    | Behavior                                                                                                                         | Guardrail                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `passthrough` (default) | Forwards the request after stripping Alcatraz inbound credentials.                                                               | Allowed with any inbound mode.                                                |
+| `injectHeader`          | Injects a static header (such as an API key from a `SecretRef`) inside `httputil.ReverseProxy.Rewrite` after hop-by-hop removal. | Rejects `auth.inbound.mode: none` unless `allowUnauthenticated: true` is set. |
+| `mtls`                  | Presents `auth.upstream.mtls.certRef` and `auth.upstream.mtls.keyRef` when dialing the upstream TLS server.                      | Rejects `auth.inbound.mode: none` unless `allowUnauthenticated: true` is set. |
 
 ## Credential hygiene
 

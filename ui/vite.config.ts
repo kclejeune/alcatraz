@@ -1,21 +1,21 @@
-import adapter from '@sveltejs/adapter-static';
-import { sveltekit } from '@sveltejs/kit/vite';
-import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
-import tailwindcss from '@tailwindcss/vite';
-import { defineConfig } from 'vite';
+import adapter from "@sveltejs/adapter-static";
+import { sveltekit } from "@sveltejs/kit/vite";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
+import tailwindcss from "@tailwindcss/vite";
+import { defineConfig } from "vite";
 
-const target = process.env.ALCATRAZ_API ?? 'http://127.0.0.1:9099';
+const target = process.env.ALCATRAZ_API ?? "http://127.0.0.1:9099";
 
 export default defineConfig({
   plugins: [
     tailwindcss(),
     sveltekit({
       preprocess: vitePreprocess(),
-      version: { name: 'alcatraz' },
+      version: { name: "alcatraz" },
       adapter: adapter({
-        pages: '../internal/ui/dist',
-        assets: '../internal/ui/dist',
-        fallback: 'index.html',
+        pages: "../internal/ui/dist",
+        assets: "../internal/ui/dist",
+        fallback: "index.html",
         strict: false,
       }),
     }),
@@ -23,7 +23,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': {
+      "/api": {
         target,
         changeOrigin: true,
       },

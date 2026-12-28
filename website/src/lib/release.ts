@@ -103,10 +103,7 @@ export function getLatestReleaseTag(options: ReleaseTagOptions = {}): string | n
   }
 
   for (const remote of remotes) {
-    const remoteOutput = runGit(
-      ["ls-remote", "--tags", "--refs", remote, "refs/tags/v*"],
-      cwd,
-    );
+    const remoteOutput = runGit(["ls-remote", "--tags", "--refs", remote, "refs/tags/v*"], cwd);
     if (!remoteOutput) continue;
     const remoteTag = pickLatestReleaseTag(parseLsRemoteTags(remoteOutput));
     if (remoteTag) return remoteTag;

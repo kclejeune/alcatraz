@@ -1,4 +1,4 @@
-export type UIMode = 'off' | 'view' | 'toggle' | 'routes' | 'networks' | 'admin';
+export type UIMode = "off" | "view" | "toggle" | "routes" | "networks" | "admin";
 
 export interface TrustedHeaderProfile {
   userHeader: string;
@@ -9,7 +9,7 @@ export interface TrustedHeaderProfile {
 }
 
 export interface CellStatusResponse {
-  mode?: 'cell' | 'fleet';
+  mode?: "cell" | "fleet";
   expiresAt?: string;
   lastApplied?: string;
   lifecycle?: string;
@@ -85,7 +85,7 @@ export interface FleetTotals {
 
 export interface FleetSnapshot {
   partial?: boolean;
-  mode: 'fleet';
+  mode: "fleet";
   cells: FleetCellSummary[];
   totals: FleetTotals;
   generatedAt: string;
@@ -120,7 +120,7 @@ export interface RouteSummary {
   port: number;
   upstream: string;
   enabled: boolean;
-  source: 'declarative' | 'ui';
+  source: "declarative" | "ui";
   inheritedCidrs?: boolean;
   authMode?: string;
   sourceCidrs?: string[];
@@ -234,11 +234,17 @@ export function isAuthError(err: unknown): boolean {
  * Fetch a JSON API endpoint. Mutating requests carry the X-Alcatraz-UI CSRF
  * header; `json` bodies are serialized with the matching Content-Type.
  */
-async function request<T>(path: string, { method = 'GET', json }: { method?: string; json?: unknown } = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  { method = "GET", json }: { method?: string; json?: unknown } = {},
+): Promise<T> {
   const headers: Record<string, string> = {};
-  if (method !== 'GET') headers['X-Alcatraz-UI'] = '1';
-  if (json !== undefined) headers['Content-Type'] = 'application/json';
-  const signal = typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(8000) : undefined;
+  if (method !== "GET") headers["X-Alcatraz-UI"] = "1";
+  if (json !== undefined) headers["Content-Type"] = "application/json";
+  const signal =
+    typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
+      ? AbortSignal.timeout(8000)
+      : undefined;
   const res = await fetch(path, {
     method,
     headers,
@@ -255,24 +261,25 @@ async function request<T>(path: string, { method = 'GET', json }: { method?: str
 const routePath = (name: string) => `/api/routes/${encodeURIComponent(name)}`;
 
 export const api = {
-  status: () => request<CellStatusResponse>('/api/status'),
-  fleet: () => request<FleetSnapshot>('/api/fleet'),
-  routes: () => request<{ routes: RouteSummary[] }>('/api/routes'),
-  peers: () => request<{ peers: PeerInfo[] }>('/api/peers'),
+  status: () => request<CellStatusResponse>("/api/status"),
+  fleet: () => request<FleetSnapshot>("/api/fleet"),
+  routes: () => request<{ routes: RouteSummary[] }>("/api/routes"),
+  peers: () => request<{ peers: PeerInfo[] }>("/api/peers"),
   audit: (filter: AuditFilter = {}) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(filter)) {
       if (value) params.set(key, value);
     }
     const qs = params.toString();
-    return request<{ events: AuditEvent[] }>(qs ? `/api/audit?${qs}` : '/api/audit');
+    return request<{ events: AuditEvent[] }>(qs ? `/api/audit?${qs}` : "/api/audit");
   },
-  resetRoute: (name: string) => request<void>(`${routePath(name)}/toggle`, { method: 'DELETE' }),
+  resetRoute: (name: string) => request<void>(`${routePath(name)}/toggle`, { method: "DELETE" }),
   toggleRoute: (name: string) =>
-    request<{ route: string; enabled: boolean }>(`${routePath(name)}/toggle`, { method: 'POST' }),
-  addRoute: (route: NewRouteInput) => request<{ route: string }>('/api/routes', { method: 'POST', json: route }),
+    request<{ route: string; enabled: boolean }>(`${routePath(name)}/toggle`, { method: "POST" }),
+  addRoute: (route: NewRouteInput) =>
+    request<{ route: string }>("/api/routes", { method: "POST", json: route }),
   updateRoute: (name: string, route: NewRouteInput) =>
-    request<{ route: string }>(routePath(name), { method: 'PUT', json: route }),
-  deleteRoute: (name: string) => request<void>(routePath(name), { method: 'DELETE' }),
-  reloadTLS: () => request<{ reloaded: boolean }>('/api/cell/reload', { method: 'POST' }),
+    request<{ route: string }>(routePath(name), { method: "PUT", json: route }),
+  deleteRoute: (name: string) => request<void>(routePath(name), { method: "DELETE" }),
+  reloadTLS: () => request<{ reloaded: boolean }>("/api/cell/reload", { method: "POST" }),
 };

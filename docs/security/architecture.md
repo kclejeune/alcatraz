@@ -6,10 +6,10 @@ directory, and userspace network stack.
 
 ## Process boundaries
 
-| Binary | Responsibility | Network plane | Privileges |
-| --- | --- | --- | --- |
-| `cell` | Joins one overlay in userspace, enforces source/auth/rate policies, proxies declared routes, serves optional Admin UI and `/metrics` | Data plane (one overlay per process) | Non-root (`65532`), `cap_drop: ALL`, read-only rootfs, no TUN |
-| `warden` | Reconciles `alcatraz.kclj.io/v1alpha1` `Cell` CRDs into isolated Kubernetes workloads, `NetworkPolicy`, and teardown Jobs | Control plane only (zero data-plane traffic) | Namespace-scoped `Role` (`alcatraz-cells`), zero cluster-wide workload or Secret verbs |
+| Binary   | Responsibility                                                                                                                       | Network plane                                | Privileges                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `cell`   | Joins one overlay in userspace, enforces source/auth/rate policies, proxies declared routes, serves optional Admin UI and `/metrics` | Data plane (one overlay per process)         | Non-root (`65532`), `cap_drop: ALL`, read-only rootfs, no TUN                          |
+| `warden` | Reconciles `alcatraz.kclj.io/v1alpha1` `Cell` CRDs into isolated Kubernetes workloads, `NetworkPolicy`, and teardown Jobs            | Control plane only (zero data-plane traffic) | Namespace-scoped `Role` (`alcatraz-cells`), zero cluster-wide workload or Secret verbs |
 
 ## `cell` internal architecture
 
@@ -27,19 +27,19 @@ flowchart TD
     L4 --> OBS
 ```
 
-*`runner.Run` binds the ephemeral TTL context, initializes the overlay driver, and delegates
+_`runner.Run` binds the ephemeral TTL context, initializes the overlay driver, and delegates
 listener lifecycle to `routeManager`, which isolates route mutations per `(bindAddr, port,
-protocol)` group.*
+protocol)` group._
 
-| Package | Responsibility |
-| --- | --- |
-| `internal/cell/runner.go` | Bounds driver startup and runtime with the ephemeral TTL context, reconciles initial routes before opening the Admin UI, and coordinates `Deregister()` vs. `Close()` on exit. |
-| `internal/cell/route_manager.go` | Groups routes by `(bindAddr, port, protocol)` with deterministic fingerprints. Candidate validation never touches live listeners; mutations restart only changed groups and roll back on failure. |
-| `internal/proxy/` | Implements TCP, UDP, post-quantum (PQ) multi-record SNI passthrough (`SNIMux`), and L7 HTTP/HTTPS/HTTP3/gRPC (`HostPathMux`, `stripPathPrefix`, certmagic ACME, per-IP rate limiting). |
-| `internal/auth/` | Enforces inbound auth (`none`, `token`, `trustedHeader`, `jwt`, SAN-only `mtls`, `oidc`, `password`, `basic`, `overlayIdentity`), strips inbound/session credentials, and applies upstream `injectHeader`, `mtls`, or `forwardIdentity`. |
-| `internal/driver/` | Wraps Tailscale, WireGuard, and NetBird in userspace netstack with fail-closed prefix-checked dialing (`driver.Dialer`) and optional `OverlayListener` (`Listen` + `WhoIs`). |
-| `internal/secrets/` | Reads projected secrets (`<name>/<key>`, `<name>.<key>`, `<name>`) with `EvalSymlinks` containment inside `--secrets-dir`. |
-| `internal/ui/` | Serves the embedded SvelteKit UI behind the declarative `spec.ui.mode` ceiling and user/group ACLs. Dynamic routes cannot reference cell-mounted secrets, `forwardIdentity`, remote JWT JWKS, or ACME settings. |
+| Package                          | Responsibility                                                                                                                                                                                                                           |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internal/cell/runner.go`        | Bounds driver startup and runtime with the ephemeral TTL context, reconciles initial routes before opening the Admin UI, and coordinates `Deregister()` vs. `Close()` on exit.                                                           |
+| `internal/cell/route_manager.go` | Groups routes by `(bindAddr, port, protocol)` with deterministic fingerprints. Candidate validation never touches live listeners; mutations restart only changed groups and roll back on failure.                                        |
+| `internal/proxy/`                | Implements TCP, UDP, post-quantum (PQ) multi-record SNI passthrough (`SNIMux`), and L7 HTTP/HTTPS/HTTP3/gRPC (`HostPathMux`, `stripPathPrefix`, certmagic ACME, per-IP rate limiting).                                                   |
+| `internal/auth/`                 | Enforces inbound auth (`none`, `token`, `trustedHeader`, `jwt`, SAN-only `mtls`, `oidc`, `password`, `basic`, `overlayIdentity`), strips inbound/session credentials, and applies upstream `injectHeader`, `mtls`, or `forwardIdentity`. |
+| `internal/driver/`               | Wraps Tailscale, WireGuard, and NetBird in userspace netstack with fail-closed prefix-checked dialing (`driver.Dialer`) and optional `OverlayListener` (`Listen` + `WhoIs`).                                                             |
+| `internal/secrets/`              | Reads projected secrets (`<name>/<key>`, `<name>.<key>`, `<name>`) with `EvalSymlinks` containment inside `--secrets-dir`.                                                                                                               |
+| `internal/ui/`                   | Serves the embedded SvelteKit UI behind the declarative `spec.ui.mode` ceiling and user/group ACLs. Dynamic routes cannot reference cell-mounted secrets, `forwardIdentity`, remote JWT JWKS, or ACME settings.                          |
 
 ## `warden` Kubernetes control plane
 
@@ -57,8 +57,8 @@ flowchart TD
     JOB -->|"Complete=True"| FIN["Cleanup resources, remove finalizer"]
 ```
 
-*`warden` creates network and identity isolation before creating pods and holds the finalizer
-until a persistent cell's deregister `Job` finishes.*
+_`warden` creates network and identity isolation before creating pods and holds the finalizer
+until a persistent cell's deregister `Job` finishes._
 
 Reconciliation invariants:
 
@@ -75,12 +75,12 @@ Reconciliation invariants:
 Each outer layer contains a failure of the layers inside it. Layer 4 (off-host stateful firewall)
 remains mandatory because a compromised host kernel can bypass Layers 1 through 3.
 
-| Layer | Threat mitigated | Enforcement |
-| --- | --- | --- |
-| **1. Process** | Overlay routing injection, host DNS leaks, SSRF | Userspace netstack only; no TUN; `Driver.Resolve` + `Driver.Prefixes()` check; no SOCKS/`CONNECT`. |
-| **2. Host / Pod** | Filesystem tampering, privilege escalation, local lateral egress | Non-root UID, `cap_drop: ALL`, `readOnlyRootFilesystem` + `/tmp` tmpfs/emptyDir, `NetworkPolicy` or `nftables` (`forward` + `input`). |
-| **3. Between overlays** | Cross-overlay pivoting | One OS process, state dir, credential set, and bridge/namespace per overlay. |
-| **4. Off-host DMZ** | Compromised cell host pivoting into trusted LAN/VPC | External stateful firewall allowing `Trusted -> DMZ` on declared ports and blocking `DMZ -> Trusted`. |
+| Layer                   | Threat mitigated                                                 | Enforcement                                                                                                                           |
+| ----------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Process**          | Overlay routing injection, host DNS leaks, SSRF                  | Userspace netstack only; no TUN; `Driver.Resolve` + `Driver.Prefixes()` check; no SOCKS/`CONNECT`.                                    |
+| **2. Host / Pod**       | Filesystem tampering, privilege escalation, local lateral egress | Non-root UID, `cap_drop: ALL`, `readOnlyRootFilesystem` + `/tmp` tmpfs/emptyDir, `NetworkPolicy` or `nftables` (`forward` + `input`). |
+| **3. Between overlays** | Cross-overlay pivoting                                           | One OS process, state dir, credential set, and bridge/namespace per overlay.                                                          |
+| **4. Off-host DMZ**     | Compromised cell host pivoting into trusted LAN/VPC              | External stateful firewall allowing `Trusted -> DMZ` on declared ports and blocking `DMZ -> Trusted`.                                 |
 
 See [Networking Architecture](networking.md) for packet paths, shared-port multiplexing, and edge
 proxy placement, and the [Threat Model](../THREAT-MODEL.md) for attack scenarios and residual

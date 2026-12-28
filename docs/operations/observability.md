@@ -13,9 +13,9 @@ flowchart TD
     Cell -. "traceparent stripped" .-> Up["Untrusted Overlay Upstream"]
 ```
 
-*Each telemetry sink is isolated from the untrusted overlay: audit and operational logs stay on
+_Each telemetry sink is isolated from the untrusted overlay: audit and operational logs stay on
 local stdio, `/metrics` binds its own CIDR-allowlisted port, and OTLP trace headers are stripped
-before upstream dialing by default.*
+before upstream dialing by default._
 
 ## JSON audit log
 
@@ -45,12 +45,12 @@ Example audit event:
 }
 ```
 
-| Field | Populated when | Value |
-| --- | --- | --- |
-| `source` | Always | Verified client IP (from PROXY v2 if enabled, otherwise the TCP/UDP peer). |
-| `proxy` | `sources.proxyProtocol` active | Transport TCP peer IP that sent the PROXY v2 header. |
-| `identity` | Inbound auth verified | Authenticated caller (JWT `sub`, mTLS SAN, OIDC user, or `trustedHeader` user). |
-| `traceId`, `spanId` | OpenTelemetry enabled | Active trace and span identifiers for correlation. |
+| Field               | Populated when                 | Value                                                                           |
+| ------------------- | ------------------------------ | ------------------------------------------------------------------------------- |
+| `source`            | Always                         | Verified client IP (from PROXY v2 if enabled, otherwise the TCP/UDP peer).      |
+| `proxy`             | `sources.proxyProtocol` active | Transport TCP peer IP that sent the PROXY v2 header.                            |
+| `identity`          | Inbound auth verified          | Authenticated caller (JWT `sub`, mTLS SAN, OIDC user, or `trustedHeader` user). |
+| `traceId`, `spanId` | OpenTelemetry enabled          | Active trace and span identifiers for correlation.                              |
 
 Operational notes for audit consumers:
 
@@ -76,15 +76,15 @@ spec:
       cidrs: [192.168.10.5/32]
 ```
 
-| Metric | Type | Labels | Description |
-| --- | --- | --- | --- |
-| `alcatraz_route_upstream_reachable` | Gauge | `cell`, `route` | Latest upstream probe result (`1` reachable, `0` unreachable); series disappears when the probe is removed. |
-| `alcatraz_route_connections_total` | Counter | `cell`, `route`, `protocol`, `status` | Total connections or requests handled per route. |
-| `alcatraz_route_bytes_total` | Counter | `cell`, `route`, `direction` | Total bytes transferred (`in` or `out`). |
-| `alcatraz_driver_up` | Gauge | `cell`, `driver` | `1` when the overlay driver is up, `0` otherwise. |
-| `alcatraz_driver_peers` | Gauge | `cell`, `driver` | Current number of overlay peers visible to the cell. |
-| `alcatraz_driver_last_handshake_timestamp_seconds` | Gauge | `cell`, `driver` | Unix timestamp of the most recent overlay handshake (`0` if unavailable). |
-| `alcatraz_driver_key_expiry_timestamp_seconds` | Gauge | `cell`, `driver` | Unix timestamp of overlay node key expiry (`0` if non-expiring). |
+| Metric                                             | Type    | Labels                                | Description                                                                                                 |
+| -------------------------------------------------- | ------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `alcatraz_route_upstream_reachable`                | Gauge   | `cell`, `route`                       | Latest upstream probe result (`1` reachable, `0` unreachable); series disappears when the probe is removed. |
+| `alcatraz_route_connections_total`                 | Counter | `cell`, `route`, `protocol`, `status` | Total connections or requests handled per route.                                                            |
+| `alcatraz_route_bytes_total`                       | Counter | `cell`, `route`, `direction`          | Total bytes transferred (`in` or `out`).                                                                    |
+| `alcatraz_driver_up`                               | Gauge   | `cell`, `driver`                      | `1` when the overlay driver is up, `0` otherwise.                                                           |
+| `alcatraz_driver_peers`                            | Gauge   | `cell`, `driver`                      | Current number of overlay peers visible to the cell.                                                        |
+| `alcatraz_driver_last_handshake_timestamp_seconds` | Gauge   | `cell`, `driver`                      | Unix timestamp of the most recent overlay handshake (`0` if unavailable).                                   |
+| `alcatraz_driver_key_expiry_timestamp_seconds`     | Gauge   | `cell`, `driver`                      | Unix timestamp of overlay node key expiry (`0` if non-expiring).                                            |
 
 Counters accumulate per route name for the process lifetime, including if a route name is removed
 and reused.
@@ -99,9 +99,9 @@ spec:
   telemetry:
     otlp:
       endpoint: 192.168.50.20:4317
-      protocol: grpc        # grpc | http
-      insecure: false       # true for plaintext collector inside DMZ
-    sampleRate: 1.0         # 0.0 to 1.0 (parent-based trace ID ratio)
+      protocol: grpc # grpc | http
+      insecure: false # true for plaintext collector inside DMZ
+    sampleRate: 1.0 # 0.0 to 1.0 (parent-based trace ID ratio)
     propagateToUpstream: false
 ```
 

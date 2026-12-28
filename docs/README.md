@@ -45,4 +45,3 @@ This directory is the canonical source for both GitHub and `https://alcatraz.kcl
 - [System Architecture](security/architecture.md): `cell` and `warden` internal design and four-layer isolation model.
 - [Networking Architecture](security/networking.md): `dialer` and `overlay-listener` packet flows, shared-port routing, driver netstacks, and DMZ boundaries.
 - [Threat Model](THREAT-MODEL.md): trust boundaries, attack vectors, implemented controls, and verification status.
-- [NetBird Embedded Client](spikes/netbird-embed.md): technical evaluation for `client/embed` integration.

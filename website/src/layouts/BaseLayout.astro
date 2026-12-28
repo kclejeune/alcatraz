@@ -47,11 +47,8 @@ const { lang, dir } = await getPageLanguage(locale);
 // the root `/llms.txt` when no collection is provided.
 // Hidden-version pages don't advertise an agent index (the per-version
 // llms.txt isn't emitted for them); suppress the AgentDirective entirely.
-const versionStatusKey =
-  apiVersion && collection ? `${collection}@${apiVersion}` : collection;
-const versionStatus = versionStatusKey
-  ? await getVersionStatus(versionStatusKey)
-  : null;
+const versionStatusKey = apiVersion && collection ? `${collection}@${apiVersion}` : collection;
+const versionStatus = versionStatusKey ? await getVersionStatus(versionStatusKey) : null;
 const isHiddenVersion = versionStatus?.isHidden === true;
 // `null` when no route of the site serves an index; the directive then
 // names only the page's Markdown, or nothing.
@@ -65,9 +62,7 @@ const llmsUrl = basedLlmsUrl
   : null;
 const basedMarkdownUrl = markdownUrl ? withBase(markdownUrl, baseUrl) : undefined;
 const resolvedMarkdownUrl =
-  basedMarkdownUrl && Astro.site
-    ? new URL(basedMarkdownUrl, Astro.site).href
-    : basedMarkdownUrl;
+  basedMarkdownUrl && Astro.site ? new URL(basedMarkdownUrl, Astro.site).href : basedMarkdownUrl;
 ---
 
 <!doctype html>

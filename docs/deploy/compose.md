@@ -24,8 +24,8 @@ flowchart TD
     DU -. "drop RFC1918 / CGNAT / metadata" .-> Priv["Blocked Private & Metadata Ranges"]
 ```
 
-*Separate `br-alcatraz-*` bridges prevent cross-cell traffic, while the host `alcatraz-docker`
-nftables table blocks container egress to private, CGNAT, and cloud metadata ranges.*
+_Separate `br-alcatraz-*` bridges prevent cross-cell traffic, while the host `alcatraz-docker`
+nftables table blocks container egress to private, CGNAT, and cloud metadata ranges._
 
 Apply `deploy/compose/docker-user.nft` before starting any cell container (or run
 `deploy/compose/up.sh` to apply and verify the rules atomically before Compose starts):

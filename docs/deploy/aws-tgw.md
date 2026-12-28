@@ -23,8 +23,8 @@ flowchart TD
     DMZ -. "Blocked: DMZ -> Main VPC" .-> ANFW
 ```
 
-*AWS Network Firewall in the TGW inspection path allows only Main VPC CIDRs to initiate
-connections into the DMZ VPC and drops any connection initiated from the DMZ toward the Main VPC.*
+_AWS Network Firewall in the TGW inspection path allows only Main VPC CIDRs to initiate
+connections into the DMZ VPC and drops any connection initiated from the DMZ toward the Main VPC._
 
 1. **DMZ route table:** add only the return route to the Main VPC CIDR via the TGW and the
    default outbound internet route (`0.0.0.0/0`). Do not route other private CIDRs into the DMZ

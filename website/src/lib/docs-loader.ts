@@ -17,10 +17,13 @@ const DOCS_DIR = path.resolve(fileURLToPath(new URL("../../../docs", import.meta
 type EntryData = Record<string, unknown>;
 
 interface MarkdownEntryType {
-  getEntryInfo(input: { contents: string; fileUrl: URL }):
-    | Promise<{ body: string; data: EntryData }>
-    | { body: string; data: EntryData };
-  getRenderFunction?(config: LoaderContext["config"]): Promise<
+  getEntryInfo(input: {
+    contents: string;
+    fileUrl: URL;
+  }): Promise<{ body: string; data: EntryData }> | { body: string; data: EntryData };
+  getRenderFunction?(
+    config: LoaderContext["config"],
+  ): Promise<
     (input: {
       id: string;
       data: EntryData;
@@ -57,7 +60,11 @@ function rewriteLinks(md: string, sourceFile: string): string {
     }
     const [rawPath, hash] = target.split("#");
     if (!rawPath) return full;
-    if (rawPath.startsWith("../images/") || rawPath.startsWith("./images/") || rawPath.startsWith("images/")) {
+    if (
+      rawPath.startsWith("../images/") ||
+      rawPath.startsWith("./images/") ||
+      rawPath.startsWith("images/")
+    ) {
       const normalized = rawPath.replace(/^(?:\.\.\/|\.\/)+/, "/");
       return `[${text}](${normalized}${hash ? `#${hash}` : ""})`;
     }

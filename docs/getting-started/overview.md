@@ -13,10 +13,10 @@ Follow the [Quickstart](quickstart.md) to run the local loopback demo or your fi
 
 Each `Cell` manifest declares one role (`spec.role`). A cell never routes between two overlays.
 
-| Role | Inbound clients | Outbound targets | Supported drivers |
-| --- | --- | --- | --- |
-| `dialer` (default) | Trusted LAN or VPC clients on local listen ports | Declared services on the joined overlay | `tailscale`, `wireguard`, `netbird` |
-| `overlay-listener` | Verified peers on a trusted overlay (via driver `WhoIs` identity lookup) | Declared targets on that same overlay | `tailscale`, `netbird` |
+| Role               | Inbound clients                                                          | Outbound targets                        | Supported drivers                   |
+| ------------------ | ------------------------------------------------------------------------ | --------------------------------------- | ----------------------------------- |
+| `dialer` (default) | Trusted LAN or VPC clients on local listen ports                         | Declared services on the joined overlay | `tailscale`, `wireguard`, `netbird` |
+| `overlay-listener` | Verified peers on a trusted overlay (via driver `WhoIs` identity lookup) | Declared targets on that same overlay   | `tailscale`, `netbird`              |
 
 Start with `dialer` unless you specifically need to gate peer-to-peer access inside a single
 trusted Tailscale or NetBird network.

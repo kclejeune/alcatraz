@@ -26,8 +26,8 @@ flowchart TD
     DIAL -. "DMZ -> LAN blocked" .-> FW
 ```
 
-*In `dialer` mode, traffic initiates strictly from the trusted network toward the overlay; the
-cell rejects inbound overlay connections and the off-host firewall blocks DMZ-to-LAN initiation.*
+_In `dialer` mode, traffic initiates strictly from the trusted network toward the overlay; the
+cell rejects inbound overlay connections and the off-host firewall blocks DMZ-to-LAN initiation._
 
 ### Overlay-listener mode (`spec.role: overlay-listener`)
 
@@ -67,8 +67,8 @@ flowchart TD
     HPM --> GUARD
 ```
 
-*Shared listeners perform coarse union CIDR and PROXY v2 checks on accept, then enforce per-route
-CIDR, TLS, auth, and disabled-route guards after SNI or host/path dispatch.*
+_Shared listeners perform coarse union CIDR and PROXY v2 checks on accept, then enforce per-route
+CIDR, TLS, auth, and disabled-route guards after SNI or host/path dispatch._
 
 - **Path safety:** `HostPathMux` and path-scoped routes reject encoded separators (`%2f`, `%5c`),
   backslashes, repeated slashes (`//`), dot-segments (`.` and `..`), and semicolon path parameters
@@ -84,11 +84,11 @@ CIDR, TLS, auth, and disabled-route guards after SNI or host/path dispatch.*
 
 ## Overlay driver isolation
 
-| Driver | Userspace netstack | Inbound blocking (`dialer`) | Dialer egress guard | Additional controls |
-| --- | --- | --- | --- | --- |
-| **Tailscale / Headscale** | `tsnet` + gVisor netstack | `ShieldsUp: true`, `RouteAll: false`, no exit node | Calls `NetstackDialTCP`/`UDP` directly (fails closed; never falls back to host sockets) | `OverlayListener` (`Listen` + `WhoIs`) |
-| **WireGuard** | `wireguard-go` `netstack.CreateNetTUN` | No overlay listeners bound | Dials strictly inside `allowedIPs` prefixes | Per-peer `presharedKeyRef` (rejects blank or all-zero PSKs) |
-| **NetBird** | `client/embed` userspace netstack | `BlockInbound: true` | Dials strictly inside NetBird overlay prefixes | `OverlayListener` (`ListenTCP` + `IdentityForIP`) |
+| Driver                    | Userspace netstack                     | Inbound blocking (`dialer`)                        | Dialer egress guard                                                                     | Additional controls                                         |
+| ------------------------- | -------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| **Tailscale / Headscale** | `tsnet` + gVisor netstack              | `ShieldsUp: true`, `RouteAll: false`, no exit node | Calls `NetstackDialTCP`/`UDP` directly (fails closed; never falls back to host sockets) | `OverlayListener` (`Listen` + `WhoIs`)                      |
+| **WireGuard**             | `wireguard-go` `netstack.CreateNetTUN` | No overlay listeners bound                         | Dials strictly inside `allowedIPs` prefixes                                             | Per-peer `presharedKeyRef` (rejects blank or all-zero PSKs) |
+| **NetBird**               | `client/embed` userspace netstack      | `BlockInbound: true`                               | Dials strictly inside NetBird overlay prefixes                                          | `OverlayListener` (`ListenTCP` + `IdentityForIP`)           |
 
 Every driver resolves hostnames strictly through `Driver.Resolve` (or static `hosts` maps) and
 verifies every resolved IP against `Driver.Prefixes()` before dialing the numeric address, closing
@@ -96,12 +96,12 @@ DNS rebinding and host-resolver fallback paths.
 
 ## Host and DMZ network boundaries
 
-| Target | Ingress boundary | Egress boundary |
-| --- | --- | --- |
-| **Kubernetes** | `NetworkPolicy` allows only declared route, health, metrics, and UI ports from `sources.cidrs`. Admin UI runs on a separate internal Service (`alcui-<cell>`) independent of `spec.exposure`. | `NetworkPolicy` allows DNS (`UDP/TCP 53`) only to `kube-system` and public internet minus RFC 1918, CGNAT, loopback, and metadata ranges. `warden` enables `--require-egress-filter` and bounded resource limits. |
-| **Docker Compose** | Published ports bind strictly to the host DMZ IP (never `0.0.0.0`). | `deploy/compose/up.sh` (requires Python 3 and `nftables` with `destroy table`) atomically installs and verifies `deploy/compose/docker-user.nft` (`br-alcatraz-*` `forward` and `input` chains) before Compose starts. |
-| **NixOS** | `openFirewall` scopes declared proxy routes and Admin UI to their bind addresses and source CIDRs. Health and metrics stay closed unless `openObservabilityFirewall` is enabled. | `systemd` `IPAddressDeny`, `alcatraz.slice` `nftables` egress chain, `--require-egress-filter`, and `MemoryMax`/`TasksMax` caps. |
-| **External Edge Proxy** | Edge proxy terminates public TLS, WAF, or DNS-01 and forwards via mTLS (`trustedHeader`) or L4 PROXY v2 (`trustedProxies`). `trustedHeader.from.cidrs` checks the transport proxy peer IP even under PROXY v2; common identity/forwarding headers (`Remote-User`, `X-Forwarded-*`, `X-Real-IP`, `Forwarded`) are stripped upstream. | See [Reverse Proxy Integration](../deploy/reverse-proxies.md) for proxy configurations. |
+| Target                  | Ingress boundary                                                                                                                                                                                                                                                                                                                    | Egress boundary                                                                                                                                                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Kubernetes**          | `NetworkPolicy` allows only declared route, health, metrics, and UI ports from `sources.cidrs`. Admin UI runs on a separate internal Service (`alcui-<cell>`) independent of `spec.exposure`.                                                                                                                                       | `NetworkPolicy` allows DNS (`UDP/TCP 53`) only to `kube-system` and public internet minus RFC 1918, CGNAT, loopback, and metadata ranges. `warden` enables `--require-egress-filter` and bounded resource limits.      |
+| **Docker Compose**      | Published ports bind strictly to the host DMZ IP (never `0.0.0.0`).                                                                                                                                                                                                                                                                 | `deploy/compose/up.sh` (requires Python 3 and `nftables` with `destroy table`) atomically installs and verifies `deploy/compose/docker-user.nft` (`br-alcatraz-*` `forward` and `input` chains) before Compose starts. |
+| **NixOS**               | `openFirewall` scopes declared proxy routes and Admin UI to their bind addresses and source CIDRs. Health and metrics stay closed unless `openObservabilityFirewall` is enabled.                                                                                                                                                    | `systemd` `IPAddressDeny`, `alcatraz.slice` `nftables` egress chain, `--require-egress-filter`, and `MemoryMax`/`TasksMax` caps.                                                                                       |
+| **External Edge Proxy** | Edge proxy terminates public TLS, WAF, or DNS-01 and forwards via mTLS (`trustedHeader`) or L4 PROXY v2 (`trustedProxies`). `trustedHeader.from.cidrs` checks the transport proxy peer IP even under PROXY v2; common identity/forwarding headers (`Remote-User`, `X-Forwarded-*`, `X-Real-IP`, `Forwarded`) are stripped upstream. | See [Reverse Proxy Integration](../deploy/reverse-proxies.md) for proxy configurations.                                                                                                                                |
 
 ## Pre-exposure verification checklist
 

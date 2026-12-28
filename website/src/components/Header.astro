@@ -8,7 +8,12 @@ import { ThemeToggle } from "./ui/theme-toggle";
 import SearchTrigger from "./ui/search/SearchTrigger.astro";
 import { ShortcutsToggle } from "./ui/shortcuts";
 import { config } from "virtual:nimbus/config";
-import { getCollectionUrl, getSidebarSections, stripBase, withBase } from "@cloudflare/nimbus-docs/runtime";
+import {
+  getCollectionUrl,
+  getSidebarSections,
+  stripBase,
+  withBase,
+} from "@cloudflare/nimbus-docs/runtime";
 
 interface Props {
   /** Astro collection id for the current page, forwarded from DocsLayout. */
@@ -30,18 +35,25 @@ interface Props {
 const { collection, showSidebar = true, sections: sectionsProp } = Astro.props;
 
 // Normalize trailing slash so isActive matches sidebar hrefs.
-const currentSlug = stripBase(Astro.url.pathname, import.meta.env.BASE_URL).replace(/\/$/, "") || "/";
-const sidebarSections =
-  sectionsProp ?? (await getSidebarSections(currentSlug, { collection }));
+const currentSlug =
+  stripBase(Astro.url.pathname, import.meta.env.BASE_URL).replace(/\/$/, "") || "/";
+const sidebarSections = sectionsProp ?? (await getSidebarSections(currentSlug, { collection }));
 // An API reference beside the docs isn't in the docs sidebar, so the docs and
 // each reference become the tabs. A reference served at the root is the site.
 const apiHrefs = (
-  await Promise.all((config.api ?? []).map(async (entry) => ({ entry, href: await getCollectionUrl(entry.collection) })))
+  await Promise.all(
+    (config.api ?? []).map(async (entry) => ({
+      entry,
+      href: await getCollectionUrl(entry.collection),
+    })),
+  )
 ).filter(({ href }) => href !== "/");
 // The reference the page is in: the longest mount that is the path or a folder of it.
 const mountOf = (href: string) => href.replace(/\/$/, "");
 const activeApi = apiHrefs
-  .filter(({ href }) => currentSlug === mountOf(href) || currentSlug.startsWith(`${mountOf(href)}/`))
+  .filter(
+    ({ href }) => currentSlug === mountOf(href) || currentSlug.startsWith(`${mountOf(href)}/`),
+  )
   .sort((a, b) => b.href.length - a.href.length)[0];
 const sections =
   sidebarSections.length >= 2 || sectionsProp || apiHrefs.length === 0
@@ -50,15 +62,15 @@ const sections =
         // A page outside every collection (the 404) is in neither tab.
         { label: "Docs", href: "/", isActive: activeApi === undefined && collection !== undefined },
         ...apiHrefs.map((api) => ({
-          label: apiHrefs.length === 1 ? "API reference" : (api.entry.label ?? api.entry.collection),
+          label:
+            apiHrefs.length === 1 ? "API reference" : (api.entry.label ?? api.entry.collection),
           href: api.href,
           isActive: api === activeApi,
         })),
       ];
 const showSections = sections.length >= 2;
 const homeHref = withBase("/", import.meta.env.BASE_URL);
-const resolveSectionHref = (href: string): string =>
-  withBase(href, import.meta.env.BASE_URL);
+const resolveSectionHref = (href: string): string => withBase(href, import.meta.env.BASE_URL);
 type ConfigItem = NonNullable<NonNullable<typeof config.sidebar>["items"]>[number];
 const routeOf = (id: string) => `/${id.replace(/(^|\/)index$/, "")}`;
 const groupPrefixes = (item: ConfigItem): string[] => {
@@ -72,11 +84,15 @@ const primaryLinks = (config.sidebar?.items ?? []).flatMap((item) => {
   const prefixes = groupPrefixes(item);
   const first = prefixes[0];
   if (typeof item === "string" || !item.label || first === undefined) return [];
-  return [{
-    label: item.label,
-    href: `${first}/`,
-    isActive: prefixes.some((prefix) => currentSlug === prefix || currentSlug.startsWith(`${prefix}/`)),
-  }];
+  return [
+    {
+      label: item.label,
+      href: `${first}/`,
+      isActive: prefixes.some(
+        (prefix) => currentSlug === prefix || currentSlug.startsWith(`${prefix}/`),
+      ),
+    },
+  ];
 });
 ---
 
@@ -84,20 +100,28 @@ const primaryLinks = (config.sidebar?.items ?? []).flatMap((item) => {
   <div class="mx-auto flex items-center justify-between gap-3 h-14 px-4 lg:px-6">
     <div class="flex items-center gap-3 min-w-0">
       <slot name="brand">
-        <a href={homeHref} class="flex shrink-0 items-center gap-2 text-foreground no-underline transition-opacity hover:opacity-80">
+        <a
+          href={homeHref}
+          class="flex shrink-0 items-center gap-2 text-foreground no-underline transition-opacity hover:opacity-80"
+        >
           <Logo class="h-5 w-5 shrink-0 text-brand" />
           <span class="text-[0.9375rem] font-semibold tracking-tight">{config.title}</span>
         </a>
       </slot>
 
-      <nav aria-label="Primary" class="hidden md:flex items-center gap-1 ms-2 ps-3 border-s border-border h-6">
+      <nav
+        aria-label="Primary"
+        class="hidden md:flex items-center gap-1 ms-2 ps-3 border-s border-border h-6"
+      >
         {primaryLinks.map((link) => (
           <a
             href={resolveSectionHref(link.href)}
             aria-current={link.isActive ? "page" : undefined}
             class:list={[
               "px-2 py-1 rounded-md text-[0.8125rem] leading-4 font-medium no-underline transition-colors whitespace-nowrap",
-              link.isActive ? "text-foreground bg-accent" : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
+              link.isActive
+                ? "text-foreground bg-accent"
+                : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
             ]}
           >
             {link.label}
@@ -106,7 +130,10 @@ const primaryLinks = (config.sidebar?.items ?? []).flatMap((item) => {
       </nav>
 
       {showSections && (
-        <nav aria-label="Sections" class="hidden md:flex items-center gap-1 ms-4 ps-4 border-s border-border h-6 min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <nav
+          aria-label="Sections"
+          class="hidden md:flex items-center gap-1 ms-4 ps-4 border-s border-border h-6 min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {sections.map((section) => (
             <a
               href={resolveSectionHref(section.href)}
@@ -160,7 +187,11 @@ const primaryLinks = (config.sidebar?.items ?? []).flatMap((item) => {
   </div>
   {/* Phones: the tabs on a row of their own under the bar. */}
   {showSections && (
-    <nav aria-label="Sections" data-nb-header-tabs class="md:hidden flex items-center gap-1 h-10 px-4 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <nav
+      aria-label="Sections"
+      data-nb-header-tabs
+      class="md:hidden flex items-center gap-1 h-10 px-4 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    >
       {sections.map((section) => (
         <a
           href={resolveSectionHref(section.href)}

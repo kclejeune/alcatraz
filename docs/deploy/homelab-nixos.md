@@ -22,8 +22,8 @@ flowchart TD
     Nix -. "Blocked: Cell VLAN -> LAN" .-> Router
 ```
 
-*Stateful off-host router rules enforce one-way initiation from the LAN into the NixOS DMZ VLAN so
-isolation holds even if the NixOS host kernel is compromised.*
+_Stateful off-host router rules enforce one-way initiation from the LAN into the NixOS DMZ VLAN so
+isolation holds even if the NixOS host kernel is compromised._
 
 Apply these rules on your router before starting any cell:
 

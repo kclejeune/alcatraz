@@ -6,11 +6,11 @@ an explicit decommission, `spec.lifecycle.mode` governs what happens on shutdown
 
 ## Ephemeral vs. persistent cells
 
-| Event | Ephemeral (`mode: ephemeral`) | Persistent (`mode: persistent`) |
-| --- | --- | --- |
-| `SIGTERM` / `SIGINT` | `Deregister()`, then `Close()` | `Close()` only (identity preserved) |
-| TTL expiry | `Deregister()`, then `Close()` | Not applicable (`ttl` forbidden) |
-| Explicit teardown | `Deregister()`, then `Close()` | Stop process, then run `cell deregister` |
+| Event                | Ephemeral (`mode: ephemeral`)  | Persistent (`mode: persistent`)          |
+| -------------------- | ------------------------------ | ---------------------------------------- |
+| `SIGTERM` / `SIGINT` | `Deregister()`, then `Close()` | `Close()` only (identity preserved)      |
+| TTL expiry           | `Deregister()`, then `Close()` | Not applicable (`ttl` forbidden)         |
+| Explicit teardown    | `Deregister()`, then `Close()` | Stop process, then run `cell deregister` |
 
 ```mermaid
 stateDiagram-v2
@@ -18,14 +18,14 @@ stateDiagram-v2
     Running --> Running : Ephemeral restart (reuses deadline.json) or cell renew
     Running --> Deregistering : SIGTERM or TTL expiry (ephemeral)
     Deregistering --> Removed : Close sessions + Driver.Deregister() + Close()
-    Running --> Stopped : SIGTERM (persistent; --state-dir unlocked)
+    Running --> Stopped : SIGTERM (persistent, state dir unlocked)
     Stopped --> Running : Restart (identity preserved)
     Stopped --> Removed : cell deregister / K8s finalizer Job
     Removed --> [*]
 ```
 
-*Ephemeral cells always deregister on shutdown or TTL expiry; persistent cells preserve identity
-across restarts and deregister only after the process stops and unlocks `--state-dir`.*
+_Ephemeral cells always deregister on shutdown or TTL expiry; persistent cells preserve identity
+across restarts and deregister only after the process stops and unlocks `--state-dir`._
 
 ## Ephemeral TTLs
 
@@ -62,13 +62,13 @@ automation remains uniform.
 Changes take effect through live reload, file polling, or a full process restart depending on the
 field:
 
-| Change | How it takes effect |
-| --- | --- |
-| Routes, source policies, UI ACLs, and enabled UI ceilings | `SIGHUP` or Admin UI reload |
-| File-backed route server certificate and key | File polling or explicit reload (`SIGHUP`) |
-| Upstream client mTLS certificate and key | File polling |
-| Client CA, upstream CA, auth input, or systemd credential | Process restart for a guaranteed refresh |
-| Identity, role, cell enablement, lifecycle, default bind, health, metrics, telemetry, UI listener, or UI auth | Process restart |
+| Change                                                                                                        | How it takes effect                        |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Routes, source policies, UI ACLs, and enabled UI ceilings                                                     | `SIGHUP` or Admin UI reload                |
+| File-backed route server certificate and key                                                                  | File polling or explicit reload (`SIGHUP`) |
+| Upstream client mTLS certificate and key                                                                      | File polling                               |
+| Client CA, upstream CA, auth input, or systemd credential                                                     | Process restart for a guaranteed refresh   |
+| Identity, role, cell enablement, lifecycle, default bind, health, metrics, telemetry, UI listener, or UI auth | Process restart                            |
 
 ```mermaid
 stateDiagram-v2
@@ -80,8 +80,8 @@ stateDiagram-v2
     Restarting --> Loaded : Service restart
 ```
 
-*Manifest validation always runs before certificate refresh so invalid edits never disturb live
-listeners.*
+_Manifest validation always runs before certificate refresh so invalid edits never disturb live
+listeners._
 
 Operational rules for reload and backup:
 

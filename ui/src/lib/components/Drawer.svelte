@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import type { Snippet } from "svelte";
 
   interface Props {
     /** Accessible name of the dialog. */
@@ -14,10 +14,18 @@
     footer?: Snippet;
   }
 
-  let { label, backdropLabel, bodyClass = 'space-y-6', onclose, header, children, footer }: Props = $props();
+  let {
+    label,
+    backdropLabel,
+    bodyClass = "space-y-6",
+    onclose,
+    header,
+    children,
+    footer,
+  }: Props = $props();
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />
+<svelte:window onkeydown={(e) => e.key === "Escape" && onclose()} />
 
 <div class="fixed inset-0 z-40 flex justify-end" role="dialog" aria-modal="true" aria-label={label}>
   <button
@@ -27,8 +35,12 @@
     class="fixed inset-0 bg-slate-950/40 backdrop-blur-[1px] dark:bg-black/60"
   ></button>
 
-  <aside class="relative z-10 flex h-full w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
-    <div class="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-zinc-800">
+  <aside
+    class="relative z-10 flex h-full w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+  >
+    <div
+      class="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-zinc-800"
+    >
       <div class="min-w-0">
         {@render header()}
       </div>

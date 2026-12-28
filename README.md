@@ -51,9 +51,9 @@ flowchart TD
   nb --> o_nb
 ```
 
-*Trusted clients initiate connections into the DMZ, where each isolated `cell` dials one overlay in
+_Trusted clients initiate connections into the DMZ, where each isolated `cell` dials one overlay in
 userspace; off-host firewall rules block return initiation, and `warden` reconciles Kubernetes
-manifests without carrying data-plane traffic.*
+manifests without carrying data-plane traffic._
 
 - **`cell`:** Go data-plane binary. One process joins one userspace overlay and serves its
   declared routes. A cell never routes between two overlays.
@@ -173,14 +173,14 @@ spec:
 
 ## Prior art
 
-| Project | Covers | Differs from Alcatraz |
-| --- | --- | --- |
-| [wireproxy](https://github.com/whyvl/wireproxy) | Userspace WireGuard tunnels plus SOCKS5/HTTP proxy | WireGuard only; exposes generic proxy mode; no L7 auth |
-| [onetun](https://github.com/aramperes/onetun) | Rootless userspace WireGuard port forwarding | Port forwards only; no auth or lifecycle controls |
-| [caddy-tailscale](https://github.com/tailscale/caddy-tailscale) | Caddy transport dialing tailnet upstreams | Tailscale only; experimental; coupled to Caddy |
-| [tsnsrv](https://github.com/boinkor-net/tsnsrv) / tsbridge | Publishes a local service onto a tailnet | Opposite direction; composable as an ingress node |
-| [Pangolin](https://github.com/fosrl/pangolin) + [Newt](https://github.com/fosrl/newt) | Self-hosted tunneled reverse proxy with dashboard | Own control plane; publishes your services outward |
-| [NetBird reverse proxy](https://docs.netbird.io/manage/reverse-proxy) | Publishes services on a NetBird network with login and certs | NetBird only |
+| Project                                                                               | Covers                                                       | Differs from Alcatraz                                  |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------ |
+| [wireproxy](https://github.com/whyvl/wireproxy)                                       | Userspace WireGuard tunnels plus SOCKS5/HTTP proxy           | WireGuard only; exposes generic proxy mode; no L7 auth |
+| [onetun](https://github.com/aramperes/onetun)                                         | Rootless userspace WireGuard port forwarding                 | Port forwards only; no auth or lifecycle controls      |
+| [caddy-tailscale](https://github.com/tailscale/caddy-tailscale)                       | Caddy transport dialing tailnet upstreams                    | Tailscale only; experimental; coupled to Caddy         |
+| [tsnsrv](https://github.com/boinkor-net/tsnsrv) / tsbridge                            | Publishes a local service onto a tailnet                     | Opposite direction; composable as an ingress node      |
+| [Pangolin](https://github.com/fosrl/pangolin) + [Newt](https://github.com/fosrl/newt) | Self-hosted tunneled reverse proxy with dashboard            | Own control plane; publishes your services outward     |
+| [NetBird reverse proxy](https://docs.netbird.io/manage/reverse-proxy)                 | Publishes services on a NetBird network with login and certs | NetBird only                                           |
 
 ## Development
 

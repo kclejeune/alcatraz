@@ -38,43 +38,43 @@ spec:
 Controls the default bind address for route listeners, `health`, and `metrics`. Any route,
 `health`, or `metrics` block can override `address`.
 
-| Field | Type | Requirement | Behavior |
-| --- | --- | --- | --- |
+| Field     | Type     | Requirement                           | Behavior                                                                                                                                                                  |
+| --------- | -------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `address` | `string` | Optional in binary; required on NixOS | Bind IP (for example, `192.168.50.10`). Defaults to all interfaces in the binary for containers and pods; required on NixOS to scope firewall rules to the DMZ interface. |
 
 ## `spec.sources`
 
 Cell-level inbound access controls inherited by every route unless overridden on the route.
 
-| Field | Type | Requirement | Behavior |
-| --- | --- | --- | --- |
-| `cidrs` | `[]string` | Required | Allowed client IPv4/IPv6 CIDRs. Connections from unlisted addresses drop on accept (or per datagram for UDP and HTTP/3). |
-| `proxyProtocol.version` | `"v2"` | Optional | PROXY protocol version (an L4 header carrying the original client IP from a load balancer). Only `v2` is supported. |
+| Field                          | Type       | Requirement                   | Behavior                                                                                                                                  |
+| ------------------------------ | ---------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `cidrs`                        | `[]string` | Required                      | Allowed client IPv4/IPv6 CIDRs. Connections from unlisted addresses drop on accept (or per datagram for UDP and HTTP/3).                  |
+| `proxyProtocol.version`        | `"v2"`     | Optional                      | PROXY protocol version (an L4 header carrying the original client IP from a load balancer). Only `v2` is supported.                       |
 | `proxyProtocol.trustedProxies` | `[]string` | Required with `proxyProtocol` | Non-empty CIDR list permitted to send PROXY v2 headers. Peers outside this list drop immediately and are never treated as direct clients. |
-| `crowdsec` | `object` | Optional | CrowdSec LAPI endpoint and API key `SecretRef`. Rejected by default Kubernetes admission. |
+| `crowdsec`                     | `object`   | Optional                      | CrowdSec LAPI endpoint and API key `SecretRef`. Rejected by default Kubernetes admission.                                                 |
 
 ## `spec.lifecycle`
 
 Controls overlay node identity persistence and teardown semantics. See
 [Lifecycle and State](../operations/lifecycle.md) for TTL renewal, teardown, and reload rules.
 
-| Field | Type | Default | Behavior |
-| --- | --- | --- | --- |
-| `mode` | `"ephemeral"` \| `"persistent"` | `"persistent"` | `ephemeral` uses disposable state and logs out of the overlay (`Deregister()`) before stopping (`Close()`) on `SIGTERM` or TTL expiry. `persistent` stores state in `--state-dir`, stops locally (`Close()`) on `SIGTERM`, and logs out only via `cell deregister`. |
-| `ttl` | Go duration | `24h` (`ephemeral`); forbidden (`persistent`) | Maximum lifetime for an ephemeral cell (for example, `8h`, `24h`). Persisted to `deadline.json` in `--state-dir` across restarts and renewable via `cell renew`. |
+| Field  | Type                            | Default                                       | Behavior                                                                                                                                                                                                                                                            |
+| ------ | ------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode` | `"ephemeral"` \| `"persistent"` | `"persistent"`                                | `ephemeral` uses disposable state and logs out of the overlay (`Deregister()`) before stopping (`Close()`) on `SIGTERM` or TTL expiry. `persistent` stores state in `--state-dir`, stops locally (`Close()`) on `SIGTERM`, and logs out only via `cell deregister`. |
+| `ttl`  | Go duration                     | `24h` (`ephemeral`); forbidden (`persistent`) | Maximum lifetime for an ephemeral cell (for example, `8h`, `24h`). Persisted to `deadline.json` in `--state-dir` across restarts and renewable via `cell renew`.                                                                                                    |
 
 ## `spec.overlay`
 
 Selects the userspace overlay driver and its driver-specific parameters. See
 [Overlay Drivers](drivers.md) for per-driver validation rules.
 
-| Field | Type | Requirement | Behavior |
-| --- | --- | --- | --- |
-| `driver` | `"tailscale"` \| `"wireguard"` \| `"netbird"` | Required | Userspace overlay driver. |
-| `credentialsRef` | `SecretRef` | Required | Single-value reference to the overlay auth key, private key, or setup key. |
-| `tailscale` | `object` | For `tailscale` | `hostname`, `controlURL` (Headscale), `tags`. |
-| `wireguard` | `object` | For `wireguard` | `addresses`, `mtu`, `peers[]` (`publicKey`, `presharedKeyRef`, `endpoint`, `allowedIPs`, `persistentKeepalive`), `hosts`. |
-| `netbird` | `object` | For `netbird` | `deviceName`, `managementURL`, `hosts`. |
+| Field            | Type                                          | Requirement     | Behavior                                                                                                                  |
+| ---------------- | --------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `driver`         | `"tailscale"` \| `"wireguard"` \| `"netbird"` | Required        | Userspace overlay driver.                                                                                                 |
+| `credentialsRef` | `SecretRef`                                   | Required        | Single-value reference to the overlay auth key, private key, or setup key.                                                |
+| `tailscale`      | `object`                                      | For `tailscale` | `hostname`, `controlURL` (Headscale), `tags`.                                                                             |
+| `wireguard`      | `object`                                      | For `wireguard` | `addresses`, `mtu`, `peers[]` (`publicKey`, `presharedKeyRef`, `endpoint`, `allowedIPs`, `persistentKeepalive`), `hosts`. |
+| `netbird`        | `object`                                      | For `netbird`   | `deviceName`, `managementURL`, `hosts`.                                                                                   |
 
 ## `spec.routes[]`
 
@@ -94,31 +94,31 @@ Annotated route example covering TLS termination, upstream re-origination, mTLS 
 routes:
   - name: photos
     listen:
-      address: 192.168.50.10   # optional override
+      address: 192.168.50.10 # optional override
       port: 8443
-      protocol: https          # tcp | udp | tls-passthrough | http | https | grpc
-      http3: true              # optional; enables QUIC/HTTP3 alongside TCP on https routes
-      sni: []                  # required non-empty list on tls-passthrough routes
+      protocol: https # tcp | udp | tls-passthrough | http | https | grpc
+      http3: true # optional; enables QUIC/HTTP3 alongside TCP on https routes
+      sni: [] # required non-empty list on tls-passthrough routes
       tls:
         certRef: { name: photos-cert, key: tls.crt }
-        keyRef:  { name: photos-cert, key: tls.key }
-    sources:                   # optional override of spec.sources
+        keyRef: { name: photos-cert, key: tls.key }
+    sources: # optional override of spec.sources
       cidrs: [192.168.10.0/24]
     upstream:
       host: photos.tail1234.ts.net
       port: 443
       tls:
-        mode: reoriginate      # none | reoriginate
+        mode: reoriginate # none | reoriginate
         serverName: photos.tail1234.ts.net
         caRef: { name: upstream-ca }
         clientCertRef: { name: client-tls, key: tls.crt }
-        clientKeyRef:  { name: client-tls, key: tls.key }
+        clientKeyRef: { name: client-tls, key: tls.key }
     auth:
       inbound:
-        mode: mtls             # none | basic | password | token | trustedHeader | jwt | mtls | oidc | overlayIdentity
+        mode: mtls # none | basic | password | token | trustedHeader | jwt | mtls | oidc | overlayIdentity
         # mode-specific block
       upstream:
-        mode: passthrough      # passthrough | injectHeader | mtls
+        mode: passthrough # passthrough | injectHeader | mtls
         allowUnauthenticated: false
     limits:
       maxConns: 256
@@ -146,10 +146,10 @@ Optional route policy fields:
 See [Observability](../operations/observability.md) for audit log schemas, metric definitions,
 and OTLP trace behavior.
 
-| Block | Required | Purpose |
-| --- | --- | --- |
-| `health` | Optional | Exposes `/healthz` and `/readyz` on `port`, restricted by `sources.cidrs`. |
-| `metrics` | Optional | Exposes Prometheus `/metrics` on a dedicated `port` and `sources.cidrs` allowlist; disabled when unset. |
+| Block       | Required | Purpose                                                                                                                              |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `health`    | Optional | Exposes `/healthz` and `/readyz` on `port`, restricted by `sources.cidrs`.                                                           |
+| `metrics`   | Optional | Exposes Prometheus `/metrics` on a dedicated `port` and `sources.cidrs` allowlist; disabled when unset.                              |
 | `telemetry` | Optional | Configures OpenTelemetry OTLP trace export (`otlp.endpoint`, `otlp.protocol`, `otlp.insecure`, `sampleRate`, `propagateToUpstream`). |
 
 ## `SecretRef` resolution

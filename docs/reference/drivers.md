@@ -24,17 +24,17 @@ flowchart TD
     Stack --> Peer["Remote Overlay Upstream"]
 ```
 
-*`driver.Dialer` rejects any resolved address outside the driver's declared overlay prefixes
+_`driver.Dialer` rejects any resolved address outside the driver's declared overlay prefixes
 before opening a netstack socket, preventing poisoned overlay DNS from reaching LAN or cloud
-metadata IPs.*
+metadata IPs._
 
 ## Driver capability matrix
 
-| Driver | Dialer | Overlay listener | Name resolution | Explicit logout (`Caps.Deregister`) | Allowed prefixes |
-| --- | --- | --- | --- | --- | --- |
-| `tailscale` (and Headscale) | Yes | Yes | Peer map (FQDN, short name, hostname) | Yes (`LocalClient.Logout`) | `100.64.0.0/10`, `fd7a:115c:a1e0::/48` |
-| `wireguard` | Yes | No | Static `hosts` map only | No (remove peer remotely) | Union of peer `allowedIPs` |
-| `netbird` | Yes | Yes | Static `hosts` map | No (ephemeral setup key cleanup) | `100.64.0.0/10` |
+| Driver                      | Dialer | Overlay listener | Name resolution                       | Explicit logout (`Caps.Deregister`) | Allowed prefixes                       |
+| --------------------------- | ------ | ---------------- | ------------------------------------- | ----------------------------------- | -------------------------------------- |
+| `tailscale` (and Headscale) | Yes    | Yes              | Peer map (FQDN, short name, hostname) | Yes (`LocalClient.Logout`)          | `100.64.0.0/10`, `fd7a:115c:a1e0::/48` |
+| `wireguard`                 | Yes    | No               | Static `hosts` map only               | No (remove peer remotely)           | Union of peer `allowedIPs`             |
+| `netbird`                   | Yes    | Yes              | Static `hosts` map                    | No (ephemeral setup key cleanup)    | `100.64.0.0/10`                        |
 
 Dialer cells support all [route protocols](protocols.md); `overlay-listener` cells exclude UDP
 and HTTP/3. See [Authentication](authentication.md) to match an inbound auth mode to each
@@ -126,6 +126,6 @@ overlay:
 - **Deregistration:** `Caps.Deregister` is `false`; the embedded client exposes no immediate peer
   logout RPC, so ephemeral cells rely on NetBird's control plane cleaning up offline ephemeral
   setup-key peers automatically after `Close()`.
-
-See [NetBird Embedded Client](../spikes/netbird-embed.md) for implementation details and the
-`go.mod` `circl` replace requirement.
+- **Dependency note:** `github.com/netbirdio/netbird` transitively imports `cunicu.li/go-rosenpass`
+  and requires the `github.com/cloudflare/circl` replace directive in `go.mod`. Keep all NetBird
+  imports isolated under `internal/driver/netbird`.

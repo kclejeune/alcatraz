@@ -1,7 +1,11 @@
 <script lang="ts">
-  import type { RouteSummary } from '../api';
+  import type { RouteSummary } from "../api";
 
-  let { route, onreset, pending }: {
+  let {
+    route,
+    onreset,
+    pending,
+  }: {
     route: RouteSummary;
     onreset: (name: string) => void;
     pending: boolean;
@@ -20,5 +24,7 @@
       e.stopPropagation();
       onreset(route.name);
     }}
-  >Reset override</button>
+  >
+    Reset override
+  </button>
 {/if}

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { FleetCellSummary } from '../api';
-  import { bezier, cellKey, groupByCidr, nodeY as layoutY, onActivateKey, truncate } from '../util';
+  import type { FleetCellSummary } from "../api";
+  import { bezier, cellKey, groupByCidr, nodeY as layoutY, onActivateKey, truncate } from "../util";
 
   interface Props {
     cells: FleetCellSummary[];
@@ -12,20 +12,23 @@
 
   let hoveredCell = $state<string | null>(null);
 
-  const networkId = (c: FleetCellSummary) => c.overlayNetwork || c.driver || 'overlay';
+  const networkId = (c: FleetCellSummary) => c.overlayNetwork || c.driver || "overlay";
 
   // Left column: deduplicated trusted source CIDRs across all cells.
   let sourceNodes = $derived.by(() => {
     const groups = groupByCidr(
       cells.map((c) => ({ name: cellKey(c), sourceCidrs: c.sourceCidrs })),
-      'Configured CIDRs',
+      "Configured CIDRs",
     );
-    return groups.length > 0 ? groups.slice(0, 8) : [{ cidr: 'Trusted Networks', members: [] }];
+    return groups.length > 0 ? groups.slice(0, 8) : [{ cidr: "Trusted Networks", members: [] }];
   });
 
   // Right column: overlay networks grouped by overlayNetwork (or driver).
   let networkNodes = $derived.by(() => {
-    const map = new Map<string, { id: string; cells: string[]; routesActive: number; routesTotal: number }>();
+    const map = new Map<
+      string,
+      { id: string; cells: string[]; routesActive: number; routesTotal: number }
+    >();
     for (const c of cells) {
       const id = networkId(c);
       let entry = map.get(id);
@@ -53,7 +56,12 @@
       src.members.map((id) => ({
         key: `${src.cidr}|${id}`,
         cell: id,
-        d: bezier(210, nodeY(si, sourceNodes.length), 330, nodeY(cellIndex.get(id) ?? 0, cells.length)),
+        d: bezier(
+          210,
+          nodeY(si, sourceNodes.length),
+          330,
+          nodeY(cellIndex.get(id) ?? 0, cells.length),
+        ),
       })),
     );
   });
@@ -62,7 +70,12 @@
     const netIndex = new Map(networkNodes.map((n, i) => [n.id, i]));
     return cells.map((cell, ci) => ({
       cell,
-      d: bezier(580, nodeY(ci, cells.length), 690, nodeY(netIndex.get(networkId(cell)) ?? 0, networkNodes.length)),
+      d: bezier(
+        580,
+        nodeY(ci, cells.length),
+        690,
+        nodeY(netIndex.get(networkId(cell)) ?? 0, networkNodes.length),
+      ),
     }));
   });
 </script>
@@ -83,7 +96,9 @@
     <span>Click any cell to inspect routes or jump to its Admin UI</span>
   </div>
 
-  <div class="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+  <div
+    class="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60"
+  >
     <svg
       viewBox="0 0 {svgW} {svgH}"
       class="h-auto w-full select-none"
@@ -91,13 +106,28 @@
       aria-label="Alcatraz multi-cell fleet topology graph"
     >
       <!-- Column zone labels -->
-      <text x="115" y="22" text-anchor="middle" class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500">
+      <text
+        x="115"
+        y="22"
+        text-anchor="middle"
+        class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500"
+      >
         Trusted Sources
       </text>
-      <text x="455" y="22" text-anchor="middle" class="fill-sky-700 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-sky-400">
+      <text
+        x="455"
+        y="22"
+        text-anchor="middle"
+        class="fill-sky-700 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-sky-400"
+      >
         Isolated Cells ({cells.length})
       </text>
-      <text x="805" y="22" text-anchor="middle" class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500">
+      <text
+        x="805"
+        y="22"
+        text-anchor="middle"
+        class="fill-slate-400 font-mono text-[10px] font-semibold uppercase tracking-widest dark:fill-zinc-500"
+      >
         Overlay Networks ({networkNodes.length})
       </text>
 
@@ -108,9 +138,11 @@
           d={edge.d}
           fill="none"
           stroke-width={active ? 1.85 : 1}
-          class={active
-            ? 'stroke-sky-600/65 transition-all dark:stroke-sky-400/65'
-            : 'stroke-slate-300/50 transition-all dark:stroke-zinc-700/50'}
+          class={
+            active
+              ? "stroke-sky-600/65 transition-all dark:stroke-sky-400/65"
+              : "stroke-slate-300/50 transition-all dark:stroke-zinc-700/50"
+          }
         />
       {/each}
 
@@ -122,12 +154,14 @@
           {d}
           fill="none"
           stroke-width={isHighlighted ? 2.5 : cell.up ? 1.85 : 1.25}
-          stroke-dasharray={cell.up ? undefined : '5 5'}
-          class={cell.up
-            ? isHighlighted
-              ? 'stroke-emerald-500 transition-all dark:stroke-emerald-400'
-              : 'stroke-sky-600/75 transition-all dark:stroke-sky-400/75'
-            : 'stroke-red-400/70 transition-all dark:stroke-red-500/60'}
+          stroke-dasharray={cell.up ? undefined : "5 5"}
+          class={
+            cell.up
+              ? isHighlighted
+                ? "stroke-emerald-500 transition-all dark:stroke-emerald-400"
+                : "stroke-sky-600/75 transition-all dark:stroke-sky-400/75"
+              : "stroke-red-400/70 transition-all dark:stroke-red-500/60"
+          }
         />
       {/each}
 
@@ -143,11 +177,15 @@
             stroke-width="1.25"
           />
           <circle cx="18" cy="24" r="4" class="fill-sky-600 dark:fill-sky-400" />
-          <text x="32" y="21" class="fill-slate-800 font-mono text-[11px] font-semibold dark:fill-zinc-100">
+          <text
+            x="32"
+            y="21"
+            class="fill-slate-800 font-mono text-[11px] font-semibold dark:fill-zinc-100"
+          >
             {truncate(src.cidr, 20)}
           </text>
           <text x="32" y="36" class="fill-slate-500 text-[10px] dark:fill-zinc-400">
-            {src.members.length} {src.members.length === 1 ? 'cell' : 'cells'}
+            {src.members.length} {src.members.length === 1 ? "cell" : "cells"}
           </text>
         </g>
       {/each}
@@ -181,16 +219,29 @@
             cx="16"
             cy="20"
             r="4.5"
-            class={!cell.up
-              ? 'fill-red-500'
-              : cell.unreachableRoutes > 0
-                ? 'fill-amber-500'
-                : 'fill-emerald-500'}
+            class={
+              !cell.up
+                ? "fill-red-500"
+                : cell.unreachableRoutes > 0
+                  ? "fill-amber-500"
+                  : "fill-emerald-500"
+            }
           />
-          <text x="28" y="24" class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100">
+          <text
+            x="28"
+            y="24"
+            class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100"
+          >
             {truncate(cell.name, 18)}
           </text>
-          <rect x="176" y="11" width="64" height="18" rx="5" class="fill-slate-100 dark:fill-zinc-800" />
+          <rect
+            x="176"
+            y="11"
+            width="64"
+            height="18"
+            rx="5"
+            class="fill-slate-100 dark:fill-zinc-800"
+          />
           <text
             x="208"
             y="20"
@@ -198,10 +249,11 @@
             dominant-baseline="central"
             class="fill-slate-700 font-mono text-[9.5px] font-semibold dark:fill-zinc-300"
           >
-            {truncate(cell.driver || 'unknown', 9)}
+            {truncate(cell.driver || "unknown", 9)}
           </text>
           <text x="28" y="44" class="fill-slate-500 font-mono text-[10px] dark:fill-zinc-400">
-            {cell.routesConfigured ?? cell.routesActive}/{cell.routesTotal} routes · {cell.configOnly ? 'configured' : cell.peers + ' peers'}
+            {cell.routesConfigured ?? cell.routesActive}/{cell.routesTotal} routes ·
+            {cell.configOnly ? "configured" : cell.peers + " peers"}
           </text>
         </g>
       {/each}
@@ -218,11 +270,18 @@
             stroke-width="1.25"
           />
           <circle cx="16" cy="20" r="4" class="fill-indigo-500 dark:fill-indigo-400" />
-          <text x="28" y="24" class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100">
+          <text
+            x="28"
+            y="24"
+            class="fill-slate-900 font-mono text-[11.5px] font-semibold dark:fill-zinc-100"
+          >
             {truncate(net.id, 22)}
           </text>
           <text x="28" y="40" class="fill-slate-500 font-mono text-[10px] dark:fill-zinc-400">
-            {net.cells.length} {net.cells.length === 1 ? 'cell' : 'cells'} · {net.routesActive}/{net.routesTotal} routes
+            {net.cells.length} {net.cells.length === 1 ? "cell" : "cells"} · {net.routesActive}/{
+              net.routesTotal
+            }
+            routes
           </text>
         </g>
       {/each}
@@ -236,7 +295,12 @@
             stroke-dasharray="4 4"
             class="fill-transparent stroke-slate-300 dark:stroke-zinc-700"
           />
-          <text x="125" y="28" text-anchor="middle" class="fill-slate-400 text-xs dark:fill-zinc-500">
+          <text
+            x="125"
+            y="28"
+            text-anchor="middle"
+            class="fill-slate-400 text-xs dark:fill-zinc-500"
+          >
             No cells discovered yet
           </text>
         </g>
@@ -255,20 +319,33 @@
     >
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2">
-          <span class="h-2 w-2 shrink-0 rounded-full {cell.up ? 'bg-emerald-500' : 'bg-red-500'}"></span>
+          <span
+            class="h-2 w-2 shrink-0 rounded-full {cell.up ? 'bg-emerald-500' : 'bg-red-500'}"
+          ></span>
           <span class="truncate font-mono text-xs font-semibold">{cell.name}</span>
           <span class="chip chip-neutral">{cell.driver}</span>
         </div>
         <div class="mt-1 font-mono text-[11px] text-slate-500 dark:text-zinc-400">
-          {cell.overlayNetwork || cell.driver} · {cell.routesConfigured ?? cell.routesActive}/{cell.routesTotal} routes · {cell.configOnly ? 'configured' : cell.peers + ' peers'}
+          {cell.overlayNetwork || cell.driver} · {cell.routesConfigured ?? cell.routesActive}/{
+            cell.routesTotal
+          }
+          routes · {cell.configOnly ? "configured" : cell.peers + " peers"}
         </div>
       </div>
-      <svg class="h-4 w-4 shrink-0 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <svg
+        class="h-4 w-4 shrink-0 text-slate-400"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+      >
         <path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
     </button>
   {:else}
-    <div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400">
+    <div
+      class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400"
+    >
       No cells discovered yet.
     </div>
   {/each}
