@@ -29,11 +29,13 @@ The repository also includes `examples/netbird.yaml` and `examples/wireguard.yam
 local HTTP route. Replace the example peer details and supply your own setup key or private key
 (WireGuard also requires your overlay interface addresses and a real peer endpoint).
 
-## 1. Build the binaries
+## 1. Build the binary
+
+Build the unified `alcatraz` binary (it provides `alcatraz cell`, `alcatraz warden`, and
+`alcatraz version`):
 
 ```sh
-go build -o ./bin/cell ./cmd/cell
-go build -o ./bin/warden ./cmd/warden
+go build -o ./bin/alcatraz ./cmd/alcatraz
 ```
 
 ## 2. Create a secrets directory
@@ -94,11 +96,11 @@ spec:
 
 ## 4. Validate the manifest
 
-`cell validate` runs strict YAML decoding (rejecting unknown fields), schema validation, and
-driver-specific checks:
+`alcatraz cell validate` runs strict YAML decoding (rejecting unknown fields), schema validation,
+and driver-specific checks:
 
 ```sh
-./bin/cell validate --config ./cell.yaml
+./bin/alcatraz cell validate --config ./cell.yaml
 ```
 
 Expected output:
@@ -110,7 +112,7 @@ cell "partner-ts" (tailscale) is valid
 ## 5. Start and verify the cell
 
 ```sh
-./bin/cell --config ./cell.yaml --state-dir ./state --secrets-dir ./secrets
+./bin/alcatraz cell --config ./cell.yaml --state-dir ./state --secrets-dir ./secrets
 ```
 
 Structured JSON audit logs write to `stdout` (one event per connection or HTTP request);
@@ -128,8 +130,8 @@ Expected output: `ready` from `/readyz`, followed by the upstream service respon
 `8080`.
 
 - **If `cell` exits at startup:** run
-  `./bin/cell doctor --offline -c cell.yaml --secrets-dir ./secrets` to check manifest fields,
-  secret permissions, and local certificate inputs.
+  `./bin/alcatraz cell doctor --offline -c cell.yaml --secrets-dir ./secrets` to check manifest
+  fields, secret permissions, and local certificate inputs.
 - **If `/readyz` succeeds but the route fails:** verify the peer name, upstream port, and whether
   the upstream expects HTTP or HTTPS (`upstream.tls.mode: reoriginate`).
 
@@ -139,7 +141,7 @@ Press `Ctrl-C` (`SIGINT`) or send `SIGTERM`. Because `lifecycle.mode` is `epheme
 the node out of the overlay (`Deregister()`) before shutting down the local process (`Close()`).
 
 The original expiry timestamp stays recorded in `./state/deadline.json`, so restarting the cell
-cannot silently extend its 2-hour TTL until you explicitly run `cell renew`.
+cannot silently extend its 2-hour TTL until you explicitly run `alcatraz cell renew`.
 
 ## Next steps
 

@@ -190,7 +190,7 @@ type Ci {
   }
 
   """
-  Verify docs/reference/cli.md matches the cell and warden Cobra trees.
+  Verify docs/reference/cli.md matches the unified alcatraz Cobra tree.
   """
   pub cliDocs(ws: Workspace!): Void @check {
     let bins = binaries(ws)
@@ -203,15 +203,14 @@ type Ci {
       .from("python:3.14-alpine")
       .withWorkdir("/src")
       .withMountedDirectory("/src", files)
-      .withMountedFile("/bin-out/cell", bins.file("cell"))
-      .withMountedFile("/bin-out/warden", bins.file("warden"))
+      .withMountedFile("/bin-out/alcatraz", bins.file("alcatraz"))
       .withExec([
         "sh",
         "-eu",
         "-c",
         ```sh
         cp docs/reference/cli.md /tmp/cli.md.expected
-        python3 test/generate-cli.py /bin-out/cell /bin-out/warden
+        python3 test/generate-cli.py /bin-out/alcatraz
         diff -u /tmp/cli.md.expected docs/reference/cli.md
         ```,
       ])

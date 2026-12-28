@@ -187,11 +187,14 @@ spec:
 Requires Go 1.27+ (or `mise` / Nix flakes).
 
 ```sh
-mise run check                     # lint (golangci-lint), test, and build alcatraz
-go test -count=1 ./...             # unit tests and live WireGuard conformance
+dagger check                        # full CI suite (tests, lint, UI, website, Docker, Trivy)
+mise run check                      # lint (golangci-lint), test, and build alcatraz
+go test -count=1 ./...              # unit tests and live WireGuard conformance
 ./test/conformance/run-headscale.sh # live Headscale conformance suite (requires Docker)
-go build -o build/warden ./cmd/warden
 ```
+
+The unified `alcatraz` binary provides `alcatraz cell`, `alcatraz warden`, and `alcatraz version`
+(standalone `cell` and `warden` binaries are also built by the Nix flake).
 
 ## Documentation and license
 
