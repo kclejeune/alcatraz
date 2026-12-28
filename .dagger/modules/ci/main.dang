@@ -1,0 +1,614 @@
+"""
+CI checks migrated from .github/workflows/ci.yaml for cache-efficient local and Cloud execution.
+
+Go unit tests and golangci-lint are provided by the official dagger.io/go and
+dagger.io/go/golangci-lint modules configured in dagger.toml.
+
+Kept in GitHub Actions intentionally:
+- headscale-conformance (Headscale compose + preauthkey harness)
+- k8s-conformance kind e2e portion (privileged kind cluster; manifest checks are migrated below)
+- netbird-conformance live conditional check (offline unit checks run in Dagger)
+- release-guard.yml, release-tag.yml, release.yml, vendor-hash.yml
+"""
+type Ci {
+  """
+  Go module cache volume shared across Go checks.
+  """
+  let goModCache: CacheVolume! {
+    cacheVolume("alcatraz-go-mod")
+  }
+
+  """
+  Go build cache volume shared across Go checks.
+  """
+  let goBuildCache: CacheVolume! {
+    cacheVolume("alcatraz-go-build")
+  }
+
+  """
+  pnpm store cache volume shared across UI and website checks.
+  """
+  let pnpmStore: CacheVolume! {
+    cacheVolume("alcatraz-pnpm-store")
+  }
+
+  """
+  Trivy vulnerability and misconfiguration database cache.
+  """
+  let trivyCache: CacheVolume! {
+    cacheVolume("alcatraz-trivy-cache")
+  }
+
+  """
+  Go source files and embedded assets needed for builds, vet, and schema generation.
+  Includes **/*.go so packages outside api/cmd/internal (such as test/conformance/kindpeer)
+  are never omitted, while excluding test fixtures, examples, and published schemas so edits
+  to those files do not invalidate binary builds.
+  """
+  let goBuildSource(ws: Workspace!): Directory! {
+    ws.directory(
+      "/",
+      include: [
+        "go.mod",
+        "go.sum",
+        "**/*.go",
+        "internal/generate/crd.yaml",
+        "internal/ui/dist/**",
+      ],
+      gitignore: true,
+    )
+  }
+
+  """
+  Go source files plus external test fixtures needed by go test -race ./...
+  """
+  let goTestSource(ws: Workspace!): Directory! {
+    ws.directory(
+      "/",
+      include: [
+        "go.mod",
+        "go.sum",
+        "**/*.go",
+        "internal/generate/crd.yaml",
+        "internal/ui/dist/**",
+        "examples/**",
+        "ui/src/lib/*.fixture.ts",
+      ],
+      gitignore: true,
+    )
+  }
+
+  """
+  Base Alpine Go container with downloaded module dependencies and shared caches.
+  """
+  let goBase(src: Directory!): Container! {
+    container
+      .from("golang:1.27-alpine")
+      .withMountedCache("/go/pkg/mod", goModCache)
+      .withMountedCache("/root/.cache/go-build", goBuildCache)
+      .withWorkdir("/src")
+      .withFile("go.mod", src.file("go.mod"))
+      .withFile("go.sum", src.file("go.sum"))
+      .withExec(["go", "mod", "download"])
+      .withMountedDirectory("/src", src)
+  }
+
+  """
+  Compiled CGO_ENABLED=0 binaries (alcatraz, cell, warden) shared across build and validation checks.
+  """
+  pub binaries(ws: Workspace!): Directory! {
+    goBase(goBuildSource(ws))
+      .withEnvVariable("CGO_ENABLED", "0")
+      .withExec([
+        "sh",
+        "-eu",
+        "-c",
+        ```sh
+        mkdir -p /out
+        go build -o /out/alcatraz ./cmd/alcatraz
+        go build -o /out/cell ./cmd/cell
+        go build -o /out/warden ./cmd/warden
+        ```,
+      ])
+      .directory("/out")
+  }
+
+  """
+  Build static alcatraz, cell, and warden binaries.
+  """
+  pub build(ws: Workspace!): Void @check {
+    binaries(ws).sync
+    null
+  }
+
+  """
+  Run go vet across all packages.
+  """
+  pub goVet(ws: Workspace!): Void @check {
+    goBase(goBuildSource(ws))
+      .withExec(["go", "vet", "./..."])
+      .sync
+    null
+  }
+
+  """
+  Run Go unit and conformance tests with the race detector enabled (CGO=1).
+  """
+  pub goRace(ws: Workspace!): Void @check {
+    let src = goTestSource(ws)
+    container
+      .from("golang:1.27")
+      .withMountedCache("/go/pkg/mod", goModCache)
+      .withMountedCache("/root/.cache/go-build", goBuildCache)
+      .withWorkdir("/src")
+      .withFile("go.mod", src.file("go.mod"))
+      .withFile("go.sum", src.file("go.sum"))
+      .withExec(["go", "mod", "download"])
+      .withMountedDirectory("/src", src)
+      .withEnvVariable("CGO_ENABLED", "1")
+      .withExec(["go", "test", "-race", "-count=1", "./..."])
+      .sync
+    null
+  }
+
+  """
+  Verify generated JSON schema and Kubernetes CRD match committed files.
+  """
+  pub generatedSchemas(ws: Workspace!): Void @check {
+    let generated = goBase(goBuildSource(ws))
+      .withExec([
+        "sh",
+        "-eu",
+        "-c",
+        "mkdir -p schema deploy/kubernetes/crd && go run ./internal/generate",
+      ])
+      .directory("/src")
+    let expected = ws.directory(
+      "/",
+      include: ["schema/**", "deploy/kubernetes/crd/**"],
+      gitignore: true,
+    )
+    container
+      .from("alpine:3.22")
+      .withMountedDirectory("/generated/schema", generated.directory("schema"))
+      .withMountedDirectory(
+        "/generated/crd",
+        generated.directory("deploy/kubernetes/crd"),
+      )
+      .withMountedDirectory("/expected", expected)
+      .withExec([
+        "sh",
+        "-eu",
+        "-c",
+        ```sh
+        diff -ru /expected/schema /generated/schema
+        diff -ru /expected/deploy/kubernetes/crd /generated/crd
+        ```,
+      ])
+      .sync
+    null
+  }
+
+  """
+  Verify docs/getting-started/cli.md matches the cell and warden Cobra trees.
+  """
+  pub cliDocs(ws: Workspace!): Void @check {
+    let bins = binaries(ws)
+    let files = ws.directory(
+      "/",
+      include: ["test/generate-cli.py", "docs/getting-started/cli.md"],
+      gitignore: true,
+    )
+    container
+      .from("python:3.14-alpine")
+      .withWorkdir("/src")
+      .withMountedDirectory("/src", files)
+      .withMountedFile("/bin-out/cell", bins.file("cell"))
+      .withMountedFile("/bin-out/warden", bins.file("warden"))
+      .withExec([
+        "sh",
+        "-eu",
+        "-c",
+        ```sh
+        cp docs/getting-started/cli.md /tmp/cli.md.expected
+        python3 test/generate-cli.py /bin-out/cell /bin-out/warden
+        diff -u /tmp/cli.md.expected docs/getting-started/cli.md
+        ```,
+      ])
+      .sync
+    null
+  }
+
+  """
+  Validate example manifests, compose cell configs, and YAML snippets in docs.
+  """
+  pub docsCells(ws: Workspace!): Void @check {
+    let bins = binaries(ws)
+    let files = ws.directory(
+      "/",
+      include: [
+        "test/check-docs.py",
+        "README.md",
+        "docs/**/*.md",
+        "examples/*.yaml",
+        "deploy/compose/cells/*.yaml",
+      ],
+      gitignore: true,
+    )
+    container
+      .from("python:3.14-alpine")
+      .withWorkdir("/src")
+      .withMountedDirectory("/src", files)
+      .withMountedFile("/usr/local/bin/cell", bins.file("cell"))
+      .withExec(["python3", "test/check-docs.py", "--cell", "/usr/local/bin/cell"])
+      .sync
+    null
+  }
+
+  """
+  Validate file and CRD schema fixtures against the compiled cell binary.
+  """
+  pub schemaFixtures(ws: Workspace!): Void @check {
+    let bins = binaries(ws)
+    let files = ws.directory(
+      "/",
+      include: [
+        "test/check-schema.py",
+        "schema/cell.v1alpha1.json",
+        "deploy/kubernetes/crd/alcatraz.kclj.io_cells.yaml",
+        "examples/*.yaml",
+      ],
+      gitignore: true,
+    )
+    container
+      .from("python:3.14-alpine")
+      .withExec([
+        "pip",
+        "install",
+        "--no-cache-dir",
+        "jsonschema==4.26.0",
+        "PyYAML==6.0.3",
+      ])
+      .withWorkdir("/src")
+      .withMountedDirectory("/src", files)
+      .withMountedFile("/usr/local/bin/cell", bins.file("cell"))
+      .withExec(["python3", "test/check-schema.py", "/usr/local/bin/cell"])
+      .sync
+    null
+  }
+
+  """
+  Node 24 container with pinned pnpm 10 and shared store cache.
+  """
+  let nodeBase: Container! {
+    container
+      .from("node:24-alpine")
+      .withExec(["npm", "install", "-g", "pnpm@10.34.10"])
+      .withEnvVariable("PNPM_HOME", "/pnpm")
+      .withMountedCache("/pnpm/store", pnpmStore)
+  }
+
+  """
+  UI container with frozen dependencies installed from ui/pnpm-lock.yaml.
+  """
+  let uiDeps(ws: Workspace!): Container! {
+    let manifests = ws.directory(
+      "/ui",
+      include: ["package.json", "pnpm-lock.yaml"],
+      gitignore: true,
+    )
+    nodeBase
+      .withWorkdir("/src/ui")
+      .withDirectory("/src/ui", manifests)
+      .withExec([
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--store-dir",
+        "/pnpm/store",
+      ])
+  }
+
+  """
+  UI source directory excluding local build/cache outputs and ignored env files.
+  """
+  let uiSource(ws: Workspace!): Directory! {
+    ws.directory(
+      "/ui",
+      exclude: [
+        "node_modules/**",
+        ".svelte-kit/**",
+        "build/**",
+        "**/.env",
+        "**/.env.*",
+        "**/.dev.vars",
+        "**/.dev.vars.*",
+      ],
+      gitignore: true,
+    )
+  }
+
+  """
+  Run SvelteKit sync and svelte-check for the Admin UI.
+  """
+  pub uiCheck(ws: Workspace!): Void @check {
+    uiDeps(ws)
+      .withDirectory("/src/ui", uiSource(ws))
+      .withExec(["pnpm", "run", "check"])
+      .sync
+    null
+  }
+
+  """
+  Run Node unit tests for the Admin UI.
+  """
+  pub uiTest(ws: Workspace!): Void @check {
+    uiDeps(ws)
+      .withDirectory("/src/ui", uiSource(ws))
+      .withExec(["sh", "-eu", "-c", "node --test test/*.test.mjs"])
+      .sync
+    null
+  }
+
+  """
+  Build the Admin UI and verify embedded assets in internal/ui/dist are up to date.
+  """
+  pub uiEmbedded(ws: Workspace!): Void @check {
+    let builtDist = uiDeps(ws)
+      .withDirectory("/src/ui", uiSource(ws))
+      .withExec(["pnpm", "run", "build"])
+      .directory("/src/internal/ui/dist")
+    let expectedDist = ws.directory("/internal/ui/dist", gitignore: true)
+    container
+      .from("alpine:3.22")
+      .withMountedDirectory("/built/dist", builtDist)
+      .withMountedDirectory("/expected/dist", expectedDist)
+      .withExec(["diff", "-ru", "/expected/dist", "/built/dist"])
+      .sync
+    null
+  }
+
+  """
+  Resolve the highest stable semver release tag (vMAJOR.MINOR.PATCH) from Git metadata
+  without mounting .git into the website build container.
+  """
+  let latestReleaseTag(ws: Workspace!): String! {
+    container
+      .from("alpine:3.22")
+      .withExec(["apk", "add", "--no-cache", "git=2.49.1-r0"])
+      .withMountedDirectory("/repo/.git", ws.git.directory)
+      .withExec([
+        "sh",
+        "-eu",
+        "-c",
+        ```sh
+        git --git-dir=/repo/.git tag --list 'v*' \
+          | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
+          | sort -V \
+          | tail -n1 \
+          || true
+        ```,
+      ])
+      .stdout
+      .trim(" \t\r\n")
+  }
+
+  """
+  Type-check, build, and link-check the Astro documentation website.
+  """
+  pub website(ws: Workspace!): Void @check {
+    let manifests = ws.directory(
+      "/website",
+      include: ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"],
+      gitignore: true,
+    )
+    let files = ws.directory(
+      "/",
+      include: [
+        "website/**",
+        "docs/**",
+        "schema/cell.v1alpha1.json",
+        "examples/quickstart.yaml",
+        "deploy/compose/docker-compose.yaml",
+        "test/check-docs.py",
+      ],
+      exclude: [
+        "website/node_modules/**",
+        "website/dist/**",
+        "website/.astro/**",
+        "website/.nimbus/**",
+        "website/.wrangler/**",
+        "website/.env",
+        "website/.env.local",
+        "website/.env.*.local",
+        "website/.env.production",
+        "website/.dev.vars",
+        "website/.dev.vars.*",
+      ],
+      gitignore: true,
+    )
+    let releaseTag = latestReleaseTag(ws)
+    nodeBase
+      .withExec(["apk", "add", "--no-cache", "python3=3.14.11-r0"])
+      .withWorkdir("/src/website")
+      .withDirectory("/src/website", manifests)
+      .withExec([
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--store-dir",
+        "/pnpm/store",
+      ])
+      .withDirectory("/src", files)
+      .withEnvVariable("ALCATRAZ_RELEASE_TAG", releaseTag)
+      .withExec(["pnpm", "run", "typecheck"])
+      .withExec(["pnpm", "run", "build"])
+      .withExec(["python3", "../test/check-docs.py", "--site", "dist"])
+      .sync
+    null
+  }
+
+  """
+  Validate Helm chart, Kubernetes kustomize overlay, and Docker Compose config.
+  """
+  pub deployManifests(ws: Workspace!): Void @check {
+    let deployFiles = ws.directory(
+      "/",
+      include: [
+        "deploy/compose/docker-compose.yaml",
+        "deploy/compose/cells/**",
+        "deploy/kubernetes/helm/alcatraz-cell/**",
+        "deploy/kubernetes/kustomize/**",
+      ],
+      exclude: ["deploy/compose/secrets/**"],
+      gitignore: true,
+    )
+    container
+      .from("alpine:3.22")
+      .withExec([
+        "apk",
+        "add",
+        "--no-cache",
+        "helm=3.18.4-r5",
+        "kubectl=1.33.1-r5",
+        "docker-cli=28.3.3-r5",
+        "docker-cli-compose=2.36.2-r5",
+      ])
+      .withWorkdir("/src")
+      .withMountedDirectory("/src", deployFiles)
+      .withExec([
+        "sh",
+        "-eu",
+        "-c",
+        ```sh
+        helm lint deploy/kubernetes/helm/alcatraz-cell
+        chart=deploy/kubernetes/helm/alcatraz-cell
+        helm template test "$chart" --set cell.persistent=true > /tmp/shared.yaml
+        grep -qx 'kind: PersistentVolumeClaim' /tmp/shared.yaml
+        if grep -qx 'kind: Namespace' /tmp/shared.yaml; then exit 1; fi
+        helm template test "$chart" --set cell.createNamespace=true,cell.persistent=true > /tmp/dedicated.yaml
+        grep -qx 'kind: Namespace' /tmp/dedicated.yaml
+        test "$(grep -c 'helm.sh/resource-policy: keep' /tmp/dedicated.yaml)" = 2
+        docker compose -f deploy/compose/docker-compose.yaml config --quiet
+        kubectl kustomize deploy/kubernetes/kustomize >/dev/null
+        ```,
+      ])
+      .sync
+    null
+  }
+
+  """
+  Build the production alcatraz container image from Dockerfile.
+  Inputs mirror Dockerfile/.dockerignore so docs, website, CI, and deploy edits stay cached.
+  """
+  pub dockerBuild(ws: Workspace!): Void @check {
+    ws.directory(
+      "/",
+      include: [
+        "Dockerfile",
+        ".dockerignore",
+        "go.mod",
+        "go.sum",
+        "**/*.go",
+        "internal/generate/crd.yaml",
+        "internal/ui/dist/**",
+      ],
+      gitignore: true,
+    ).dockerBuild.sync
+    null
+  }
+
+  """
+  Workspace files scanned by Trivy (mirrors a clean CI checkout without local secrets/state).
+  """
+  let scanSource(ws: Workspace!): Directory! {
+    ws.directory(
+      "/",
+      exclude: [
+        ".git",
+        "deploy/compose/secrets/**",
+        "secrets/**",
+        "state/**",
+        "ui/node_modules",
+        "website/node_modules",
+        "website/dist",
+        "website/.astro",
+        "website/.nimbus",
+        "website/.wrangler",
+        "ui/.svelte-kit",
+        "build",
+        "**/.env",
+        "**/.env.local",
+        "**/.env.*.local",
+        "**/.env.production",
+        "**/.dev.vars",
+        "**/.dev.vars.*",
+      ],
+      gitignore: true,
+    )
+  }
+
+  """
+  Fail on leaked secrets at any severity using Trivy (deterministic, no mutable DB cache).
+  """
+  pub securitySecrets(ws: Workspace!): Void @check {
+    container
+      .from("aquasec/trivy:0.77.0")
+      .withWorkdir("/src")
+      .withMountedDirectory("/src", scanSource(ws))
+      .withExec([
+        "trivy",
+        "fs",
+        "--scanners",
+        "secret",
+        "--exit-code",
+        "1",
+        ".",
+      ])
+      .sync
+    null
+  }
+
+  """
+  Fail on CRITICAL vulnerabilities and report HIGH/MEDIUM vulnerabilities and misconfigurations.
+  Bounded by a UTC day key (override via vulnDbDate) so results stay cached within a day and
+  automatically refresh when new advisories are published.
+  """
+  pub securityVulns(ws: Workspace!, vulnDbDate: String! = ""): Void @check {
+    let dbDate: String! = if (vulnDbDate == "") {
+      currentTimestamp.split("T")[0] ?? currentTimestamp
+    } else {
+      vulnDbDate
+    }
+    container
+      .from("aquasec/trivy:0.77.0")
+      .withMountedCache("/root/.cache/trivy", trivyCache, sharing: LOCKED)
+      .withEnvVariable("TRIVY_DB_DATE", dbDate)
+      .withWorkdir("/src")
+      .withMountedDirectory("/src", scanSource(ws))
+      .withExec([
+        "trivy",
+        "fs",
+        "--scanners",
+        "vuln",
+        "--severity",
+        "CRITICAL",
+        "--exit-code",
+        "1",
+        ".",
+      ])
+      .withExec([
+        "trivy",
+        "fs",
+        "--scanners",
+        "vuln,misconfig",
+        "--severity",
+        "HIGH,MEDIUM",
+        "--exit-code",
+        "0",
+        ".",
+      ])
+      .sync
+    null
+  }
+}

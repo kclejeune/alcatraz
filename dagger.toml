@@ -1,0 +1,24 @@
+[modules.go]
+source = "dagger.io/go"
+
+[modules.go.settings]
+includeExtraFiles = ["examples/**", "ui/src/lib/*.fixture.ts"]
+
+[modules.golangci-lint]
+source = "dagger.io/go/golangci-lint"
+
+[modules.golangci-lint.settings]
+version = "2.15.0"
+
+[modules.dang-sdk]
+source = "dagger.io/sdk/dang"
+
+[sdks.dang]
+module = "dang-sdk"
+
+[modules.ci]
+source = ".dagger/modules/ci"
+
+[sdks.dang.scopes.".dagger/modules/ci"]
+is-module = true
+name = "ci"
