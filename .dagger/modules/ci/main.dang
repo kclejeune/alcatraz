@@ -190,13 +190,13 @@ type Ci {
   }
 
   """
-  Verify docs/getting-started/cli.md matches the cell and warden Cobra trees.
+  Verify docs/reference/cli.md matches the cell and warden Cobra trees.
   """
   pub cliDocs(ws: Workspace!): Void @check {
     let bins = binaries(ws)
     let files = ws.directory(
       "/",
-      include: ["test/generate-cli.py", "docs/getting-started/cli.md"],
+      include: ["test/generate-cli.py", "docs/reference/cli.md"],
       gitignore: true,
     )
     container
@@ -210,9 +210,9 @@ type Ci {
         "-eu",
         "-c",
         ```sh
-        cp docs/getting-started/cli.md /tmp/cli.md.expected
+        cp docs/reference/cli.md /tmp/cli.md.expected
         python3 test/generate-cli.py /bin-out/cell /bin-out/warden
-        diff -u /tmp/cli.md.expected docs/getting-started/cli.md
+        diff -u /tmp/cli.md.expected docs/reference/cli.md
         ```,
       ])
       .sync

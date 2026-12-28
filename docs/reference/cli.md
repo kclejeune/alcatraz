@@ -1,8 +1,8 @@
 # CLI Reference
 
-Run `cell` without a subcommand to start a manifest. SIGINT and SIGTERM stop the cell.
-SIGHUP applies supported manifest edits then refreshes file-backed listener certificates.
-See [lifecycle and rotation](../operations/lifecycle.md) for restart-only fields.
+Run `cell` without a subcommand to start a manifest. `SIGINT` and `SIGTERM` stop the cell;
+`SIGHUP` applies supported manifest edits and then refreshes file-backed listener certificates.
+See [Lifecycle and State](../operations/lifecycle.md) for restart-only fields.
 
 ## Common workflows
 
@@ -14,23 +14,23 @@ cell state import -c cell.yaml --state-dir ./new-state --input changes.json
 cell state promote -c cell.yaml --state-dir ./state --route photos > proposed.yaml
 ```
 
-Plan compares files using the same saved overrides. It does not query a running process.
-The file deadline may be superseded by a deployment override. Doctor checks local references
-and the first PEM certificate in each certificate input. Without `--offline` it also runs
-network checks. Without a manifest, an explicit secrets directory or
-`CREDENTIALS_DIRECTORY`, the directory check is skipped. For the shared `/run/secrets`
-mount, Doctor checks directory availability and referenced files. Other credential
-directories must be private. Review the output before sharing names and paths.
-
-State import previews the merged routes. Add `--apply` on a stopped cell with an empty UI
-store. The bundle contains route definitions and overrides only. Promotion emits YAML without
-modifying state. To activate it, stop the cell, back up the UI file, remove promoted changes
-from the bundle and import the remaining changes into an empty store. Check the plan before
-restarting. Preserve the existing identity and deadline directory.
-
-Edge exports are sketches for HTTP listeners with explicit hostnames. Supply transport and
-authentication settings separately. See [reverse proxy integration](../deploy/reverse-proxies.md).
-For Kubernetes renewal and offline deadlines see [the deployment guide](../deploy/kubernetes.md).
+- **`cell plan`:** compares two manifest files with the same saved UI overrides without querying a
+  running process. A deployment override may supersede the file deadline.
+- **`cell doctor`:** validates local references and the first PEM certificate in each certificate
+  input (plus network checks when `--offline` is omitted). Without a manifest, an explicit
+  secrets directory, or `CREDENTIALS_DIRECTORY`, the directory check is skipped. For the shared
+  `/run/secrets` mount, `doctor` checks directory availability and referenced files; other
+  credential directories must be private. Review output before sharing secret names and paths.
+- **`cell state import`:** previews merged routes. Pass `--apply` on a stopped cell with an empty
+  UI store. The bundle carries route definitions and overrides only.
+- **`cell state promote`:** emits YAML without modifying state. To activate it, stop the cell,
+  back up `ui-state.json`, remove promoted entries from the bundle, and import the remaining
+  changes into an empty store. Check `cell plan` before restarting, and preserve the existing
+  identity and deadline directory.
+- **Edge and Kubernetes guides:** edge exports are sketches for HTTP listeners with explicit
+  hostnames; supply transport and authentication settings separately. See
+  [Reverse Proxies](../deploy/reverse-proxies.md) and [Kubernetes](../deploy/kubernetes.md) for
+  renewal and offline deadline workflows.
 
 <!-- Generated with python3 test/generate-cli.py build/cell build/warden -->
 

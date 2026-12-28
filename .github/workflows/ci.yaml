@@ -44,7 +44,7 @@ jobs:
           go build -o build/cell ./cmd/cell
           go build -o build/warden ./cmd/warden
           python3 test/generate-cli.py build/cell build/warden
-          git diff --exit-code -- docs/getting-started/cli.md
+          git diff --exit-code -- docs/reference/cli.md
           python3 test/check-docs.py --cell build/cell
       - name: Check file and CRD schema fixtures
         run: |
